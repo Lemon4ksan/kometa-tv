@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+namespace kometa_tv;
+
+// ISO BMFF box type constants (big-endian FourCC).
+const MP4_BOX_FTYP: u32 = 0x66747970; // "ftyp"
+const MP4_BOX_STYP: u32 = 0x73747970; // "styp"
+const MP4_BOX_MOOV: u32 = 0x6D6F6F76; // "moov"
+const MP4_BOX_MVHD: u32 = 0x6D766864; // "mvhd"
+const MP4_BOX_TRAK: u32 = 0x7472616B; // "trak"
+const MP4_BOX_TKHD: u32 = 0x746B6864; // "tkhd"
+const MP4_BOX_MDIA: u32 = 0x6D646961; // "mdia"
+const MP4_BOX_MDHD: u32 = 0x6D646864; // "mdhd"
+const MP4_BOX_HDLR: u32 = 0x68646C72; // "hdlr"
+const MP4_BOX_MINF: u32 = 0x6D696E66; // "minf"
+const MP4_BOX_STBL: u32 = 0x7374626C; // "stbl"
+const MP4_BOX_STSD: u32 = 0x73747364; // "stsd"
+const MP4_BOX_STTS: u32 = 0x73747473; // "stts"
+const MP4_BOX_CTTS: u32 = 0x63747473; // "ctts"
+const MP4_BOX_STSC: u32 = 0x73747363; // "stsc"
+const MP4_BOX_STSZ: u32 = 0x7374737A; // "stsz"
+const MP4_BOX_STCO: u32 = 0x7374636F; // "stco"
+const MP4_BOX_CO64: u32 = 0x636F3634; // "co64"
+const MP4_BOX_STSS: u32 = 0x73747373; // "stss"
+const MP4_BOX_MVEX: u32 = 0x6D766578; // "mvex"
+const MP4_BOX_TREX: u32 = 0x74726578; // "trex"
+const MP4_BOX_MOOF: u32 = 0x6D6F6F66; // "moof"
+const MP4_BOX_MFHD: u32 = 0x6D666864; // "mfhd"
+const MP4_BOX_TRAF: u32 = 0x74726166; // "traf"
+const MP4_BOX_TFHD: u32 = 0x74666864; // "tfhd"
+const MP4_BOX_TFDT: u32 = 0x74666474; // "tfdt"
+const MP4_BOX_TRUN: u32 = 0x7472756E; // "trun"
+const MP4_BOX_MDAT: u32 = 0x6D646174; // "mdat"
+const MP4_BOX_AVC1: u32 = 0x61766331; // "avc1"
+const MP4_BOX_AVC3: u32 = 0x61766333; // "avc3"
+const MP4_BOX_AVCC: u32 = 0x61766343; // "avcC"
+const MP4_BOX_VP08: u32 = 0x76703038; // "vp08"
+const MP4_BOX_VP09: u32 = 0x76703039; // "vp09"
+const MP4_BOX_VPCC: u32 = 0x76706343; // "vpcC"
+const MP4_BOX_AV01: u32 = 0x61763031; // "av01"
+const MP4_BOX_AV1C: u32 = 0x61763143; // "av1C"
+
+const MP4_HANDLER_VIDE: u32 = 0x76696465; // "vide"
+
+struct Mp4Box {
+    box_type:      u32,
+    offset:        i64,
+    payload_start: i64,
+    end:           i64,
+}
+
+fn mp4_be_u16(src: const u8[:], off: i64) -> u16 {
+    guard off >= 0 && off + 2 <= src.len else { return 0; }
+    let b0: u16 = src[off];
+    let b1: u16 = src[off + 1];
+    return (b0 << 8) | b1;
+}
+
+fn mp4_be_u32(src: const u8[:], off: i64) -> u32 {
+    guard off >= 0 && off + 4 <= src.len else { return 0; }
+    let b0: u32 = src[off];
+    let b1: u32 = src[off + 1];
+    let b2: u32 = src[off + 2];
+    let b3: u32 = src[off + 3];
+    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+}
+
+fn mp4_be_i32(src: const u8[:], off: i64) -> i32 {
+    return mp4_be_u32(src, off) as! i32;
+}
+
+fn mp4_be_u64(src: const u8[:], off: i64) -> u64 {
+    let hi: u64 = mp4_be_u32(src, off);
+    let lo: u64 = mp4_be_u32(src, off + 4);
+    return (hi << 32) | lo;
+}
+
+// Reads a single ISO BMFF box starting at `off` bounded by `limit`.
+// Returns `(box, status)` where `DemuxStatus.End` indicates `off >= limit`.
+fn mp4_read_box(src: const u8[:], off: i64, limit: i64) -> Mp4Box, DemuxStatus {
+    var b = Mp4Box { box_type: 0, offset: off, payload_start: off, end: off };
+    guard off >= 0 && limit <= src.len && limit >= 0 else { return b, DemuxStatus.Corrupted; }
+    if off >= limit { return b, DemuxStatus.End; }
+    if off + 8 > limit { return b, DemuxStatus.NeedMoreInput; }
+
+    let size32 = mp4_be_u32(src, off);
+    let btype = mp4_be_u32(src, off + 4);
+    var hdr_sz:   i64 = 8;
+    var box_size: u64 = size32;
+    if size32 == 1 {
+        if off + 16 > limit { return b, DemuxStatus.NeedMoreInput; }
+        box_size = mp4_be_u64(src, off + 8);
+        hdr_sz = 16;
+    } else if size32 == 0 {
+        box_size = (limit - off) as! u64;
+    }
+    if box_size < (hdr_sz as! u64) || box_size > 0x7FFF_FFFF_FFFF_FFFF {
+        return b, DemuxStatus.Corrupted;
+    }
+    let bsize_i64 = box_size as! i64;
+    if off + bsize_i64 > limit { return b, DemuxStatus.NeedMoreInput; }
+    b.box_type = btype;
+    b.payload_start = off + hdr_sz;
+    b.end = off + bsize_i64;
+    return b, DemuxStatus.Ok;
+}
+
+// Finds the first child box with FourCC `target_type` inside `[start, limit)`.
+fn mp4_find_box(
+    src:         const u8[:],
+    start:       i64,
+    limit:       i64,
+    target_type: u32,
+) -> Mp4Box, bool {
+    var pos = start;
+    while pos < limit {
+        let bx, st = mp4_read_box(src, pos, limit);
+        if !st.ok() { break; }
+        if bx.box_type == target_type { return bx, true; }
+        if bx.end <= pos { break; }
+        pos = bx.end;
+    }
+    return Mp4Box { box_type: 0, offset: 0, payload_start: 0, end: 0 }, false;
+}
+
+// Fast container probe returning true for ISO BMFF `ftyp`, `styp`, or fragment `moof`.
+fn mp4_probe(src: const u8[:]) -> bool {
+    let bx, st = mp4_read_box(src, 0, src.len);
+    if !st.ok() { return false; }
+    return bx.box_type == MP4_BOX_FTYP || bx.box_type == MP4_BOX_STYP ||
+        bx.box_type == MP4_BOX_MOOV || bx.box_type == MP4_BOX_MOOF;
+}
+
+fn mp4_codec_from_sample_entry(entry_type: u32) -> VideoCodec {
+    if entry_type == MP4_BOX_AVC1 || entry_type == MP4_BOX_AVC3 { return VideoCodec.H264; }
+    if entry_type == MP4_BOX_VP08 { return VideoCodec.Vp8; }
+    if entry_type == MP4_BOX_VP09 { return VideoCodec.Vp9; }
+    if entry_type == MP4_BOX_AV01 { return VideoCodec.Av1; }
+    return VideoCodec.Unknown;
+}
+
+fn mp4_cfg_box_for_codec(codec: VideoCodec) -> u32 {
+    match codec {
+        H264 => { return MP4_BOX_AVCC; },
+        Vp8 => { return MP4_BOX_VPCC; },
+        Vp9 => { return MP4_BOX_VPCC; },
+        Av1 => { return MP4_BOX_AV1C; },
+        Unknown => { return 0; },
+    }
+}
