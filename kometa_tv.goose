@@ -25,6 +25,7 @@ import codec.vp8_entropy;
 import codec.vp8_tokens;
 import codec.vp8;
 import codec.h264_bits;
+import codec.h264_ps;
 
 const KOMETA_TV_VERSION: const u8[:] = "0.1.0";
 

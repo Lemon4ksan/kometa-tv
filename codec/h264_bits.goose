@@ -71,7 +71,7 @@ fn h264_br_read_bit(br: H264BitReader&, rbsp: const u8[:]) -> u32 {
     }
     let shift: u8 = (7 - (br.bit_pos & 7)) as! u8;
     br.bit_pos += 1;
-    return ((rbsp[byte_i] >> shift) & 1) as! u32;
+    return (rbsp[byte_i] >> shift) & 1;
 }
 
 fn h264_br_read_bits(br: H264BitReader&, rbsp: const u8[:], n: i32) -> u32 {
