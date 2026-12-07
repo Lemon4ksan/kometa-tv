@@ -13,6 +13,7 @@ import codec.vp8_tables;
 import codec.vp8_idct;
 import codec.vp8_intra;
 import codec.vp8_inter;
+import codec.vp8_loopfilter;
 
 const VIDEO_CODEC_VERSION: const u8[:] = "0.1.0";
 
