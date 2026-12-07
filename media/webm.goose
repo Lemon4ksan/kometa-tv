@@ -315,7 +315,9 @@ fn webm_parse_block_slice(
     guard lacing == 0 else { return pkt, false, DemuxStatus.Corrupted; }
     if tr_num != cur.info.video.track_number { return pkt, false, DemuxStatus.Ok; }
 
-    let raw_rel: u16 = ((src[rel_pos] as u16) << 8) | (src[rel_pos + 1] as u16);
+    let hi_rel:  u16 = src[rel_pos];
+    let lo_rel:  u16 = src[rel_pos + 1];
+    let raw_rel: u16 = (hi_rel << 8) | lo_rel;
     let rel_i16 = raw_rel as! i16;
     let pay_off = rel_pos + 3;
     pkt.data_off = pay_off;
