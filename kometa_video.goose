@@ -21,6 +21,7 @@ import codec.h264_bits;
 import codec.h264_ps;
 import codec.h264_tables;
 import codec.h264_transform;
+import codec.h264_cavlc;
 
 const VIDEO_CODEC_VERSION: const u8[:] = "0.1.0";
 
