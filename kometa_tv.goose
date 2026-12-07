@@ -30,6 +30,7 @@ import codec.h264_tables;
 import codec.h264_transform;
 import codec.h264_cavlc;
 import codec.h264_intra;
+import codec.h264_inter;
 
 const KOMETA_TV_VERSION: const u8[:] = "0.1.0";
 
