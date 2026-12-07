@@ -32,6 +32,7 @@ import codec.h264_cavlc;
 import codec.h264_intra;
 import codec.h264_inter;
 import codec.h264_deblock;
+import codec.h264_dpb;
 
 const KOMETA_TV_VERSION: const u8[:] = "0.1.0";
 
