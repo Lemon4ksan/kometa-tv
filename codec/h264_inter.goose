@@ -18,6 +18,7 @@ struct H264Mv {
     x:       i16 = 0,
     y:       i16 = 0,
     ref_idx: i8  = -1,
+    ref_id:  i32 = -1,
 }
 
 fn h264_median3_i32(a: i32, b: i32, c: i32) -> i32 {

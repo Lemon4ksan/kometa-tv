@@ -86,6 +86,26 @@ fn h264_begin_picture(
     return VideoError.Ok;
 }
 
+fn h264_dispatch_slice(
+    dec: H264Decoder&,
+    dpb: const H264Dpb&,
+    ctx: H264FrameCtx&,
+    br:  H264BitReader&,
+    pps: const H264Pps&,
+    sh:  const H264SliceHdr&,
+) -> bool {
+    var slice_mbs: i64 = 0;
+    let slice_ok = if pps.entropy_coding_mode {
+        var cabac = H264Cabac {};
+        var cc = H264CabacMbCtx {};
+        h264_decode_cabac_ip_slice(cabac, ctx, cc, dpb, br, dec.rbsp[..], pps, sh, dec.slice_id, slice_mbs)
+    } else {
+        h264_decode_cavlc_slice(ctx, dpb, br, dec.rbsp[..], pps, sh, dec.slice_id, slice_mbs)
+    };
+    dec.mbs_done += slice_mbs;
+    return slice_ok;
+}
+
 fn h264_decode_slice_nal(
     dec:      H264Decoder&,
     dpb:      H264Dpb&,
@@ -102,7 +122,6 @@ fn h264_decode_slice_nal(
 
     let pid: i64 = sh.pps_id;
     let pps = dec.pps_tbl[pid];
-    if pps.entropy_coding_mode { return VideoError.UnsupportedFormat; }
     let sid: i64 = pps.sps_id;
     let sps = dec.sps_tbl[sid];
 
@@ -114,11 +133,7 @@ fn h264_decode_slice_nal(
     if sh.slice_type == H264_SLICE_P { h264_dpb_build_l0(dpb, sps, sh); }
 
     dec.slice_id += 1;
-    var slice_mbs: i64 = 0;
-    if !h264_decode_cavlc_slice(ctx, dpb, br, dec.rbsp[..], pps, sh, dec.slice_id, slice_mbs) {
-        return VideoError.CorruptedBitstream;
-    }
-    dec.mbs_done += slice_mbs;
+    if !h264_dispatch_slice(dec, dpb, ctx, br, pps, sh) { return VideoError.CorruptedBitstream; }
     return VideoError.Ok;
 }
 

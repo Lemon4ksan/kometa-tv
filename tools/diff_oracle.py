@@ -170,6 +170,26 @@ CASES: list[OracleCase] = [
         frames=14,
         extra_args=["-profile:v", "baseline", "-g", "5", "-keyint_min", "5", "-crf", "14"],
     ),
+    OracleCase(
+        name="h264_main_cabac_ip_mp4",
+        fmt="mp4",
+        codec="libx264",
+        lavfi_src="life=s=162x122:rate=25:mold=10",
+        width=162,
+        height=122,
+        frames=16,
+        extra_args=["-profile:v", "main", "-bf", "0", "-weightp", "0", "-refs", "4", "-partitions", "all", "-crf", "20"],
+    ),
+    OracleCase(
+        name="h264_main_cabac_multislice_h264",
+        fmt="h264",
+        codec="libx264",
+        lavfi_src="testsrc2=s=128x96:rate=25",
+        width=128,
+        height=96,
+        frames=12,
+        extra_args=["-profile:v", "main", "-bf", "0", "-weightp", "0", "-slices", "3", "-refs", "3", "-crf", "16"],
+    ),
 ]
 
 

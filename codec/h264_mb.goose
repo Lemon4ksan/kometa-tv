@@ -136,6 +136,38 @@ fn h264_parse_i4x4_modes(
     return true;
 }
 
+fn h264_pred_i4x4_blk(
+    ctx:      H264FrameCtx&,
+    mb_x:     i64,
+    mb_y:     i64,
+    blk_idx:  i64,
+    av_l_mb:  bool,
+    av_t_mb:  bool,
+    av_tl_mb: bool,
+    av_tr_mb: bool,
+) -> bool {
+    let px: i64 = H264_BLK4X4_X[blk_idx];
+    let py: i64 = H264_BLK4X4_Y[blk_idx];
+    let bx = px >> 2;
+    let by = py >> 2;
+    let s4 = ctx.mb_w * 4;
+    let mode: i32 = ctx.i4_modes[(mb_y * 4 + by) * s4 + mb_x * 4 + bx];
+    let av_l = bx > 0 || av_l_mb;
+    let av_t = by > 0 || av_t_mb;
+    let av_tl = if bx > 0 && by > 0 {
+        true
+    } else if bx == 0 && by == 0 {
+        av_tl_mb
+    } else if bx == 0 {
+        av_l_mb
+    } else {
+        av_t_mb
+    };
+    let av_tr = h264_intra4x4_avail_tr(blk_idx, av_t_mb, av_tr_mb);
+    let off = (mb_y * 16 + py) * ctx.y_stride + mb_x * 16 + px;
+    return h264_pred_intra4x4(ctx.y[..], off, ctx.y_stride, mode, av_t, av_l, av_tl, av_tr);
+}
+
 fn h264_recon_i4x4_block(
     ctx:      H264FrameCtx&,
     br:       H264BitReader&,
@@ -151,35 +183,15 @@ fn h264_recon_i4x4_block(
     av_tl_mb: bool,
     av_tr_mb: bool,
 ) -> bool {
-    let px: i64 = H264_BLK4X4_X[blk_idx];
-    let py: i64 = H264_BLK4X4_Y[blk_idx];
-    let bx = px / 4;
-    let by = py / 4;
-    let gx = mb_x * 4 + bx;
-    let gy = mb_y * 4 + by;
-    let s4 = ctx.mb_w * 4;
-    let mode: i32 = ctx.i4_modes[gy * s4 + gx];
-
-    let av_l = bx > 0 || av_l_mb;
-    let av_t = by > 0 || av_t_mb;
-    let av_tl = if bx > 0 && by > 0 {
-        true
-    } else if bx == 0 && by == 0 {
-        av_tl_mb
-    } else if bx == 0 {
-        av_l_mb
-    } else {
-        av_t_mb
-    };
-    let av_tr = h264_intra4x4_avail_tr(blk_idx, av_t_mb, av_tr_mb);
-    let off = (mb_y * 16 + py) * ctx.y_stride + mb_x * 16 + px;
-    if !h264_pred_intra4x4(ctx.y[..], off, ctx.y_stride, mode, av_t, av_l, av_tl, av_tr) { return false; }
+    if !h264_pred_i4x4_blk(ctx, mb_x, mb_y, blk_idx, av_l_mb, av_t_mb, av_tl_mb, av_tr_mb) { return false; }
 
     var dummy_mask: u16 = 0;
     if has_res {
         return h264_res_luma_block(ctx, br, rbsp, slice_id, mb_x, mb_y, blk_idx, qp_y, false, 0, dummy_mask);
     }
-    ctx.nz_y[gy * s4 + gx] = 0;
+    let gx = mb_x * 4 + (H264_BLK4X4_X[blk_idx] >> 2);
+    let gy = mb_y * 4 + (H264_BLK4X4_Y[blk_idx] >> 2);
+    ctx.nz_y[gy * (ctx.mb_w * 4) + gx] = 0;
     return true;
 }
 

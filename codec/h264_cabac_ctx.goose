@@ -190,14 +190,21 @@ fn h264_cabac_dec_cbp(
     return luma, ch;
 }
 
+fn h264_u16_bit(v: u16, bit: i64) -> i64 {
+    let shifted: u16 = (v >> (bit as! u32)) & 1;
+    return shifted;
+}
+
 fn h264_cabac_cbf_dc_cond(cc: const H264CabacMbCtx&, nb: i64, cur_intra: bool, cat: i64, is_cr: bool) -> i64 {
     if nb < 0 { return if cur_intra { 1 } else { 0 }; }
     if cc.mb_is_ipcm[nb] { return 1; }
     if cat == 0 {
-        return if cc.mb_is_i16[nb] { cc.cbf_luma_dc[nb] as! i64 } else { 0 };
+        let dc: i64 = cc.cbf_luma_dc[nb];
+        return if cc.mb_is_i16[nb] { dc } else { 0 };
     }
     if cc.mb_skip[nb] || cc.cbp_chroma[nb] == 0 { return 0; }
-    return if is_cr { cc.cbf_cr_dc[nb] as! i64 } else { cc.cbf_cb_dc[nb] as! i64 };
+    let v: u8 = if is_cr { cc.cbf_cr_dc[nb] } else { cc.cbf_cb_dc[nb] };
+    return v;
 }
 
 fn h264_cabac_cbf_luma_cond(
@@ -212,8 +219,7 @@ fn h264_cabac_cbf_luma_cond(
     cur_cbf:   u16,
 ) -> i64 {
     if bx >= 0 && by >= 0 {
-        let z = H264_XY_TO_Z4[by * 4 + bx];
-        return ((cur_cbf >> (z as! u32)) & 1) as! i64;
+        return h264_u16_bit(cur_cbf, H264_XY_TO_Z4[by * 4 + bx]);
     }
     let nx = if bx < 0 { mb_x - 1 } else { mb_x };
     let ny = if by < 0 { mb_y - 1 } else { mb_y };
@@ -223,7 +229,7 @@ fn h264_cabac_cbf_luma_cond(
     let z = H264_XY_TO_Z4[(by & 3) * 4 + (bx & 3)];
     let cbp_bit = ((cc.cbp_luma[nb] as! i32) >> ((z >> 2) as! u32)) & 1;
     if cc.mb_skip[nb] || cbp_bit == 0 { return 0; }
-    return ((cc.cbf_y[nb] >> (z as! u32)) & 1) as! i64;
+    return h264_u16_bit(cc.cbf_y[nb], z);
 }
 
 fn h264_cabac_cbf_chroma_ac_cond(
@@ -239,8 +245,7 @@ fn h264_cabac_cbf_chroma_ac_cond(
     cur_mask:  u8,
 ) -> i64 {
     if cx >= 0 && cy >= 0 {
-        let k = (cy * 2 + cx) as! u32;
-        return ((cur_mask >> k) & 1) as! i64;
+        return h264_u16_bit(cur_mask, cy * 2 + cx);
     }
     let nx = if cx < 0 { mb_x - 1 } else { mb_x };
     let ny = if cy < 0 { mb_y - 1 } else { mb_y };
@@ -248,9 +253,9 @@ fn h264_cabac_cbf_chroma_ac_cond(
     if nb < 0 { return if cur_intra { 1 } else { 0 }; }
     if cc.mb_is_ipcm[nb] { return 1; }
     if cc.mb_skip[nb] || cc.cbp_chroma[nb] != 2 { return 0; }
-    let k = (((cy & 1) * 2) + (cx & 1)) as! u32;
-    let m = if is_cr { cc.cbf_cr_ac[nb] } else { cc.cbf_cb_ac[nb] };
-    return ((m >> k) & 1) as! i64;
+    let k = ((cy & 1) * 2) + (cx & 1);
+    let m: u16 = if is_cr { cc.cbf_cr_ac[nb] } else { cc.cbf_cb_ac[nb] };
+    return h264_u16_bit(m, k);
 }
 
 fn h264_cabac_set_mv_rect_ctx(
