@@ -30,6 +30,7 @@ import codec.h264_ctx;
 import codec.h264_mb;
 import codec.h264_cabac_tables;
 import codec.h264_cabac;
+import codec.h264_cabac_ctx;
 import codec.h264;
 
 const VIDEO_CODEC_VERSION: const u8[:] = "0.1.0";
