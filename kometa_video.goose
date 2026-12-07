@@ -14,6 +14,9 @@ import codec.vp8_idct;
 import codec.vp8_intra;
 import codec.vp8_inter;
 import codec.vp8_loopfilter;
+import codec.vp8_entropy;
+import codec.vp8_tokens;
+import codec.vp8;
 
 const VIDEO_CODEC_VERSION: const u8[:] = "0.1.0";
 

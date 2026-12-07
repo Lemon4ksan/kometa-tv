@@ -11,6 +11,18 @@ import media.ebml;
 import media.ivf;
 import media.webm;
 
+import render.frame;
+import render.yuv_rgb;
+import codec.bool_decoder;
+import codec.vp8_tables;
+import codec.vp8_idct;
+import codec.vp8_intra;
+import codec.vp8_inter;
+import codec.vp8_loopfilter;
+import codec.vp8_entropy;
+import codec.vp8_tokens;
+import codec.vp8;
+
 const KOMETA_TV_VERSION: const u8[:] = "0.1.0";
 
 // Returns the current semantic version string of kometa_tv.
