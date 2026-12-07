@@ -43,6 +43,16 @@ import codec.h264_cabac_res;
 import codec.h264_cabac_mb;
 import codec.h264_cabac_b;
 import codec.h264;
+import codec.vp9_tables;
+import codec.vp9_scan;
+import codec.vp9_transform;
+import codec.vp9_prob;
+import codec.vp9_header;
+import codec.vp9_predict;
+import codec.vp9_mv;
+import codec.vp9_loopfilter;
+import codec.vp9_tile;
+import codec.vp9;
 
 const KOMETA_TV_VERSION: const u8[:] = "0.1.0";
 

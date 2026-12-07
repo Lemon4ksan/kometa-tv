@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Top-level stateful 8-bit VP9 video decoder supporting Annex B superframes,
+// 10-slot DPB reference management, frame-context adaptation, and deblocking.
+namespace kometa_video;
+
+struct Vp9Decoder {
+    hdr: Vp9FrameHeader  = Vp9FrameHeader { .. },
+    fc:  Vp9FrameContext = Vp9FrameContext { .. },
+    fctx: Vp9FrameContext[4] = [
+        Vp9FrameContext {}, Vp9FrameContext {}, Vp9FrameContext {}, Vp9FrameContext {},
+    ],
+    counts:          Vp9FrameCounts = Vp9FrameCounts { .. },
+    lfi:             Vp9LfInfo      = Vp9LfInfo { .. },
+    ref_frame_map:   i32[8]         = [-1; 8],
+    slot_w:          i32[10]        = [0; 10],
+    slot_h:          i32[10]        = [0; 10],
+    slot_ssx:        i32[10]        = [1; 10],
+    slot_ssy:        i32[10]        = [1; 10],
+    need_resync:     bool           = true,
+    last_frame_type: i32            = VP9_KEY_FRAME,
+    last_intra_only: bool           = false,
+    last_show_frame: bool           = false,
+    last_width:      i32            = 0,
+    last_height:     i32            = 0,
+    prev_slot:       i64            = -1,
+    last_shown:      bool           = false,
+    frame_cnt:       i64            = 0,
+}
+
+fn vp9_init(dec: Vp9Decoder&, work: Vp9TileWork&) {
+    dec = Vp9Decoder { .. };
+    work.y_slot_cap = 0;
+    work.uv_slot_cap = 0;
+    work.mv_slot_cap = 0;
+    work.pool_y.clear();
+    work.pool_u.clear();
+    work.pool_v.clear();
+    work.pool_mv.clear();
+    work.cur_seg.clear();
+    work.prev_seg.clear();
+    for s in VP9_POOL_SLOTS { work.slots[s] = Vp9SlotMeta { .. }; }
+}
+
+fn vp9_find_free_slot(dec: const Vp9Decoder&) -> i64 {
+    for s in VP9_POOL_SLOTS {
+        if s == dec.prev_slot { continue; }
+        var in_use = false;
+        for r in 8 {
+            if dec.ref_frame_map[r] == (s as! i32) { in_use = true; }
+        }
+        if !in_use { return s; }
+    }
+    return -1;
+}
+
+fn vp9_swap_seg_maps(w: Vp9TileWork&) {
+    let n = w.cur_seg.len;
+    if w.prev_seg.len != n {
+        w.prev_seg.clear();
+        for _ in n { w.prev_seg.push(0); }
+    }
+    for i in n {
+        let tmp = w.prev_seg[i];
+        w.prev_seg[i] = w.cur_seg[i];
+        w.cur_seg[i] = tmp;
+    }
+}
+
+fn vp9_update_ref_map(dec: Vp9Decoder&, cur_s: i64) {
+    let flags = dec.hdr.refresh_frame_flags;
+    for i in 8 {
+        if (flags & (1 << i)) != 0 {
+            dec.ref_frame_map[i] = cur_s as! i32;
+        }
+    }
+    dec.slot_w[cur_s] = dec.hdr.width;
+    dec.slot_h[cur_s] = dec.hdr.height;
+    dec.slot_ssx[cur_s] = dec.hdr.subsampling_x;
+    dec.slot_ssy[cur_s] = dec.hdr.subsampling_y;
+}
+
+fn vp9_adapt_frame_probs(dec: Vp9Decoder&) {
+    if !dec.hdr.error_resilient_mode && !dec.hdr.frame_parallel_decoding {
+        let pre_fc = dec.fc;
+        let intra = vp9_is_intra_only(dec.hdr);
+        let lkey = dec.last_frame_type == VP9_KEY_FRAME;
+        vp9_adapt_coef_probs(dec.fc, pre_fc, dec.counts, intra, lkey);
+        if !intra {
+            vp9_adapt_mode_probs(dec.fc, pre_fc, dec.counts, dec.hdr.interp_filter, dec.hdr.tx_mode);
+            vp9_adapt_mv_probs(dec.fc, pre_fc, dec.counts, dec.hdr.allow_high_precision_mv);
+        }
+    }
+    if dec.hdr.refresh_frame_context {
+        dec.fctx[dec.hdr.frame_context_idx] = dec.fc;
+    }
+}
+
+fn vp9_prepare_frame_decode(dec: Vp9Decoder&, was_resync: bool, ch_src: const u8[:]) -> i64 {
+    if was_resync && !dec.need_resync {
+        for i in 8 { dec.ref_frame_map[i] = -1; }
+    }
+    let cur_s = vp9_find_free_slot(dec);
+    if cur_s < 0 { return -1; }
+    if !dec.hdr.frame_parallel_decoding { vp9_reset_frame_counts(dec.counts); }
+    if !vp9_is_intra_only(dec.hdr) && !dec.hdr.error_resilient_mode {
+        dec.fc = dec.fctx[dec.hdr.frame_context_idx];
+    }
+    if !dec.fc.initialized { return -1; }
+    dec.hdr.use_prev_frame_mvs = !dec.hdr.error_resilient_mode &&
+        dec.hdr.width == dec.last_width &&
+        dec.hdr.height == dec.last_height &&
+        !dec.last_intra_only &&
+        dec.last_show_frame &&
+        dec.last_frame_type != VP9_KEY_FRAME;
+    if !vp9_parse_compressed_header(dec.hdr, dec.fc, ch_src) { return -2; }
+    return cur_s;
+}
+
+fn vp9_finish_decoded_frame(dec: Vp9Decoder&, work: Vp9TileWork&, cur_s: i64, out: VideoFrame&) -> VideoError {
+    vp9_adapt_frame_probs(dec);
+    vp9_loopfilter_slot(work, dec.hdr, dec.lfi, cur_s);
+    vp9_update_ref_map(dec, cur_s);
+
+    dec.prev_slot = cur_s;
+    dec.last_show_frame = dec.hdr.show_frame;
+    dec.last_width = dec.hdr.width;
+    dec.last_height = dec.hdr.height;
+    if dec.hdr.seg.enabled { vp9_swap_seg_maps(work); }
+
+    if !dec.hdr.show_frame { return VideoError.Ok; }
+    let err = vp9_export_slot(work, cur_s, out);
+    if !ok(err) { return err; }
+    dec.last_shown = true;
+    dec.frame_cnt += 1;
+    return VideoError.Ok;
+}
+
+fn vp9_decode_single_frame(
+    dec:  Vp9Decoder&,
+    work: Vp9TileWork&,
+    src:  const u8[:],
+    out:  VideoFrame&,
+) -> VideoError {
+    dec.last_shown = false;
+    dec.last_frame_type = dec.hdr.frame_type;
+    dec.last_intra_only = dec.hdr.intra_only;
+
+    let was_resync = dec.need_resync;
+    let ok_hdr = vp9_parse_uncompressed_header(
+        dec.hdr, src, dec.ref_frame_map[..],
+        dec.slot_w[..], dec.slot_h[..], dec.slot_ssx[..], dec.slot_ssy[..],
+        dec.need_resync, dec.fc, dec.fctx[..],
+    );
+    if !ok_hdr { return VideoError.InvalidHeader; }
+
+    if dec.hdr.show_existing_frame {
+        let map_idx = dec.hdr.frame_to_show_idx as! i64;
+        if map_idx < 0 || map_idx >= 8 { return VideoError.InvalidHeader; }
+        let slot_idx = dec.ref_frame_map[map_idx] as! i64;
+        let err = vp9_export_slot(work, slot_idx, out);
+        if ok(err) {
+            dec.last_shown = true;
+            dec.frame_cnt += 1;
+        }
+        return err;
+    }
+
+    let ch_start = dec.hdr.compressed_header_off;
+    let ch_end = ch_start + dec.hdr.first_partition_size;
+    let cur_s = vp9_prepare_frame_decode(dec, was_resync, src[ch_start..ch_end]);
+    if cur_s == -2 { return VideoError.InvalidHeader; }
+    if cur_s < 0 { return VideoError.CorruptedBitstream; }
+
+    vp9_alloc_slot(work, cur_s, dec.hdr);
+    if !vp9_decode_tiles(work, cur_s, dec.prev_slot, dec.hdr, dec.fc, dec.counts, src[ch_end..src.len]) {
+        return VideoError.CorruptedBitstream;
+    }
+    return vp9_finish_decoded_frame(dec, work, cur_s, out);
+}
+
+// Decodes one VP9 packet (single frame or Annex B superframe of up to 8 subframes).
+// Sets `dec.last_shown = true` and fills `out` if any frame inside the packet is shown.
+fn vp9_decode_packet(
+    dec:  Vp9Decoder&,
+    work: Vp9TileWork&,
+    pkt:  const u8[:],
+    out:  VideoFrame&,
+) -> VideoError {
+    dec.last_shown = false;
+    var starts: i64[8] = [0; 8];
+    var sizes:  i64[8] = [0; 8];
+    let n = vp9_parse_superframe(pkt, starts[..], sizes[..]);
+    guard n > 0 else { return VideoError.CorruptedBitstream; }
+
+    var shown_any = false;
+    for i in n {
+        let s = starts[i];
+        let e = s + sizes[i];
+        let err = vp9_decode_single_frame(dec, work, pkt[s..e], out);
+        if !ok(err) { return err; }
+        if dec.last_shown { shown_any = true; }
+    }
+    dec.last_shown = shown_any;
+    return VideoError.Ok;
+}

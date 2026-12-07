@@ -1,0 +1,839 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// VP9 deblocking loopfilter (8-bit, 4:2:0 / 4:2:2 / 4:4:0 / 4:4:4).
+namespace kometa_video;
+
+const VP9_MODE_LF_LUT: i32[14] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1];
+
+const VP9_LEFT_64X64_TX_MASK:  u64[4] = [0xffffffffffffffff, 0xffffffffffffffff, 0x5555555555555555, 0x1111111111111111];
+const VP9_ABOVE_64X64_TX_MASK: u64[4] = [0xffffffffffffffff, 0xffffffffffffffff, 0x00ff00ff00ff00ff, 0x000000ff000000ff];
+
+const VP9_LEFT_PRED_MASK: u64[13] = [
+    0x0000000000000001, 0x0000000000000001, 0x0000000000000001, 0x0000000000000001,
+    0x0000000000000101, 0x0000000000000001, 0x0000000000000101, 0x0000000001010101,
+    0x0000000000000101, 0x0000000001010101, 0x0101010101010101, 0x0000000001010101,
+    0x0101010101010101,
+];
+const VP9_ABOVE_PRED_MASK: u64[13] = [
+    0x0000000000000001, 0x0000000000000001, 0x0000000000000001, 0x0000000000000001,
+    0x0000000000000001, 0x0000000000000003, 0x0000000000000003, 0x0000000000000003,
+    0x000000000000000f, 0x000000000000000f, 0x000000000000000f, 0x00000000000000ff,
+    0x00000000000000ff,
+];
+const VP9_SIZE_MASK: u64[13] = [
+    0x0000000000000001, 0x0000000000000001, 0x0000000000000001, 0x0000000000000001,
+    0x0000000000000101, 0x0000000000000003, 0x0000000000000303, 0x0000000003030303,
+    0x0000000000000f0f, 0x000000000f0f0f0f, 0x0f0f0f0f0f0f0f0f, 0x00000000ffffffff,
+    0xffffffffffffffff,
+];
+
+const VP9_LEFT_64X64_TX_MASK_UV:  u16[4]  = [0xffff, 0xffff, 0x5555, 0x1111];
+const VP9_ABOVE_64X64_TX_MASK_UV: u16[4]  = [0xffff, 0xffff, 0x0f0f, 0x000f];
+const VP9_LEFT_PRED_MASK_UV:      u16[13] = [1, 1, 1, 1, 1, 1, 1, 0x0011, 1, 0x0011, 0x1111, 0x0011, 0x1111];
+const VP9_ABOVE_PRED_MASK_UV:     u16[13] = [1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 0x000f, 0x000f];
+const VP9_SIZE_MASK_UV:           u16[13] = [1, 1, 1, 1, 1, 1, 1, 0x0011, 3, 0x0033, 0x3333, 0x00ff, 0xffff];
+
+const VP9_UV_TXSIZE_440: i32[52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 2, 2,
+    0, 1, 1, 1, 0, 1, 2, 2, 0, 1, 2, 3, 0, 1, 2, 2,
+    0, 1, 2, 3,
+];
+const VP9_UV_TXSIZE_422: i32[52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1,
+    0, 1, 2, 2, 0, 1, 2, 2, 0, 1, 2, 2, 0, 1, 2, 3,
+    0, 1, 2, 3,
+];
+
+struct Vp9LfInfo {
+    last_sharpness: i32     = -1,
+    lim:            i32[64] = [0; 64],
+    mblim:          i32[64] = [0; 64],
+    hev_thr:        i32[64] = [0; 64],
+    lvl:            i32[64] = [0; 64],
+}
+
+struct Vp9LfMask {
+    left_y:     u64[4] = [0; 4],
+    above_y:    u64[4] = [0; 4],
+    int_4x4_y:  u64    = 0,
+    left_uv:    u16[4] = [0; 4],
+    above_uv:   u16[4] = [0; 4],
+    int_4x4_uv: u16    = 0,
+    lfl_y:      u8[64] = [0; 64],
+}
+
+fn vp9_uv_tx_size(bsize: i32, tx_y: i32, ss_x: i32, ss_y: i32) -> i32 {
+    if ss_x == 1 && ss_y == 1 { return VP9_UV_TXSIZE_420[bsize * 4 + tx_y]; }
+    if ss_x == 0 && ss_y == 0 { return tx_y; }
+    if ss_x == 1 { return VP9_UV_TXSIZE_422[bsize * 4 + tx_y]; }
+    return VP9_UV_TXSIZE_440[bsize * 4 + tx_y];
+}
+
+fn vp9_lf_update_sharpness(lfi: Vp9LfInfo&, sharpness: i32) {
+    let sh0 = if sharpness > 0 { 1 } else { 0 };
+    let sh4 = if sharpness > 4 { 1 } else { 0 };
+    let max_lim = 9 - sharpness;
+    for lvl in 64 {
+        let lvl_i = lvl as! i32;
+        var lim = lvl_i >> (sh0 + sh4);
+        if sharpness > 0 && lim > max_lim { lim = max_lim; }
+        if lim < 1 { lim = 1; }
+        lfi.lim[lvl] = lim;
+        lfi.mblim[lvl] = 2 * (lvl_i + 2) + lim;
+        lfi.hev_thr[lvl] = lvl_i >> 4;
+    }
+    lfi.last_sharpness = sharpness;
+}
+
+fn vp9_lf_init_seg(lfi: Vp9LfInfo&, hdr: const Vp9FrameHeader&, seg_id: i64, scale: i32) {
+    let lf = hdr.lf;
+    let default_lvl = lf.filter_level;
+    var lvl_seg = default_lvl;
+    if vp9_seg_feature_active(hdr.seg, seg_id as! i32, VP9_SEG_LVL_ALT_LF) {
+        let d = vp9_seg_data(hdr.seg, seg_id as! i32, VP9_SEG_LVL_ALT_LF);
+        lvl_seg = vp9_clamp_i32(if hdr.seg.abs_delta { d } else { default_lvl + d }, 0, 63);
+    }
+    let sb: i64 = seg_id * 8;
+    if !lf.mode_ref_delta_enabled {
+        for k in 8 { lfi.lvl[sb + k] = lvl_seg; }
+        return;
+    }
+    let intra_v = vp9_clamp_i32(lvl_seg + lf.ref_deltas[0] * scale, 0, 63);
+    lfi.lvl[sb] = intra_v;
+    lfi.lvl[sb + 1] = intra_v;
+    for rf in 1..4 {
+        let base_r = lvl_seg + lf.ref_deltas[rf] * scale;
+        lfi.lvl[sb + rf * 2] = vp9_clamp_i32(base_r + lf.mode_deltas[0] * scale, 0, 63);
+        lfi.lvl[sb + rf * 2 + 1] = vp9_clamp_i32(base_r + lf.mode_deltas[1] * scale, 0, 63);
+    }
+}
+
+fn vp9_lf_frame_init(lfi: Vp9LfInfo&, hdr: const Vp9FrameHeader&) {
+    if lfi.last_sharpness != hdr.lf.sharpness_level { vp9_lf_update_sharpness(lfi, hdr.lf.sharpness_level); }
+    let scale: i32 = 1 << (hdr.lf.filter_level >> 5);
+    for seg_id in 8 { vp9_lf_init_seg(lfi, hdr, seg_id, scale); }
+}
+
+fn vp9_get_lf_level(lfi: const Vp9LfInfo&, mi: const Vp9ModeInfo&) -> i32 {
+    return lfi.lvl[(mi.segment_id * 4 + mi.ref0) * 2 + VP9_MODE_LF_LUT[mi.mode]];
+}
+
+fn vp9_lf_clamp_i8(t: i32) -> i32 {
+    return vp9_clamp_i32(t, -128, 127);
+}
+
+fn vp9_lf_mask_ok(buf: const u8[:], off: i64, step: i64, lim: i32, blim: i32) -> bool {
+    let p3: i32 = buf[off - 4 * step];
+    let p2: i32 = buf[off - 3 * step];
+    let p1: i32 = buf[off - 2 * step];
+    let p0: i32 = buf[off - step];
+    let q0: i32 = buf[off];
+    let q1: i32 = buf[off + step];
+    let q2: i32 = buf[off + 2 * step];
+    let q3: i32 = buf[off + 3 * step];
+    if vp9_abs_i32(p3 - p2) > lim || vp9_abs_i32(p2 - p1) > lim || vp9_abs_i32(p1 - p0) > lim { return false; }
+    if vp9_abs_i32(q1 - q0) > lim || vp9_abs_i32(q2 - q1) > lim || vp9_abs_i32(q3 - q2) > lim { return false; }
+    return vp9_abs_i32(p0 - q0) * 2 + (vp9_abs_i32(p1 - q1) >> 1) <= blim;
+}
+
+fn vp9_lf_pair_diff_gt1(buf: const u8[:], o1: i64, ref1: i32, o2: i64, ref2: i32) -> bool {
+    let a: i32 = buf[o1];
+    let b: i32 = buf[o2];
+    return vp9_abs_i32(a - ref1) > 1 || vp9_abs_i32(b - ref2) > 1;
+}
+
+fn vp9_lf_flat4(buf: const u8[:], off: i64, step: i64) -> bool {
+    let p0: i32 = buf[off - step];
+    let q0: i32 = buf[off];
+    if vp9_lf_pair_diff_gt1(buf, off - 2 * step, p0, off + step, q0) { return false; }
+    if vp9_lf_pair_diff_gt1(buf, off - 3 * step, p0, off + 2 * step, q0) { return false; }
+    return !vp9_lf_pair_diff_gt1(buf, off - 4 * step, p0, off + 3 * step, q0);
+}
+
+fn vp9_lf_flat5(buf: const u8[:], off: i64, step: i64) -> bool {
+    let p0: i32 = buf[off - step];
+    let q0: i32 = buf[off];
+    if vp9_lf_pair_diff_gt1(buf, off - 5 * step, p0, off + 4 * step, q0) { return false; }
+    if vp9_lf_pair_diff_gt1(buf, off - 6 * step, p0, off + 5 * step, q0) { return false; }
+    if vp9_lf_pair_diff_gt1(buf, off - 7 * step, p0, off + 6 * step, q0) { return false; }
+    return !vp9_lf_pair_diff_gt1(buf, off - 8 * step, p0, off + 7 * step, q0);
+}
+
+fn vp9_lf_filter4_tap(buf: u8[:], off: i64, step: i64, hev_thr: i32) {
+    let op1: i32 = buf[off - 2 * step];
+    let op0: i32 = buf[off - step];
+    let oq0: i32 = buf[off];
+    let oq1: i32 = buf[off + step];
+    let ps1 = op1 - 128;
+    let ps0 = op0 - 128;
+    let qs0 = oq0 - 128;
+    let qs1 = oq1 - 128;
+    let hev = vp9_abs_i32(op1 - op0) > hev_thr || vp9_abs_i32(oq1 - oq0) > hev_thr;
+    var flt = if hev { vp9_lf_clamp_i8(ps1 - qs1) } else { 0 };
+    flt = vp9_lf_clamp_i8(flt + 3 * (qs0 - ps0));
+    let f1 = vp9_lf_clamp_i8(flt + 4) >> 3;
+    let f2 = vp9_lf_clamp_i8(flt + 3) >> 3;
+    buf[off] = (vp9_lf_clamp_i8(qs0 - f1) + 128) as! u8;
+    buf[off - step] = (vp9_lf_clamp_i8(ps0 + f2) + 128) as! u8;
+    if !hev {
+        let f_out = (f1 + 1) >> 1;
+        buf[off + step] = (vp9_lf_clamp_i8(qs1 - f_out) + 128) as! u8;
+        buf[off - 2 * step] = (vp9_lf_clamp_i8(ps1 + f_out) + 128) as! u8;
+    }
+}
+
+fn vp9_lf_filter8_wide(buf: u8[:], off: i64, step: i64) {
+    let p3: i32 = buf[off - 4 * step];
+    let p2: i32 = buf[off - 3 * step];
+    let p1: i32 = buf[off - 2 * step];
+    let p0: i32 = buf[off - step];
+    let q0: i32 = buf[off];
+    let q1: i32 = buf[off + step];
+    let q2: i32 = buf[off + 2 * step];
+    let q3: i32 = buf[off + 3 * step];
+    buf[off - 3 * step] = ((p3 * 3 + 2 * p2 + p1 + p0 + q0 + 4) >> 3) as! u8;
+    buf[off - 2 * step] = ((p3 * 2 + p2 + 2 * p1 + p0 + q0 + q1 + 4) >> 3) as! u8;
+    buf[off - step] = ((p3 + p2 + p1 + 2 * p0 + q0 + q1 + q2 + 4) >> 3) as! u8;
+    buf[off] = ((p2 + p1 + p0 + 2 * q0 + q1 + q2 + q3 + 4) >> 3) as! u8;
+    buf[off + step] = ((p1 + p0 + q0 + 2 * q1 + q2 + 2 * q3 + 4) >> 3) as! u8;
+    buf[off + 2 * step] = ((p0 + q0 + q1 + 2 * q2 + 3 * q3 + 4) >> 3) as! u8;
+}
+
+fn vp9_lf_filter16_wide(buf: u8[:], off: i64, step: i64) {
+    var win: i32[16] = [0; 16];
+    for i in 16 { win[i] = buf[off + (i - 8) * step]; }
+    for o in 1..15 {
+        var s: i32 = 8 + win[o];
+        for k in 0..15 {
+            let idx = vp9_clamp_i32((o + k - 7) as! i32, 0, 15);
+            s += win[idx];
+        }
+        buf[off + (o - 8) * step] = (s >> 4) as! u8;
+    }
+}
+
+fn vp9_lf_edge_tap(buf: u8[:], o: i64, step: i64, half: i64, taps: i32, mblim: i32, lim: i32, hev_thr: i32) {
+    if o - half * step < 0 || o + (half - 1) * step >= buf.len { return; }
+    if !vp9_lf_mask_ok(buf, o, step, lim, mblim) { return; }
+    if taps == 4 || !vp9_lf_flat4(buf, o, step) {
+        vp9_lf_filter4_tap(buf, o, step, hev_thr);
+    } else if taps == 8 || !vp9_lf_flat5(buf, o, step) {
+        vp9_lf_filter8_wide(buf, o, step);
+    } else {
+        vp9_lf_filter16_wide(buf, o, step);
+    }
+}
+
+fn vp9_lf_edge_n(buf: u8[:], off: i64, step: i64, adv: i64, taps: i32, mblim: i32, lim: i32, hev_thr: i32) {
+    let half: i64 = if taps == 16 { 8 } else { 4 };
+    guard step > 0 && adv > 0 && off >= half * step else { return; }
+    for i in 8 { vp9_lf_edge_tap(buf, off + i * adv, step, half, taps, mblim, lim, hev_thr); }
+}
+
+fn vp9_lf_fill_lfl_y(lfm: Vp9LfMask&, shift_y: i64, bw: i64, bh: i64, lvl: u8) {
+    for r in bh {
+        let base = shift_y + r * 8;
+        for c in bw { lfm.lfl_y[base + c] = lvl; }
+    }
+}
+
+fn vp9_lf_build_y_mask(lfi: const Vp9LfInfo&, mi: const Vp9ModeInfo&, sh_y: i64, lfm: Vp9LfMask&) {
+    let bsize = mi.sb_type;
+    let tx_y = mi.tx_size;
+    let lvl = vp9_get_lf_level(lfi, mi);
+    if lvl == 0 { return; }
+    vp9_lf_fill_lfl_y(lfm, sh_y, VP9_NUM_8X8_W[bsize], VP9_NUM_8X8_H[bsize], lvl as! u8);
+    let sy = sh_y as! u64;
+    lfm.above_y[tx_y] = lfm.above_y[tx_y] | (VP9_ABOVE_PRED_MASK[bsize] << sy);
+    lfm.left_y[tx_y] = lfm.left_y[tx_y] | (VP9_LEFT_PRED_MASK[bsize] << sy);
+    if mi.skip != 0 && vp9_is_inter_mi(mi) { return; }
+    lfm.above_y[tx_y] = lfm.above_y[tx_y] | ((VP9_SIZE_MASK[bsize] & VP9_ABOVE_64X64_TX_MASK[tx_y]) << sy);
+    lfm.left_y[tx_y] = lfm.left_y[tx_y] | ((VP9_SIZE_MASK[bsize] & VP9_LEFT_64X64_TX_MASK[tx_y]) << sy);
+    if tx_y == VP9_TX_4X4 { lfm.int_4x4_y = lfm.int_4x4_y | (VP9_SIZE_MASK[bsize] << sy); }
+}
+
+fn vp9_lf_build_masks(lfi: const Vp9LfInfo&, mi: const Vp9ModeInfo&, sh_y: i64, sh_uv: i64, lfm: Vp9LfMask&) {
+    let bsize = mi.sb_type;
+    let tx_y = mi.tx_size;
+    let tx_uv = VP9_UV_TXSIZE_420[bsize * 4 + tx_y];
+    let lvl = vp9_get_lf_level(lfi, mi);
+    if lvl == 0 { return; }
+    vp9_lf_build_y_mask(lfi, mi, sh_y, lfm);
+    let suv = sh_uv as! u16;
+    let ap_uv: u16 = VP9_ABOVE_PRED_MASK_UV[bsize] << suv;
+    let lp_uv: u16 = VP9_LEFT_PRED_MASK_UV[bsize] << suv;
+    lfm.above_uv[tx_uv] = lfm.above_uv[tx_uv] | ap_uv;
+    lfm.left_uv[tx_uv] = lfm.left_uv[tx_uv] | lp_uv;
+    if mi.skip != 0 && vp9_is_inter_mi(mi) { return; }
+    let at_uv: u16 = (VP9_SIZE_MASK_UV[bsize] & VP9_ABOVE_64X64_TX_MASK_UV[tx_uv]) << suv;
+    let lt_uv: u16 = (VP9_SIZE_MASK_UV[bsize] & VP9_LEFT_64X64_TX_MASK_UV[tx_uv]) << suv;
+    lfm.above_uv[tx_uv] = lfm.above_uv[tx_uv] | at_uv;
+    lfm.left_uv[tx_uv] = lfm.left_uv[tx_uv] | lt_uv;
+    if tx_uv == VP9_TX_4X4 {
+        let i4_uv: u16 = VP9_SIZE_MASK_UV[bsize] << suv;
+        lfm.int_4x4_uv = lfm.int_4x4_uv | i4_uv;
+    }
+}
+
+fn vp9_lf_mi_at(mi_grid: const i32[:], mi_stride: i64, mi_pool: const Vp9ModeInfo[:], r: i64, c: i64) -> Vp9ModeInfo {
+    return mi_pool[mi_grid[r * mi_stride + c]];
+}
+
+fn vp9_setup_mask_16(
+    lfi:       const Vp9LfInfo&,
+    mi_grid:   const i32[:],
+    mi_stride: i64,
+    mi_pool:   const Vp9ModeInfo[:],
+    mi_row:    i64,
+    mi_col:    i64,
+    r0:        i64,
+    c0:        i64,
+    sh_y:      i64,
+    sh_uv:     i64,
+    max_r:     i64,
+    max_c:     i64,
+    lfm:       Vp9LfMask&,
+) {
+    let m0 = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row + r0, mi_col + c0);
+    vp9_lf_build_masks(lfi, m0, sh_y, sh_uv, lfm);
+    if m0.sb_type == VP9_BS_16X16 { return; }
+    if m0.sb_type == VP9_BS_16X8 {
+        if r0 + 1 < max_r {
+            let mb = mi_pool[mi_grid[(mi_row + r0 + 1) * mi_stride + mi_col + c0]];
+            vp9_lf_build_y_mask(lfi, mb, sh_y + 8, lfm);
+        }
+        return;
+    }
+    if m0.sb_type == VP9_BS_8X16 {
+        if c0 + 1 < max_c {
+            let mr = mi_pool[mi_grid[(mi_row + r0) * mi_stride + mi_col + c0 + 1]];
+            vp9_lf_build_y_mask(lfi, mr, sh_y + 1, lfm);
+        }
+        return;
+    }
+    const DY: i64[4] = [0, 1, 8, 9];
+    for k in 1..4 {
+        let rc = r0 + (k >> 1);
+        let cc = c0 + (k & 1);
+        if rc < max_r && cc < max_c {
+            let mk = mi_pool[mi_grid[(mi_row + rc) * mi_stride + mi_col + cc]];
+            vp9_lf_build_y_mask(lfi, mk, sh_y + DY[k], lfm);
+        }
+    }
+}
+
+fn vp9_setup_mask_32(
+    lfi:       const Vp9LfInfo&,
+    mi_grid:   const i32[:],
+    mi_stride: i64,
+    mi_pool:   const Vp9ModeInfo[:],
+    mi_row:    i64,
+    mi_col:    i64,
+    r0:        i64,
+    c0:        i64,
+    sh_y:      i64,
+    sh_uv:     i64,
+    max_r:     i64,
+    max_c:     i64,
+    lfm:       Vp9LfMask&,
+) {
+    let m0 = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row + r0, mi_col + c0);
+    if m0.sb_type >= VP9_BS_16X32 {
+        vp9_lf_build_masks(lfi, m0, sh_y, sh_uv, lfm);
+        if m0.sb_type == VP9_BS_32X16 && r0 + 2 < max_r {
+            let mb = mi_pool[mi_grid[(mi_row + r0 + 2) * mi_stride + mi_col + c0]];
+            vp9_lf_build_masks(lfi, mb, sh_y + 16, sh_uv + 4, lfm);
+        } else if m0.sb_type == VP9_BS_16X32 && c0 + 2 < max_c {
+            let mr = mi_pool[mi_grid[(mi_row + r0) * mi_stride + mi_col + c0 + 2]];
+            vp9_lf_build_masks(lfi, mr, sh_y + 2, sh_uv + 1, lfm);
+        }
+        return;
+    }
+    const SY16:  i64[4] = [0, 2, 16, 18];
+    const SUV16: i64[4] = [0, 1, 4, 5];
+    for k in 4 {
+        let rc = r0 + (k & 2);
+        let cc = c0 + ((k & 1) << 1);
+        if rc < max_r && cc < max_c {
+            vp9_setup_mask_16(lfi, mi_grid, mi_stride, mi_pool, mi_row, mi_col, rc, cc, sh_y + SY16[k], sh_uv + SUV16[k], max_r, max_c, lfm);
+        }
+    }
+}
+
+fn vp9_setup_mask_sb(
+    hdr:       const Vp9FrameHeader&,
+    lfi:       const Vp9LfInfo&,
+    mi_grid:   const i32[:],
+    mi_stride: i64,
+    mi_pool:   const Vp9ModeInfo[:],
+    mi_row:    i64,
+    mi_col:    i64,
+    lfm:       Vp9LfMask&,
+) {
+    lfm = Vp9LfMask { .. };
+    let rem_r: i64 = hdr.mi_rows - mi_row;
+    let rem_c: i64 = hdr.mi_cols - mi_col;
+    let max_r: i64 = if rem_r > 8 { 8 } else { rem_r };
+    let max_c: i64 = if rem_c > 8 { 8 } else { rem_c };
+    let m0 = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row, mi_col);
+    if m0.sb_type >= VP9_BS_32X64 {
+        vp9_lf_build_masks(lfi, m0, 0, 0, lfm);
+        if m0.sb_type == VP9_BS_64X32 && max_r > 4 {
+            let mb = mi_pool[mi_grid[(mi_row + 4) * mi_stride + mi_col]];
+            vp9_lf_build_masks(lfi, mb, 32, 8, lfm);
+        } else if m0.sb_type == VP9_BS_32X64 && max_c > 4 {
+            let mr = mi_pool[mi_grid[mi_row * mi_stride + mi_col + 4]];
+            vp9_lf_build_masks(lfi, mr, 4, 2, lfm);
+        }
+        return;
+    }
+    const SY32:  i64[4] = [0, 4, 32, 36];
+    const SUV32: i64[4] = [0, 2, 8, 10];
+    for k in 4 {
+        let rc = (k >> 1) << 2;
+        let cc = (k & 1) << 2;
+        if rc < max_r && cc < max_c {
+            vp9_setup_mask_32(lfi, mi_grid, mi_stride, mi_pool, mi_row, mi_col, rc, cc, SY32[k], SUV32[k], max_r, max_c, lfm);
+        }
+    }
+}
+
+fn vp9_lf_adjust_edge_rows(rows: i64, lfm: Vp9LfMask&) {
+    let one64: u64 = 1;
+    let shift_y = rows << 3;
+    let mask_y: u64 = (one64 << shift_y) - one64;
+    let shift_uv = ((rows + 1) >> 1) << 2;
+    let mask_uv: u16 = ((1 << shift_uv) - 1) as! u16;
+    for i in 3 {
+        lfm.left_y[i] = lfm.left_y[i] & mask_y;
+        lfm.above_y[i] = lfm.above_y[i] & mask_y;
+        lfm.left_uv[i] = lfm.left_uv[i] & mask_uv;
+        lfm.above_uv[i] = lfm.above_uv[i] & mask_uv;
+    }
+    lfm.int_4x4_y = lfm.int_4x4_y & mask_y;
+    lfm.int_4x4_uv = lfm.int_4x4_uv & mask_uv;
+    if rows == 1 {
+        lfm.above_uv[1] = lfm.above_uv[1] | lfm.above_uv[2];
+        lfm.above_uv[2] = 0;
+    } else if rows == 5 {
+        let hi: u16 = lfm.above_uv[2] & 0xff00;
+        lfm.above_uv[1] = lfm.above_uv[1] | hi;
+        lfm.above_uv[2] = lfm.above_uv[2] & ~hi;
+    }
+}
+
+fn vp9_lf_adjust_edge_cols(cols: i64, lfm: Vp9LfMask&) {
+    let one64:    u64 = 1;
+    let col_bits: u64 = (one64 << cols) - one64;
+    let mask_y:   u64 = col_bits * 0x0101010101010101;
+    let cu_bits = (1 << ((cols + 1) >> 1)) - 1;
+    let cui_bits = (1 << (cols >> 1)) - 1;
+    let mask_uv:     u16 = (cu_bits * 0x1111) as! u16;
+    let mask_uv_int: u16 = (cui_bits * 0x1111) as! u16;
+    for i in 3 {
+        lfm.left_y[i] = lfm.left_y[i] & mask_y;
+        lfm.above_y[i] = lfm.above_y[i] & mask_y;
+        lfm.left_uv[i] = lfm.left_uv[i] & mask_uv;
+        lfm.above_uv[i] = lfm.above_uv[i] & mask_uv;
+    }
+    lfm.int_4x4_y = lfm.int_4x4_y & mask_y;
+    lfm.int_4x4_uv = lfm.int_4x4_uv & mask_uv_int;
+    if cols == 1 {
+        lfm.left_uv[1] = lfm.left_uv[1] | lfm.left_uv[2];
+        lfm.left_uv[2] = 0;
+    } else if cols == 5 {
+        let hi: u16 = lfm.left_uv[2] & 0xcccc;
+        lfm.left_uv[1] = lfm.left_uv[1] | hi;
+        lfm.left_uv[2] = lfm.left_uv[2] & ~hi;
+    }
+}
+
+fn vp9_adjust_mask(hdr: const Vp9FrameHeader&, mi_row: i64, mi_col: i64, lfm: Vp9LfMask&) {
+    lfm.left_y[2] = lfm.left_y[2] | lfm.left_y[3];
+    lfm.above_y[2] = lfm.above_y[2] | lfm.above_y[3];
+    lfm.left_uv[2] = lfm.left_uv[2] | lfm.left_uv[3];
+    lfm.above_uv[2] = lfm.above_uv[2] | lfm.above_uv[3];
+
+    let lb_y: u64 = 0x1111111111111111;
+    let ab_y: u64 = 0x000000ff000000ff;
+    lfm.left_y[1] = lfm.left_y[1] | (lfm.left_y[0] & lb_y);
+    lfm.left_y[0] = lfm.left_y[0] & ~lb_y;
+    lfm.above_y[1] = lfm.above_y[1] | (lfm.above_y[0] & ab_y);
+    lfm.above_y[0] = lfm.above_y[0] & ~ab_y;
+    lfm.left_uv[1] = lfm.left_uv[1] | (lfm.left_uv[0] & 0x1111);
+    lfm.left_uv[0] = lfm.left_uv[0] & ~0x1111;
+    lfm.above_uv[1] = lfm.above_uv[1] | (lfm.above_uv[0] & 0x000f);
+    lfm.above_uv[0] = lfm.above_uv[0] & ~0x000f;
+
+    let rows: i64 = hdr.mi_rows;
+    let cols: i64 = hdr.mi_cols;
+    if mi_row + 8 > rows { vp9_lf_adjust_edge_rows(rows - mi_row, lfm); }
+    if mi_col + 8 > cols { vp9_lf_adjust_edge_cols(cols - mi_col, lfm); }
+    if mi_col == 0 {
+        for i in 3 {
+            lfm.left_y[i] = lfm.left_y[i] & 0xfefefefefefefefe;
+            lfm.left_uv[i] = lfm.left_uv[i] & 0xeeee;
+        }
+    }
+}
+
+fn vp9_lf_filter_unit(
+    buf:  u8[:],
+    off:  i64,
+    step: i64,
+    adv:  i64,
+    m16:  u32,
+    m8:   u32,
+    m4:   u32,
+    m4i:  u32,
+    lfi:  const Vp9LfInfo&,
+    lvl:  i64,
+) {
+    let mb = lfi.mblim[lvl];
+    let lm = lfi.lim[lvl];
+    let hv = lfi.hev_thr[lvl];
+    if m16 != 0 {
+        vp9_lf_edge_n(buf, off, step, adv, 16, mb, lm, hv);
+        return;
+    }
+    if m8 != 0 {
+        vp9_lf_edge_n(buf, off, step, adv, 8, mb, lm, hv);
+    } else if m4 != 0 {
+        vp9_lf_edge_n(buf, off, step, adv, 4, mb, lm, hv);
+    }
+    if m4i != 0 { vp9_lf_edge_n(buf, off + 4 * step, step, adv, 4, mb, lm, hv); }
+}
+
+fn vp9_lf_filter_row(
+    buf:     u8[:],
+    off:     i64,
+    step:    i64,
+    adv:     i64,
+    n_units: i64,
+    m16_in:  u32,
+    m8_in:   u32,
+    m4_in:   u32,
+    m4i_in:  u32,
+    lfi:     const Vp9LfInfo&,
+    lfl:     const u8[:],
+    lfl_off: i64,
+) {
+    var m16 = m16_in;
+    var m8 = m8_in;
+    var m4 = m4_in;
+    var m4i = m4i_in;
+    for c in n_units {
+        if ((m16 | m8 | m4 | m4i) & 1) != 0 {
+            let lvl: i64 = lfl[lfl_off + c];
+            vp9_lf_filter_unit(buf, off + c * 8, step, adv, m16 & 1, m8 & 1, m4 & 1, m4i & 1, lfi, lvl);
+        }
+        m16 = m16 >> 1;
+        m8 = m8 >> 1;
+        m4 = m4 >> 1;
+        m4i = m4i >> 1;
+    }
+}
+
+fn vp9_lf_plane_ss00(hdr: const Vp9FrameHeader&, lfi: const Vp9LfInfo&, lfm: const Vp9LfMask&, dst: u8[:], base: i64, stride: i64, mi_row: i64) {
+    let rows: i64 = hdr.mi_rows;
+    var m16 = lfm.left_y[2];
+    var m8 = lfm.left_y[1];
+    var m4 = lfm.left_y[0];
+    var m4i = lfm.int_4x4_y;
+    var r: i64 = 0;
+    while r < 8 && mi_row + r < rows {
+        let ro = base + r * 8 * stride;
+        vp9_lf_filter_row(dst, ro, 1, stride, 8, (m16 & 0xff) as! u32, (m8 & 0xff) as! u32, (m4 & 0xff) as! u32, (m4i & 0xff) as! u32, lfi, lfm.lfl_y[..], r * 8);
+        m16 = m16 >> 8; m8 = m8 >> 8; m4 = m4 >> 8; m4i = m4i >> 8;
+        r += 1;
+    }
+    m16 = lfm.above_y[2];
+    m8 = lfm.above_y[1];
+    m4 = lfm.above_y[0];
+    m4i = lfm.int_4x4_y;
+    r = 0;
+    while r < 8 && mi_row + r < rows {
+        let ro = base + r * 8 * stride;
+        let top_ok = mi_row + r > 0;
+        let hm16 = if top_ok { (m16 & 0xff) as! u32 } else { 0 };
+        let hm8 = if top_ok { (m8 & 0xff) as! u32 } else { 0 };
+        let hm4 = if top_ok { (m4 & 0xff) as! u32 } else { 0 };
+        vp9_lf_filter_row(dst, ro, stride, 1, 8, hm16, hm8, hm4, (m4i & 0xff) as! u32, lfi, lfm.lfl_y[..], r * 8);
+        m16 = m16 >> 8; m8 = m8 >> 8; m4 = m4 >> 8; m4i = m4i >> 8;
+        r += 1;
+    }
+}
+
+fn vp9_lf_fill_lfl_uv(rows: i64, mi_row: i64, lfm: const Vp9LfMask&, lfl_uv: u8[:]) {
+    for ry in 4 {
+        if mi_row + ry * 2 >= rows { return; }
+        for c in 4 { lfl_uv[ry * 4 + c] = lfm.lfl_y[ry * 16 + c * 2]; }
+    }
+}
+
+fn vp9_lf_ss11_vert(
+    rows:   i64,
+    mi_row: i64,
+    lfi:    const Vp9LfInfo&,
+    lfm:    const Vp9LfMask&,
+    lfl_uv: const u8[:],
+    dst:    u8[:],
+    base:   i64,
+    stride: i64,
+) {
+    var m16: u32 = lfm.left_uv[2];
+    var m8:  u32 = lfm.left_uv[1];
+    var m4:  u32 = lfm.left_uv[0];
+    var m4i: u32 = lfm.int_4x4_uv;
+    var r:   i64 = 0;
+    while r < 8 && mi_row + r < rows {
+        let ro = base + (r >> 1) * 8 * stride;
+        vp9_lf_filter_row(dst, ro, 1, stride, 4, m16 & 15, m8 & 15, m4 & 15, m4i & 15, lfi, lfl_uv, r * 2);
+        m16 = m16 >> 4; m8 = m8 >> 4; m4 = m4 >> 4; m4i = m4i >> 4;
+        r += 2;
+    }
+}
+
+fn vp9_lf_ss11_horiz(
+    rows:   i64,
+    mi_row: i64,
+    lfi:    const Vp9LfInfo&,
+    lfm:    const Vp9LfMask&,
+    lfl_uv: const u8[:],
+    dst:    u8[:],
+    base:   i64,
+    stride: i64,
+) {
+    var m16: u32 = lfm.above_uv[2];
+    var m8:  u32 = lfm.above_uv[1];
+    var m4:  u32 = lfm.above_uv[0];
+    var m4i: u32 = lfm.int_4x4_uv;
+    var r:   i64 = 0;
+    while r < 8 && mi_row + r < rows {
+        let ro = base + (r >> 1) * 8 * stride;
+        let top_ok = mi_row + r > 0;
+        let hm16 = if top_ok { m16 & 15 } else { 0 };
+        let hm8 = if top_ok { m8 & 15 } else { 0 };
+        let hm4 = if top_ok { m4 & 15 } else { 0 };
+        let hm4i = if mi_row + r == rows - 1 { 0 } else { m4i & 15 };
+        vp9_lf_filter_row(dst, ro, stride, 1, 4, hm16, hm8, hm4, hm4i, lfi, lfl_uv, r * 2);
+        m16 = m16 >> 4; m8 = m8 >> 4; m4 = m4 >> 4; m4i = m4i >> 4;
+        r += 2;
+    }
+}
+
+fn vp9_lf_plane_ss11(hdr: const Vp9FrameHeader&, lfi: const Vp9LfInfo&, lfm: const Vp9LfMask&, dst: u8[:], base: i64, stride: i64, mi_row: i64) {
+    let rows: i64 = hdr.mi_rows;
+    var lfl_uv: u8[16] = [0; 16];
+    vp9_lf_fill_lfl_uv(rows, mi_row, lfm, lfl_uv[..]);
+    vp9_lf_ss11_vert(rows, mi_row, lfi, lfm, lfl_uv[..], dst, base, stride);
+    vp9_lf_ss11_horiz(rows, mi_row, lfi, lfm, lfl_uv[..], dst, base, stride);
+}
+
+fn vp9_lf_non420_large(
+    tx_size: i32,
+    cu:      u32,
+    cx:      i64,
+    ru:      i64,
+    r:       i64,
+    skip_c:  bool,
+    skip_r:  bool,
+    sb_4_c:  bool,
+    sb_4_r:  bool,
+    m16_c:   u32&,
+    m8_c:    u32&,
+    m16_r:   u32[:],
+    m8_r:    u32[:],
+) {
+    let mask_align: i64 = if tx_size == VP9_TX_32X32 { 3 } else { 1 };
+    if !skip_c && (cx & mask_align) == 0 {
+        if !sb_4_c { m16_c = m16_c | cu; } else { m8_c = m8_c | cu; }
+    }
+    if !skip_r && (ru & mask_align) == 0 {
+        if !sb_4_r { m16_r[r] = m16_r[r] | cu; } else { m8_r[r] = m8_r[r] | cu; }
+    }
+}
+
+fn vp9_lf_non420_small(
+    tx_size:   i32,
+    cu:        u32,
+    cx:        i64,
+    ru:        i64,
+    r:         i64,
+    skip_this: bool,
+    skip_c:    bool,
+    skip_r:    bool,
+    sb_4_c:    bool,
+    m8_c:      u32&,
+    m4_c:      u32&,
+    m8_r:      u32[:],
+    m4_r:      u32[:],
+    m4i_r:     u32[:],
+) {
+    if !skip_c {
+        if tx_size == VP9_TX_8X8 || (cx & 3) == 0 { m8_c = m8_c | cu; } else { m4_c = m4_c | cu; }
+    }
+    if !skip_r {
+        if tx_size == VP9_TX_8X8 || (ru & 3) == 0 { m8_r[r] = m8_r[r] | cu; } else { m4_r[r] = m4_r[r] | cu; }
+    }
+    if !skip_this && tx_size == VP9_TX_4X4 && !sb_4_c { m4i_r[r] = m4i_r[r] | cu; }
+}
+
+fn vp9_lf_non420_cell(
+    hdr:    const Vp9FrameHeader&,
+    lfi:    const Vp9LfInfo&,
+    mi:     const Vp9ModeInfo&,
+    r:      i64,
+    c:      i64,
+    mi_row: i64,
+    mi_col: i64,
+    m16_c:  u32&,
+    m8_c:   u32&,
+    m4_c:   u32&,
+    m16_r:  u32[:],
+    m8_r:   u32[:],
+    m4_r:   u32[:],
+    m4i_r:  u32[:],
+    lfl:    u8[:],
+) {
+    let ss_x: i64 = hdr.subsampling_x;
+    let ss_y: i64 = hdr.subsampling_y;
+    let cx = c >> ss_x;
+    let ru = r >> ss_y;
+    let lvl = vp9_get_lf_level(lfi, mi);
+    lfl[(r << 3) + cx] = lvl as! u8;
+    if lvl == 0 { return; }
+    let bsize = mi.sb_type;
+    let tx_size = vp9_uv_tx_size(bsize, mi.tx_size, hdr.subsampling_x, hdr.subsampling_y);
+    let skip_this = mi.skip != 0 && vp9_is_inter_mi(mi);
+    let skip_c = skip_this && VP9_NUM_8X8_W[bsize] > 1 && (c & (VP9_NUM_8X8_W[bsize] - 1)) != 0;
+    let skip_r = skip_this && VP9_NUM_8X8_H[bsize] > 1 && (r & (VP9_NUM_8X8_H[bsize] - 1)) != 0;
+    let sb_4_c = ss_x != 0 && mi_col + c == hdr.mi_cols - 1;
+    let sb_4_r = ss_y != 0 && mi_row + r == hdr.mi_rows - 1;
+    let cu: u32 = 1 << cx;
+    if tx_size >= VP9_TX_16X16 {
+        vp9_lf_non420_large(tx_size, cu, cx, ru, r, skip_c, skip_r, sb_4_c, sb_4_r, m16_c, m8_c, m16_r, m8_r);
+    } else {
+        vp9_lf_non420_small(tx_size, cu, cx, ru, r, skip_this, skip_c, skip_r, sb_4_c, m8_c, m4_c, m8_r, m4_r, m4i_r);
+    }
+}
+
+fn vp9_lf_non420_horiz(
+    hdr:    const Vp9FrameHeader&,
+    lfi:    const Vp9LfInfo&,
+    dst:    u8[:],
+    base:   i64,
+    stride: i64,
+    mi_row: i64,
+    m16_r:  const u32[:],
+    m8_r:   const u32[:],
+    m4_r:   const u32[:],
+    m4i_r:  const u32[:],
+    lfl:    const u8[:],
+) {
+    let ss_x:   i64 = hdr.subsampling_x;
+    let ss_y:   i64 = hdr.subsampling_y;
+    let r_step: i64 = 1 << ss_y;
+    let rows:   i64 = hdr.mi_rows;
+    let n_u = 8 >> ss_x;
+    var r: i64 = 0;
+    while r < 8 && mi_row + r < rows {
+        let ro = base + (r >> ss_y) * 8 * stride;
+        let top_ok = mi_row + r > 0;
+        let skip_4r = ss_y != 0 && mi_row + r == rows - 1;
+        let hm16 = if top_ok { m16_r[r] } else { 0 };
+        let hm8 = if top_ok { m8_r[r] } else { 0 };
+        let hm4 = if top_ok { m4_r[r] } else { 0 };
+        let hm4i = if skip_4r { 0 } else { m4i_r[r] };
+        vp9_lf_filter_row(dst, ro, stride, 1, n_u, hm16, hm8, hm4, hm4i, lfi, lfl, r << 3);
+        r += r_step;
+    }
+}
+
+fn vp9_lf_plane_non420(
+    hdr:       const Vp9FrameHeader&,
+    lfi:       const Vp9LfInfo&,
+    mi_grid:   const i32[:],
+    mi_stride: i64,
+    mi_pool:   const Vp9ModeInfo[:],
+    dst:       u8[:],
+    base:      i64,
+    stride:    i64,
+    mi_row:    i64,
+    mi_col:    i64,
+) {
+    let ss_x:   i64 = hdr.subsampling_x;
+    let ss_y:   i64 = hdr.subsampling_y;
+    let r_step: i64 = 1 << ss_y;
+    let c_step: i64 = 1 << ss_x;
+    let rows:   i64 = hdr.mi_rows;
+    let cols:   i64 = hdr.mi_cols;
+    let n_u = 8 >> ss_x;
+    var m16_r: u32[8] = [0; 8];
+    var m8_r:  u32[8] = [0; 8];
+    var m4_r:  u32[8] = [0; 8];
+    var m4i_r: u32[8] = [0; 8];
+    var lfl:   u8[64] = [0; 64];
+    let border: u32 = if mi_col == 0 { 0xfffffffe } else { 0xffffffff };
+    var r: i64 = 0;
+    while r < 8 && mi_row + r < rows {
+        var m16_c: u32 = 0;
+        var m8_c:  u32 = 0;
+        var m4_c:  u32 = 0;
+        var c:     i64 = 0;
+        while c < 8 && mi_col + c < cols {
+            let mi = mi_pool[mi_grid[(mi_row + r) * mi_stride + mi_col + c]];
+            vp9_lf_non420_cell(hdr, lfi, mi, r, c, mi_row, mi_col, m16_c, m8_c, m4_c, m16_r[..], m8_r[..], m4_r[..], m4i_r[..], lfl[..]);
+            c += c_step;
+        }
+        let ro = base + (r >> ss_y) * 8 * stride;
+        vp9_lf_filter_row(dst, ro, 1, stride, n_u, m16_c & border, m8_c & border, m4_c & border, m4i_r[r], lfi, lfl[..], r << 3);
+        r += r_step;
+    }
+    vp9_lf_non420_horiz(hdr, lfi, dst, base, stride, mi_row, m16_r[..], m8_r[..], m4_r[..], m4i_r[..], lfl[..]);
+}
+
+fn vp9_loop_filter_frame(
+    hdr:       const Vp9FrameHeader&,
+    lfi:       Vp9LfInfo&,
+    mi_grid:   const i32[:],
+    mi_stride: i64,
+    mi_pool:   const Vp9ModeInfo[:],
+    y_buf:     u8[:],
+    y_stride:  i64,
+    u_buf:     u8[:],
+    v_buf:     u8[:],
+    uv_stride: i64,
+) {
+    if hdr.lf.filter_level == 0 { return; }
+    vp9_lf_frame_init(lfi, hdr);
+    var lfm = Vp9LfMask { .. };
+    var mi_row: i64 = 0;
+    while mi_row < hdr.mi_rows {
+        var mi_col: i64 = 0;
+        while mi_col < hdr.mi_cols {
+            vp9_setup_mask_sb(hdr, lfi, mi_grid, mi_stride, mi_pool, mi_row, mi_col, lfm);
+            vp9_adjust_mask(hdr, mi_row, mi_col, lfm);
+            let y_off = (mi_row << 3) * y_stride + (mi_col << 3);
+            vp9_lf_plane_ss00(hdr, lfi, lfm, y_buf, y_off, y_stride, mi_row);
+            let uv_r = (mi_row << 3) >> hdr.subsampling_y;
+            let uv_c = (mi_col << 3) >> hdr.subsampling_x;
+            let uv_off = uv_r * uv_stride + uv_c;
+            if hdr.subsampling_x == 1 && hdr.subsampling_y == 1 {
+                vp9_lf_plane_ss11(hdr, lfi, lfm, u_buf, uv_off, uv_stride, mi_row);
+                vp9_lf_plane_ss11(hdr, lfi, lfm, v_buf, uv_off, uv_stride, mi_row);
+            } else if hdr.subsampling_x == 0 && hdr.subsampling_y == 0 {
+                vp9_lf_plane_ss00(hdr, lfi, lfm, u_buf, uv_off, uv_stride, mi_row);
+                vp9_lf_plane_ss00(hdr, lfi, lfm, v_buf, uv_off, uv_stride, mi_row);
+            } else {
+                vp9_lf_plane_non420(hdr, lfi, mi_grid, mi_stride, mi_pool, u_buf, uv_off, uv_stride, mi_row, mi_col);
+                vp9_lf_plane_non420(hdr, lfi, mi_grid, mi_stride, mi_pool, v_buf, uv_off, uv_stride, mi_row, mi_col);
+            }
+            mi_col += 8;
+        }
+        mi_row += 8;
+    }
+}

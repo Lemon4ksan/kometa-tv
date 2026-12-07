@@ -27,6 +27,7 @@ class OracleCase:
     height: int
     frames: int
     extra_args: list[str]
+    pix_fmt: str = "yuv420p"
 
 
 CASES: list[OracleCase] = [
@@ -250,11 +251,72 @@ CASES: list[OracleCase] = [
         frames=16,
         extra_args=["-profile:v", "main", "-bf", "2", "-slices", "3", "-refs", "3", "-crf", "20"],
     ),
+    OracleCase(
+        name="vp9_ivf_317x193_life",
+        fmt="ivf",
+        codec="libvpx-vp9",
+        lavfi_src="life=s=317x193:rate=25:mold=10",
+        width=317,
+        height=193,
+        frames=14,
+        extra_args=["-b:v", "200k"],
+    ),
+    OracleCase(
+        name="vp9_ivf_lossless_iwht",
+        fmt="ivf",
+        codec="libvpx-vp9",
+        lavfi_src="testsrc2=s=96x64:rate=25",
+        width=96,
+        height=64,
+        frames=10,
+        extra_args=["-lossless", "1"],
+    ),
+    OracleCase(
+        name="vp9_webm_altref_aq",
+        fmt="webm",
+        codec="libvpx-vp9",
+        lavfi_src="mandelbrot=s=128x96:rate=25",
+        width=128,
+        height=96,
+        frames=16,
+        extra_args=["-auto-alt-ref", "1", "-lag-in-frames", "8", "-aq-mode", "1", "-b:v", "140k"],
+    ),
+    OracleCase(
+        name="vp9_ivf_multitile",
+        fmt="ivf",
+        codec="libvpx-vp9",
+        lavfi_src="testsrc2=s=512x128:rate=25",
+        width=512,
+        height=128,
+        frames=8,
+        extra_args=["-tile-columns", "1", "-tile-rows", "1", "-b:v", "300k"],
+    ),
+    OracleCase(
+        name="vp9_mp4_multikf_crop",
+        fmt="mp4",
+        codec="libvpx-vp9",
+        lavfi_src="testsrc2=s=162x122:rate=25",
+        width=162,
+        height=122,
+        frames=14,
+        extra_args=["-g", "5", "-crf", "24", "-b:v", "0"],
+    ),
+    OracleCase(
+        name="vp9_ivf_profile1_yuv444p",
+        fmt="ivf",
+        codec="libvpx-vp9",
+        lavfi_src="rgbtestsrc=s=96x64:rate=25",
+        width=96,
+        height=64,
+        frames=10,
+        extra_args=["-profile:v", "1", "-b:v", "160k"],
+        pix_fmt="yuv444p",
+    ),
 ]
 
 
 def run_cmd(cmd: list[str], cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, check=False, cwd=cwd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(
             f"Command failed ({proc.returncode}): {' '.join(cmd)}\n"
@@ -267,8 +329,10 @@ def build_runner() -> None:
     (ROOT / "bin").mkdir(parents=True, exist_ok=True)
     run_cmd([
         "pwsh", "-NoProfile", "-Command",
-        "laptop-run -- goose build -O2 -o bin/video_diff_runner.exe tools/video_diff_runner.goose; "
-        "if ($LASTEXITCODE -eq 0) { laptop-run --pull bin/video_diff_runner.exe }",
+        (
+            "laptop-run -- goose build -O2 -o bin/video_diff_runner.exe tools/video_diff_runner.goose; "
+            "if ($LASTEXITCODE -eq 0) { laptop-run --pull bin/video_diff_runner.exe }"
+        ),
     ])
 
 
@@ -279,22 +343,22 @@ def generate_and_ref_decode(spec: OracleCase) -> tuple[Path, Path]:
     enc_cmd = [
         "ffmpeg", "-y", "-f", "lavfi", "-i", spec.lavfi_src,
         "-frames:v", str(spec.frames),
-        "-pix_fmt", "yuv420p",
+        "-pix_fmt", spec.pix_fmt,
         "-c:v", spec.codec, *spec.extra_args,
         "-f", spec.fmt, str(in_path),
     ]
     run_cmd(enc_cmd)
     dec_cmd = [
         "ffmpeg", "-y", "-i", str(in_path),
-        "-f", "rawvideo", "-pix_fmt", "yuv420p", str(ref_path),
+        "-f", "rawvideo", "-pix_fmt", spec.pix_fmt, str(ref_path),
     ]
     run_cmd(dec_cmd)
     return in_path, ref_path
 
 
-def find_first_diff(got: bytes, ref: bytes, w: int, h: int) -> str:
-    cw = (w + 1) // 2
-    ch = (h + 1) // 2
+def find_first_diff(got: bytes, ref: bytes, w: int, h: int, pix_fmt: str) -> str:
+    cw = w if pix_fmt == "yuv444p" else (w + 1) // 2
+    ch = h if pix_fmt in ("yuv444p", "yuv422p") else (h + 1) // 2
     y_sz = w * h
     uv_sz = cw * ch
     frame_sz = y_sz + 2 * uv_sz
@@ -326,7 +390,7 @@ def verify_case(spec: OracleCase) -> bool:
         print(f"[PASS] {spec.name}: exact match ({len(got)} bytes) | {summary}")
         return True
     diff_cnt = sum(1 for a, b in zip(got, ref) if a != b) + abs(len(got) - len(ref))
-    detail = find_first_diff(got, ref, spec.width, spec.height)
+    detail = find_first_diff(got, ref, spec.width, spec.height, spec.pix_fmt)
     print(f"[FAIL] {spec.name}: {diff_cnt} differing bytes, first {detail}")
     return False
 
