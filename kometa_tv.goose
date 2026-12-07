@@ -9,6 +9,7 @@ import std;
 import media.types;
 import media.ebml;
 import media.ivf;
+import media.webm;
 
 const KOMETA_TV_VERSION: const u8[:] = "0.1.0";
 

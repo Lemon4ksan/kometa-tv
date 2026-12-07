@@ -121,7 +121,48 @@ fn ebml_trim_nul(s: const u8[:]) -> const u8[:] {
     return s[0..end];
 }
 
-// Reads the next EBML element inside `[pos, container_end)`.
+// Peeks an EBML element header at `pos` without requiring the full payload to fit in `[pos, container_end)`.
+// Returns `(elem, declared_end, status)`. For bounded payloads beyond `container_end`, `status` is `Ok`.
+fn ebml_peek_header(
+    buf:             const u8[:],
+    pos:             i64,
+    container_end:   i64,
+    allow_eof_trunc: bool,
+    max_id_len:      i64 = 4,
+    max_size_len:    i64 = 8,
+) -> EbmlElement, i64, DemuxStatus {
+    let trunc_st = if allow_eof_trunc { DemuxStatus.NeedMoreInput } else { DemuxStatus.Corrupted };
+    guard pos >= 0 && container_end >= pos && container_end <= buf.len else {
+        return EbmlElement { .. }, pos, DemuxStatus.Corrupted;
+    }
+    if pos == container_end { return EbmlElement { .. }, pos, DemuxStatus.End; }
+
+    let id, sz_pos, st_id = ebml_read_vint_id(buf, pos, container_end, max_id_len, trunc_st);
+    guard st_id.ok() else { return EbmlElement { .. }, pos, st_id; }
+
+    let size, is_unknown, pay_start, st_sz = ebml_read_vint_size(
+        buf, sz_pos, container_end, max_size_len, trunc_st,
+    );
+    guard st_sz.ok() else { return EbmlElement { .. }, pos, st_sz; }
+
+    var decl_end = container_end;
+    if !is_unknown {
+        guard size <= EBML_MAX_I64_U64 else { return EbmlElement { .. }, pos, DemuxStatus.Corrupted; }
+        let sz_i: i64 = size as! i64;
+        guard sz_i <= EBML_MAX_I64_U64 as! i64 - pay_start else { return EbmlElement { .. }, pos, DemuxStatus.Corrupted; }
+        decl_end = pay_start + sz_i;
+    }
+    let elem = EbmlElement {
+        id:            id,
+        hdr_start:     pos,
+        payload_start: pay_start,
+        payload_end:   if decl_end < container_end { decl_end } else { container_end },
+        unknown_size:  is_unknown,
+    };
+    return elem, decl_end, DemuxStatus.Ok;
+}
+
+// Reads the next EBML element inside `[pos, container_end)`, requiring payload bounds when sized.
 fn ebml_next_element(
     buf:             const u8[:],
     pos:             i64,
@@ -131,31 +172,9 @@ fn ebml_next_element(
     max_size_len:    i64 = 8,
 ) -> EbmlElement, DemuxStatus {
     let trunc_st = if allow_eof_trunc { DemuxStatus.NeedMoreInput } else { DemuxStatus.Corrupted };
-    guard pos >= 0 && container_end >= pos && container_end <= buf.len else {
-        return EbmlElement { .. }, DemuxStatus.Corrupted;
-    }
-    if pos == container_end { return EbmlElement { .. }, DemuxStatus.End; }
-
-    let id, sz_pos, st_id = ebml_read_vint_id(buf, pos, container_end, max_id_len, trunc_st);
-    guard st_id.ok() else { return EbmlElement { .. }, st_id; }
-
-    let size, is_unknown, pay_start, st_sz = ebml_read_vint_size(
-        buf, sz_pos, container_end, max_size_len, trunc_st,
-    );
-    guard st_sz.ok() else { return EbmlElement { .. }, st_sz; }
-
-    var pay_end = container_end;
-    if !is_unknown {
-        guard size <= EBML_MAX_I64_U64 else { return EbmlElement { .. }, DemuxStatus.Corrupted; }
-        let sz_i: i64 = size as! i64;
-        guard sz_i <= container_end - pay_start else { return EbmlElement { .. }, trunc_st; }
-        pay_end = pay_start + sz_i;
-    }
-    return EbmlElement {
-        id:            id,
-        hdr_start:     pos,
-        payload_start: pay_start,
-        payload_end:   pay_end,
-        unknown_size:  is_unknown,
-    }, DemuxStatus.Ok;
+    var el, decl_end, st = ebml_peek_header(buf, pos, container_end, allow_eof_trunc, max_id_len, max_size_len);
+    guard st.ok() else { return EbmlElement { .. }, st; }
+    if !el.unknown_size && decl_end > container_end { return EbmlElement { .. }, trunc_st; }
+    el.payload_end = decl_end;
+    return el, DemuxStatus.Ok;
 }
