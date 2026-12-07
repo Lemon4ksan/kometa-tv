@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// Differential video oracle runner for `kometa_tv`.
+// Demuxes IVF, WebM, MP4, or raw Annex-B H.264 streams into planar YUV420p frames
+// for byte-exact comparison against `ffmpeg`.
+//
+// Usage:
+//   video_diff_runner <in_path> <out_yuv_path>
+
+import std;
+import os;
+import kometa_tv from "..";
+
+var g_in:   u8[>..]                    = [];
+var g_out:  u8[>..]                    = [];
+var g_vp8:  kometa_video::Vp8Decoder   = kometa_video::Vp8Decoder { .. };
+var g_h264: kometa_video::H264Decoder  = kometa_video::H264Decoder { .. };
+var g_dpb:  kometa_video::H264Dpb      = kometa_video::H264Dpb {};
+var g_ctx:  kometa_video::H264FrameCtx = kometa_video::H264FrameCtx {};
+var g_frm:  kometa_video::VideoFrame   = kometa_video::VideoFrame { .. };
+
+fn append_plane_bytes(
+    out_path: const u8[:],
+    data:     const u8[:],
+    stride:   i64,
+    w:        i64,
+    h:        i64,
+) -> bool {
+    g_out.clear();
+    for r in h {
+        let off = r * stride;
+        for c in w { g_out.push(data[off + c]); }
+    }
+    return append_file(out_path, g_out[..]);
+}
+
+fn emit_frame_yuv(out_path: const u8[:], f: const kometa_video::VideoFrame&) -> bool {
+    if !append_plane_bytes(out_path, f.y_data[..], f.y_stride, f.width, f.height) {
+        return false;
+    }
+    if !append_plane_bytes(out_path, f.u_data[..], f.uv_stride, f.chroma_width, f.chroma_height) {
+        return false;
+    }
+    return append_plane_bytes(
+        out_path, f.v_data[..], f.uv_stride, f.chroma_width, f.chroma_height,
+    );
+}
+
+fn run_ivf(out_path: const u8[:]) -> i64, i64, i64 {
+    var cur, st = kometa_tv::ivf_open(g_in[..]);
+    if !st.ok() { abort("ivf_open failed"); }
+    kometa_video::vp8_init(g_vp8);
+    var shown_cnt: i64 = 0;
+    var w:         i64 = cur.info.width;
+    var h:         i64 = cur.info.height;
+    while true {
+        let pkt, pst = cur.next(g_in[..]);
+        if pst == kometa_tv::DemuxStatus.End { break; }
+        if !pst.ok() { abort("ivf next failed"); }
+        let dec_err = kometa_video::vp8_decode_frame(g_vp8, pkt.slice(g_in[..]), g_frm);
+        if !kometa_video::ok(dec_err) { abort("vp8_decode_frame failed"); }
+        if g_vp8.last_shown {
+            w = g_frm.width;
+            h = g_frm.height;
+            if !emit_frame_yuv(out_path, g_frm) { abort("emit_frame_yuv failed"); }
+            shown_cnt += 1;
+        }
+    }
+    return w, h, shown_cnt;
+}
+
+fn run_webm(out_path: const u8[:]) -> i64, i64, i64 {
+    var cur, st = kometa_tv::webm_open_video(g_in[..]);
+    if !st.ok() { abort("webm_open_video failed"); }
+    kometa_video::vp8_init(g_vp8);
+    var shown_cnt: i64 = 0;
+    var w:         i64 = cur.info.video.width;
+    var h:         i64 = cur.info.video.height;
+    while true {
+        let pkt, pst = cur.next(g_in[..]);
+        if pst == kometa_tv::DemuxStatus.End { break; }
+        if !pst.ok() { abort("webm next failed"); }
+        let dec_err = kometa_video::vp8_decode_frame(g_vp8, pkt.slice(g_in[..]), g_frm);
+        if !kometa_video::ok(dec_err) { abort("vp8_decode_frame failed"); }
+        if g_vp8.last_shown {
+            w = g_frm.width;
+            h = g_frm.height;
+            if !emit_frame_yuv(out_path, g_frm) { abort("emit_frame_yuv failed"); }
+            shown_cnt += 1;
+        }
+    }
+    return w, h, shown_cnt;
+}
+
+fn run_mp4(out_path: const u8[:]) -> i64, i64, i64 {
+    var cur = kometa_tv::Mp4VideoCursor { .. };
+    let st = kometa_tv::mp4_open_video(cur, g_in[..]);
+    if !st.ok() { abort("mp4_open_video failed"); }
+    if cur.info.codec != kometa_tv::VideoCodec.H264 { abort("unsupported mp4 codec"); }
+
+    kometa_video::h264_init(g_h264, g_dpb);
+    let extra = kometa_tv::mp4_extra_slice(cur.info, g_in[..]);
+    if !kometa_video::ok(kometa_video::h264_set_extradata(g_h264, extra)) {
+        abort("h264_set_extradata failed");
+    }
+
+    var shown_cnt: i64 = 0;
+    var w:         i64 = cur.info.width;
+    var h:         i64 = cur.info.height;
+    while true {
+        let pkt, pst = cur.next(g_in[..]);
+        if pst == kometa_tv::DemuxStatus.End { break; }
+        if !pst.ok() { abort("mp4 next failed"); }
+        var got = false;
+        let dec_err = kometa_video::h264_decode_packet(g_h264, g_dpb, g_ctx, pkt.slice(g_in[..]), g_frm, got);
+        if !kometa_video::ok(dec_err) { abort("h264_decode_packet failed"); }
+        if got {
+            w = g_frm.width;
+            h = g_frm.height;
+            if !emit_frame_yuv(out_path, g_frm) { abort("emit_frame_yuv failed"); }
+            shown_cnt += 1;
+        }
+    }
+    return w, h, shown_cnt;
+}
+
+fn run_annexb_h264(out_path: const u8[:]) -> i64, i64, i64 {
+    kometa_video::h264_init(g_h264, g_dpb);
+    var shown_cnt: i64 = 0;
+    var w:         i64 = 0;
+    var h:         i64 = 0;
+    var pos:       i64 = 0;
+    while pos < g_in.len {
+        let start, nlen, has = kometa_video::h264_next_annexb_nal(g_in[..], pos);
+        if has {
+            let err = kometa_video::h264_decode_nal_unit(g_h264, g_dpb, g_ctx, g_in[start..(start + nlen)]);
+            if !kometa_video::ok(err) { abort("h264_decode_nal_unit failed"); }
+            if g_h264.in_frame && g_h264.mbs_done >= g_ctx.mb_w * g_ctx.mb_h {
+                var got = false;
+                let ferr = kometa_video::h264_finish_frame(g_h264, g_dpb, g_ctx, g_frm, got);
+                if !kometa_video::ok(ferr) { abort("h264_finish_frame failed"); }
+                if got {
+                    w = g_frm.width;
+                    h = g_frm.height;
+                    if !emit_frame_yuv(out_path, g_frm) { abort("emit_frame_yuv failed"); }
+                    shown_cnt += 1;
+                }
+            }
+        }
+    }
+    return w, h, shown_cnt;
+}
+
+fn looks_like_annexb(src: const u8[:]) -> bool {
+    if src.len >= 3 && src[0] == 0 && src[1] == 0 && src[2] == 1 { return true; }
+    return src.len >= 4 && src[0] == 0 && src[1] == 0 && src[2] == 0 && src[3] == 1;
+}
+
+fn main() {
+    if arg_count() < 3 {
+        write_stderr("usage: video_diff_runner <in_path> <out_yuv_path>\n");
+        abort("missing arguments");
+    }
+    var in_path:  u8[>..] = [];
+    var out_path: u8[>..] = [];
+    arg(1, in_path);
+    arg(2, out_path);
+
+    g_in.clear();
+    if !read_file(in_path[..], g_in) { abort("read input failed"); }
+    g_out.clear();
+    if !write_file(out_path[..], g_out[..]) { abort("create output failed"); }
+
+    var w:      i64 = 0;
+    var h:      i64 = 0;
+    var frames: i64 = 0;
+    if kometa_tv::ivf_probe(g_in[..]) {
+        w, h, frames = run_ivf(out_path[..]);
+    } else if kometa_tv::webm_probe(g_in[..]) {
+        w, h, frames = run_webm(out_path[..]);
+    } else if kometa_tv::mp4_probe(g_in[..]) {
+        w, h, frames = run_mp4(out_path[..]);
+    } else if looks_like_annexb(g_in[..]) {
+        w, h, frames = run_annexb_h264(out_path[..]);
+    } else {
+        abort("unsupported container");
+    }
+    print("ORACLE w=", w, " h=", h, " frames=", frames, "\n");
+}
