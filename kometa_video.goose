@@ -19,6 +19,8 @@ import codec.vp8_tokens;
 import codec.vp8;
 import codec.h264_bits;
 import codec.h264_ps;
+import codec.h264_tables;
+import codec.h264_transform;
 
 const VIDEO_CODEC_VERSION: const u8[:] = "0.1.0";
 
