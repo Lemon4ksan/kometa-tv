@@ -9,6 +9,7 @@ import std;
 import render.frame;
 import render.yuv_rgb;
 import codec.bool_decoder;
+import codec.vp8_tables;
 
 const VIDEO_CODEC_VERSION: const u8[:] = "0.1.0";
 
