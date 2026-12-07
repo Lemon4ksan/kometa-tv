@@ -366,6 +366,7 @@ fn h264_decode_mv_part(
     dpb:      const H264Dpb&,
     br:       H264BitReader&,
     rbsp:     const u8[:],
+    sh:       const H264SliceHdr&,
     gx:       i64,
     gy:       i64,
     bw:       i64,
@@ -390,7 +391,9 @@ fn h264_decode_mv_part(
         ref_idx: ref_i,
         ref_id:  dpb.slots[slot].uid,
     };
-    return h264_apply_mv_mc_rect(ctx, dpb, gx, gy, bw, bh, mv);
+    if !h264_apply_mv_mc_rect(ctx, dpb, gx, gy, bw, bh, mv) { return false; }
+    if sh.has_explicit_weights { h264_apply_rect_l0_weight_inplace(ctx, sh, gx, gy, bw, bh, ref_i); }
+    return true;
 }
 
 fn h264_p_part_tag(mb_type: i32, p: i64) -> i32 {
@@ -411,6 +414,7 @@ fn h264_decode_p_part(
     dpb:      const H264Dpb&,
     br:       H264BitReader&,
     rbsp:     const u8[:],
+    sh:       const H264SliceHdr&,
     mb_x:     i64,
     mb_y:     i64,
     mb_type:  i32,
@@ -422,7 +426,7 @@ fn h264_decode_p_part(
 ) -> bool {
     let gx = mb_x * 4 + (if mb_type == 2 { p * 2 } else { 0 });
     let gy = mb_y * 4 + (if mb_type == 1 { p * 2 } else { 0 });
-    return h264_decode_mv_part(ctx, dpb, br, rbsp, gx, gy, bw, bh, ref_i, h264_p_part_tag(mb_type, p), slice_id);
+    return h264_decode_mv_part(ctx, dpb, br, rbsp, sh, gx, gy, bw, bh, ref_i, h264_p_part_tag(mb_type, p), slice_id);
 }
 
 fn h264_decode_p_16_or_split(
@@ -443,7 +447,7 @@ fn h264_decode_p_16_or_split(
     let bw: i64 = if mb_type == 2 { 2 } else { 4 };
     let bh: i64 = if mb_type == 1 { 2 } else { 4 };
     for p in n_parts {
-        if !h264_decode_p_part(ctx, dpb, br, rbsp, mb_x, mb_y, mb_type, p, bw, bh, refs[p], slice_id) { return false; }
+        if !h264_decode_p_part(ctx, dpb, br, rbsp, sh, mb_x, mb_y, mb_type, p, bw, bh, refs[p], slice_id) { return false; }
     }
     return true;
 }
@@ -453,6 +457,7 @@ fn h264_decode_one_sub_part(
     dpb:      const H264Dpb&,
     br:       H264BitReader&,
     rbsp:     const u8[:],
+    sh:       const H264SliceHdr&,
     sb_x:     i64,
     sb_y:     i64,
     bw:       i64,
@@ -463,7 +468,7 @@ fn h264_decode_one_sub_part(
 ) -> bool {
     let ox = if bw == 1 { sp & 1 } else { 0 };
     let oy = if bh == 1 { if bw == 2 { sp } else { sp >> 1 } } else { 0 };
-    return h264_decode_mv_part(ctx, dpb, br, rbsp, sb_x + ox, sb_y + oy, bw, bh, ref_i, H264_PART_OTHER, slice_id);
+    return h264_decode_mv_part(ctx, dpb, br, rbsp, sh, sb_x + ox, sb_y + oy, bw, bh, ref_i, H264_PART_OTHER, slice_id);
 }
 
 fn h264_decode_p_sub_mb(
@@ -471,6 +476,7 @@ fn h264_decode_p_sub_mb(
     dpb:      const H264Dpb&,
     br:       H264BitReader&,
     rbsp:     const u8[:],
+    sh:       const H264SliceHdr&,
     sb_x:     i64,
     sb_y:     i64,
     sub_type: i32,
@@ -482,7 +488,7 @@ fn h264_decode_p_sub_mb(
     let bh:    i64 = if (sub_type & 1) == 0 { 2 } else { 1 };
     let n_sub: i64 = 4 / (bw * bh);
     for sp in n_sub {
-        if !h264_decode_one_sub_part(ctx, dpb, br, rbsp, sb_x, sb_y, bw, bh, sp, ref_i, slice_id) { return false; }
+        if !h264_decode_one_sub_part(ctx, dpb, br, rbsp, sh, sb_x, sb_y, bw, bh, sp, ref_i, slice_id) { return false; }
     }
     return true;
 }
@@ -509,7 +515,7 @@ fn h264_decode_p_8x8(
     for sb in 4 {
         let sb_x = mb_x * 4 + (sb & 1) * 2;
         let sb_y = mb_y * 4 + (sb >> 1) * 2;
-        if !h264_decode_p_sub_mb(ctx, dpb, br, rbsp, sb_x, sb_y, sub_types[sb], refs[sb], slice_id) { return false; }
+        if !h264_decode_p_sub_mb(ctx, dpb, br, rbsp, sh, sb_x, sb_y, sub_types[sb], refs[sb], slice_id) { return false; }
     }
     return true;
 }
@@ -529,6 +535,7 @@ fn h264_decode_p_skip_mb(
     let sx, sy = h264_mvp_pskip(mb_x, mb_y, ctx.mb_w, ctx.mb_h, slice_id, ctx.mb_slice_id[..], ctx.mv_grid[..]);
     let mv = H264Mv { x: sx, y: sy, ref_idx: 0, ref_id: dpb.slots[slot].uid };
     if !h264_apply_mv_mc_rect(ctx, dpb, mb_x * 4, mb_y * 4, 4, 4, mv) { return false; }
+    if sh.has_explicit_weights { h264_apply_mb_l0_weight_inplace(ctx, sh, mb_x, mb_y); }
     h264_zero_luma_nz_block8x8(ctx, mb_x, mb_y, 0);
     h264_zero_luma_nz_block8x8(ctx, mb_x, mb_y, 1);
     h264_zero_luma_nz_block8x8(ctx, mb_x, mb_y, 2);

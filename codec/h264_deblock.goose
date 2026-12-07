@@ -202,6 +202,29 @@ fn h264_mv_differs(mva: H264Mv, mvb: H264Mv) -> bool {
     return dx >= 4 || dy >= 4;
 }
 
+fn h264_mv_delta_ge4(mva: H264Mv, mvb: H264Mv) -> bool {
+    let dx = if mva.x > mvb.x { mva.x - mvb.x } else { mvb.x - mva.x };
+    let dy = if mva.y > mvb.y { mva.y - mvb.y } else { mvb.y - mva.y };
+    return dx >= 4 || dy >= 4;
+}
+
+fn h264_mv_pair_differs(p0: H264Mv, p1: H264Mv, q0: H264Mv, q1: H264Mv) -> bool {
+    if p0.ref_id == q0.ref_id && p1.ref_id == q1.ref_id {
+        if p0.ref_id >= 0 && p0.ref_id == p1.ref_id {
+            let d_same = h264_mv_delta_ge4(p0, q0) || h264_mv_delta_ge4(p1, q1);
+            let d_swap = h264_mv_delta_ge4(p0, q1) || h264_mv_delta_ge4(p1, q0);
+            return d_same && d_swap;
+        }
+        return (p0.ref_id >= 0 && h264_mv_delta_ge4(p0, q0)) ||
+            (p1.ref_id >= 0 && h264_mv_delta_ge4(p1, q1));
+    }
+    if p0.ref_id == q1.ref_id && p1.ref_id == q0.ref_id {
+        return (p0.ref_id >= 0 && h264_mv_delta_ge4(p0, q1)) ||
+            (p1.ref_id >= 0 && h264_mv_delta_ge4(p1, q0));
+    }
+    return true;
+}
+
 fn h264_edge_inter_bs(
     pm:      H264MbDeblockInfo,
     qm:      H264MbDeblockInfo,
@@ -211,6 +234,8 @@ fn h264_edge_inter_bs(
     p_gy:    i64,
     mb_w:    i64,
     mv_grid: const H264Mv[:],
+    mv_l1:   const H264Mv[:],
+    use_l1:  bool,
 ) -> i32 {
     let q_bit: u16 = 1 << (((q_gy & 3) * 4 + (q_gx & 3)) as! i32);
     let p_bit: u16 = 1 << (((p_gy & 3) * 4 + (p_gx & 3)) as! i32);
@@ -221,12 +246,15 @@ fn h264_edge_inter_bs(
     let q_mvi = q_gy * s4 + q_gx;
     let p_mvi = p_gy * s4 + p_gx;
     guard q_mvi < mv_grid.len && p_mvi >= 0 && p_mvi < mv_grid.len else { return 0; }
+    if use_l1 && q_mvi < mv_l1.len && p_mvi < mv_l1.len {
+        return if h264_mv_pair_differs(mv_grid[p_mvi], mv_l1[p_mvi], mv_grid[q_mvi], mv_l1[q_mvi]) { 1 } else { 0 };
+    }
     return if h264_mv_differs(mv_grid[p_mvi], mv_grid[q_mvi]) { 1 } else { 0 };
 }
 
 // Computes boundary strength bS (0..4) for segment `seg` (0..3) of edge `edge_idx` (0..3).
 // For vertical edges (`is_vert=true`), edge `edge_idx` sits at column `bx=edge_idx`, row `by=seg`.
-fn h264_edge_bs(
+fn h264_edge_bs_ex(
     mb_x:     i64,
     mb_y:     i64,
     edge_idx: i64,
@@ -235,6 +263,8 @@ fn h264_edge_bs(
     mb_w:     i64,
     mb_info:  const H264MbDeblockInfo[:],
     mv_grid:  const H264Mv[:],
+    mv_l1:    const H264Mv[:],
+    use_l1:   bool,
 ) -> i32 {
     let q_bx = if is_vert { edge_idx } else { seg };
     let q_by = if is_vert { seg } else { edge_idx };
@@ -249,7 +279,20 @@ fn h264_edge_bs(
     let qm = mb_info[q_mb_idx];
     let pm = mb_info[p_mb_idx];
     if qm.is_intra || pm.is_intra { return if edge_idx == 0 { 4 } else { 3 }; }
-    return h264_edge_inter_bs(pm, qm, q_gx, q_gy, p_gx, p_gy, mb_w, mv_grid);
+    return h264_edge_inter_bs(pm, qm, q_gx, q_gy, p_gx, p_gy, mb_w, mv_grid, mv_l1, use_l1);
+}
+
+fn h264_edge_bs(
+    mb_x:     i64,
+    mb_y:     i64,
+    edge_idx: i64,
+    seg:      i64,
+    is_vert:  bool,
+    mb_w:     i64,
+    mb_info:  const H264MbDeblockInfo[:],
+    mv_grid:  const H264Mv[:],
+) -> i32 {
+    return h264_edge_bs_ex(mb_x, mb_y, edge_idx, seg, is_vert, mb_w, mb_info, mv_grid, mv_grid, false);
 }
 
 fn h264_edge_bs_array(
@@ -260,11 +303,13 @@ fn h264_edge_bs_array(
     mb_w:     i64,
     mb_info:  const H264MbDeblockInfo[:],
     mv_grid:  const H264Mv[:],
+    mv_l1:    const H264Mv[:],
+    use_l1:   bool,
     bs_out:   i32[:],
 ) {
     guard bs_out.len >= 4 else { return; }
     for seg in 4 {
-        bs_out[seg] = h264_edge_bs(mb_x, mb_y, edge_idx, seg, is_vert, mb_w, mb_info, mv_grid);
+        bs_out[seg] = h264_edge_bs_ex(mb_x, mb_y, edge_idx, seg, is_vert, mb_w, mb_info, mv_grid, mv_l1, use_l1);
     }
 }
 
@@ -334,6 +379,8 @@ fn h264_deblock_mb_edge(
     is_vert: bool,
     mb_info: const H264MbDeblockInfo[:],
     mv_grid: const H264Mv[:],
+    mv_l1:   const H264Mv[:],
+    use_l1:  bool,
 ) {
     if !h264_edge_enabled(mb_x, mb_y, edge, is_vert, mb_w, mb_info) { return; }
     let q_idx = mb_y * mb_w + mb_x;
@@ -343,7 +390,7 @@ fn h264_deblock_mb_edge(
     let qm = mb_info[q_idx];
     let pm = mb_info[p_idx];
     var bs: i32[4] = [0; 4];
-    h264_edge_bs_array(mb_x, mb_y, edge, is_vert, mb_w, mb_info, mv_grid, bs[..]);
+    h264_edge_bs_array(mb_x, mb_y, edge, is_vert, mb_w, mb_info, mv_grid, mv_l1, use_l1, bs[..]);
 
     let y_edge, y_step, y_along = h264_edge_geom(mb_x, mb_y, edge * 4, 16, y_str, is_vert);
     let pm_qy: i32 = pm.qp_y;
@@ -355,6 +402,32 @@ fn h264_deblock_mb_edge(
 
     if (edge & 1) == 0 {
         h264_deblock_chroma_edge(u_plane, v_plane, c_str, mb_x, mb_y, edge, is_vert, pm, qm, bs[..]);
+    }
+}
+
+fn h264_deblock_mb_pass_ex(
+    y_plane: u8[:],
+    u_plane: u8[:],
+    v_plane: u8[:],
+    y_str:   i64,
+    c_str:   i64,
+    mb_x:    i64,
+    mb_y:    i64,
+    mb_w:    i64,
+    is_vert: bool,
+    mb_info: const H264MbDeblockInfo[:],
+    mv_grid: const H264Mv[:],
+    mv_l1:   const H264Mv[:],
+    use_l1:  bool,
+) {
+    let q_idx = mb_y * mb_w + mb_x;
+    guard q_idx < mb_info.len else { return; }
+    if mb_info[q_idx].disable_idc == 1 { return; }
+    for edge in 4 {
+        h264_deblock_mb_edge(
+            y_plane, u_plane, v_plane, y_str, c_str, mb_x, mb_y, mb_w, edge, is_vert,
+            mb_info, mv_grid, mv_l1, use_l1,
+        );
     }
 }
 
@@ -371,11 +444,35 @@ fn h264_deblock_mb_pass(
     mb_info: const H264MbDeblockInfo[:],
     mv_grid: const H264Mv[:],
 ) {
-    let q_idx = mb_y * mb_w + mb_x;
-    guard q_idx < mb_info.len else { return; }
-    if mb_info[q_idx].disable_idc == 1 { return; }
-    for edge in 4 {
-        h264_deblock_mb_edge(y_plane, u_plane, v_plane, y_str, c_str, mb_x, mb_y, mb_w, edge, is_vert, mb_info, mv_grid);
+    h264_deblock_mb_pass_ex(
+        y_plane, u_plane, v_plane, y_str, c_str, mb_x, mb_y, mb_w, is_vert,
+        mb_info, mv_grid, mv_grid, false,
+    );
+}
+
+fn h264_deblock_frame_b(
+    y_plane: u8[:],
+    u_plane: u8[:],
+    v_plane: u8[:],
+    y_str:   i64,
+    c_str:   i64,
+    mb_w:    i64,
+    mb_h:    i64,
+    mb_info: const H264MbDeblockInfo[:],
+    mv_grid: const H264Mv[:],
+    mv_l1:   const H264Mv[:],
+) {
+    for mb_y in mb_h {
+        for mb_x in mb_w {
+            h264_deblock_mb_pass_ex(
+                y_plane, u_plane, v_plane, y_str, c_str, mb_x, mb_y, mb_w, true,
+                mb_info, mv_grid, mv_l1, true,
+            );
+            h264_deblock_mb_pass_ex(
+                y_plane, u_plane, v_plane, y_str, c_str, mb_x, mb_y, mb_w, false,
+                mb_info, mv_grid, mv_l1, true,
+            );
+        }
     }
 }
 

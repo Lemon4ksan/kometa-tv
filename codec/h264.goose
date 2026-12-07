@@ -17,6 +17,9 @@ root struct H264Decoder {
     frame_poc:      i32          = 0,
     slice_id:       i32          = 0,
     mbs_done:       i64          = 0,
+    mv_l1_grid:     H264Mv[>..]  = [],
+    has_b_slice:    bool         = false,
+    reorder_limit:  i32          = 0,
 }
 
 fn h264_init(dec: H264Decoder&, dpb: H264Dpb&) {
@@ -34,6 +37,9 @@ fn h264_init(dec: H264Decoder&, dpb: H264Dpb&) {
     dec.frame_poc = 0;
     dec.slice_id = 0;
     dec.mbs_done = 0;
+    dec.mv_l1_grid.clear();
+    dec.has_b_slice = false;
+    dec.reorder_limit = 0;
 }
 
 fn h264_ensure_tables(dec: H264Decoder&) {
@@ -68,6 +74,12 @@ fn h264_store_pps(dec: H264Decoder&) -> VideoError {
     return VideoError.Ok;
 }
 
+fn h264_sps_reorder_limit(sps: const H264Sps&) -> i32 {
+    if sps.num_reorder_frames >= 0 { return sps.num_reorder_frames; }
+    if sps.profile_idc == 66 { return 0; }
+    return if sps.max_num_ref_frames > 0 { sps.max_num_ref_frames } else { 2 };
+}
+
 fn h264_begin_picture(
     dec: H264Decoder&,
     dpb: H264Dpb&,
@@ -79,8 +91,13 @@ fn h264_begin_picture(
     if !h264_dpb_configure(dpb, sps.mb_width, sps.mb_height, sps.max_num_ref_frames) {
         return VideoError.InvalidDimensions;
     }
+    let n4 = sps.mb_width * sps.mb_height * 16;
+    dec.mv_l1_grid.resize(0);
+    dec.mv_l1_grid.resize(n4, H264Mv {});
     dec.in_frame = true;
     dec.frame_keyframe = sh.is_idr;
+    dec.has_b_slice = false;
+    dec.reorder_limit = h264_sps_reorder_limit(sps);
     dec.frame_poc = h264_calc_poc(dpb, sps, sh);
     dec.mbs_done = 0;
     return VideoError.Ok;
@@ -91,17 +108,28 @@ fn h264_dispatch_slice(
     dpb: const H264Dpb&,
     ctx: H264FrameCtx&,
     br:  H264BitReader&,
+    sps: const H264Sps&,
     pps: const H264Pps&,
     sh:  const H264SliceHdr&,
 ) -> bool {
     var slice_mbs: i64 = 0;
-    let slice_ok = if pps.entropy_coding_mode {
+    var slice_ok = false;
+    if sh.slice_type == H264_SLICE_B {
+        if !pps.entropy_coding_mode { return false; }
+        dec.has_b_slice = true;
         var cabac = H264Cabac {};
         var cc = H264CabacMbCtx {};
-        h264_decode_cabac_ip_slice(cabac, ctx, cc, dpb, br, dec.rbsp[..], pps, sh, dec.slice_id, slice_mbs)
+        slice_ok = h264_decode_cabac_b_slice(
+            cabac, ctx, cc, dpb, br, dec.rbsp[..], pps, sh, dec.frame_poc, sps.direct_8x8_inf,
+            dec.slice_id, dec.mv_l1_grid[..], slice_mbs,
+        );
+    } else if pps.entropy_coding_mode {
+        var cabac = H264Cabac {};
+        var cc = H264CabacMbCtx {};
+        slice_ok = h264_decode_cabac_ip_slice(cabac, ctx, cc, dpb, br, dec.rbsp[..], pps, sh, dec.slice_id, slice_mbs);
     } else {
-        h264_decode_cavlc_slice(ctx, dpb, br, dec.rbsp[..], pps, sh, dec.slice_id, slice_mbs)
-    };
+        slice_ok = h264_decode_cavlc_slice(ctx, dpb, br, dec.rbsp[..], pps, sh, dec.slice_id, slice_mbs);
+    }
     dec.mbs_done += slice_mbs;
     return slice_ok;
 }
@@ -118,22 +146,26 @@ fn h264_decode_slice_nal(
     if !h264_parse_slice_header(br, dec.rbsp[..], nri, nal_type, dec.sps_tbl[..], dec.pps_tbl[..], sh) {
         return VideoError.CorruptedBitstream;
     }
-    if sh.slice_type == H264_SLICE_B { return VideoError.UnsupportedFormat; }
 
     let pid: i64 = sh.pps_id;
     let pps = dec.pps_tbl[pid];
     let sid: i64 = pps.sps_id;
     let sps = dec.sps_tbl[sid];
+    if sh.slice_type == H264_SLICE_B && !pps.entropy_coding_mode { return VideoError.UnsupportedFormat; }
 
     if !dec.in_frame {
         let berr = h264_begin_picture(dec, dpb, ctx, sps, sh);
         if !ok(berr) { return berr; }
     }
     dec.last_sh = sh;
-    if sh.slice_type == H264_SLICE_P { h264_dpb_build_l0(dpb, sps, sh); }
+    if sh.slice_type == H264_SLICE_P {
+        h264_dpb_build_l0(dpb, sps, sh);
+    } else if sh.slice_type == H264_SLICE_B {
+        h264_dpb_build_b_lists(dpb, sps, sh, dec.frame_poc);
+    }
 
     dec.slice_id += 1;
-    if !h264_dispatch_slice(dec, dpb, ctx, br, pps, sh) { return VideoError.CorruptedBitstream; }
+    if !h264_dispatch_slice(dec, dpb, ctx, br, sps, pps, sh) { return VideoError.CorruptedBitstream; }
     return VideoError.Ok;
 }
 
@@ -200,9 +232,9 @@ fn h264_set_extradata(dec: H264Decoder&, extra: const u8[:]) -> VideoError {
     return VideoError.Ok;
 }
 
-fn h264_color_space(sps: const H264Sps&) -> ColorSpace {
-    if sps.matrix_coeffs == 1 { return ColorSpace.Bt709; }
-    if sps.matrix_coeffs == 9 || sps.matrix_coeffs == 10 { return ColorSpace.Bt2020; }
+fn h264_color_space_from_mc(mc: i32) -> ColorSpace {
+    if mc == 1 { return ColorSpace.Bt709; }
+    if mc == 9 || mc == 10 { return ColorSpace.Bt2020; }
     return ColorSpace.Bt601;
 }
 
@@ -214,27 +246,57 @@ fn h264_copy_plane_crop(dst: u8[:], d_str: i64, src: const u8[:], s_str: i64, ox
     }
 }
 
-fn h264_export_frame(dec: const H264Decoder&, ctx: const H264FrameCtx&, sps: const H264Sps&, out: VideoFrame&) -> VideoError {
-    let cs = h264_color_space(sps);
-    let cr = if sps.full_range { ColorRange.Full } else { ColorRange.Limited };
-    let err = alloc_frame(out, sps.width, sps.height, PixelFormat.Yuv420p, cs, cr);
+fn h264_export_dpb_slot(dpb: H264Dpb&, slot: i32, out: VideoFrame&) -> VideoError {
+    let s: i64 = slot;
+    guard s >= 0 && s < dpb.num_slots else { return VideoError.InvalidDimensions; }
+    let sl = dpb.slots[slot];
+    let cs = h264_color_space_from_mc(sl.matrix_coeffs);
+    let cr = if sl.full_range { ColorRange.Full } else { ColorRange.Limited };
+    let err = alloc_frame(out, sl.crop_w, sl.crop_h, PixelFormat.Yuv420p, cs, cr);
     if !ok(err) { return err; }
 
-    let ox = sps.crop_left * 2;
-    let oy = sps.crop_top * 2;
-    guard ox >= 0 && oy >= 0 && ox + sps.width <= ctx.mb_w * 16 && oy + sps.height <= ctx.mb_h * 16 else {
+    let ox = sl.crop_l * 2;
+    let oy = sl.crop_t * 2;
+    guard ox >= 0 && oy >= 0 && ox + sl.crop_w <= dpb.mb_w * 16 && oy + sl.crop_h <= dpb.mb_h * 16 else {
         return VideoError.InvalidDimensions;
     }
-    h264_copy_plane_crop(out.y_data[..], out.y_stride, ctx.y[..], ctx.y_stride, ox, oy, sps.width, sps.height);
+    h264_copy_plane_crop(out.y_data[..], out.y_stride, h264_dpb_slot_y(dpb, slot), dpb.y_stride, ox, oy, sl.crop_w, sl.crop_h);
     h264_copy_plane_crop(
-        out.u_data[..], out.uv_stride, ctx.u[..], ctx.c_stride,
-        sps.crop_left, sps.crop_top, out.chroma_width, out.chroma_height,
+        out.u_data[..], out.uv_stride, h264_dpb_slot_u(dpb, slot), dpb.c_stride,
+        sl.crop_l, sl.crop_t, out.chroma_width, out.chroma_height,
     );
     h264_copy_plane_crop(
-        out.v_data[..], out.uv_stride, ctx.v[..], ctx.c_stride,
-        sps.crop_left, sps.crop_top, out.chroma_width, out.chroma_height,
+        out.v_data[..], out.uv_stride, h264_dpb_slot_v(dpb, slot), dpb.c_stride,
+        sl.crop_l, sl.crop_t, out.chroma_width, out.chroma_height,
     );
-    out.keyframe = dec.frame_keyframe;
+    out.keyframe = sl.keyframe;
+    h264_dpb_mark_output_done(dpb, slot);
+    return VideoError.Ok;
+}
+
+fn h264_pop_output_frame(
+    dec:       const H264Decoder&,
+    dpb:       H264Dpb&,
+    out:       VideoFrame&,
+    got_frame: bool&,
+    force_all: bool,
+) -> VideoError {
+    got_frame = false;
+    let out_slot = h264_dpb_pick_output(dpb, dec.reorder_limit, force_all);
+    if out_slot < 0 { return VideoError.Ok; }
+    let err = h264_export_dpb_slot(dpb, out_slot, out);
+    if !ok(err) { return err; }
+    got_frame = true;
+    return VideoError.Ok;
+}
+
+fn h264_flush_frame(dpb: H264Dpb&, out: VideoFrame&, got_frame: bool&) -> VideoError {
+    got_frame = false;
+    let out_slot = h264_dpb_pick_output(dpb, 0, true);
+    if out_slot < 0 { return VideoError.Ok; }
+    let err = h264_export_dpb_slot(dpb, out_slot, out);
+    if !ok(err) { return err; }
+    got_frame = true;
     return VideoError.Ok;
 }
 
@@ -255,17 +317,24 @@ fn h264_finish_frame(
     guard sid >= 0 && sid < dec.sps_tbl.len && dec.sps_tbl[sid].valid else { return VideoError.InvalidHeader; }
     let sps = dec.sps_tbl[sid];
 
-    h264_deblock_frame(
-        ctx.y[..], ctx.u[..], ctx.v[..],
-        ctx.y_stride, ctx.c_stride, ctx.mb_w, ctx.mb_h,
-        ctx.mb_deblock[..], ctx.mv_grid[..],
+    if dec.has_b_slice {
+        h264_deblock_frame_b(
+            ctx.y[..], ctx.u[..], ctx.v[..],
+            ctx.y_stride, ctx.c_stride, ctx.mb_w, ctx.mb_h,
+            ctx.mb_deblock[..], ctx.mv_grid[..], dec.mv_l1_grid[..],
+        );
+    } else {
+        h264_deblock_frame(
+            ctx.y[..], ctx.u[..], ctx.v[..],
+            ctx.y_stride, ctx.c_stride, ctx.mb_w, ctx.mb_h,
+            ctx.mb_deblock[..], ctx.mv_grid[..],
+        );
+    }
+    let _s = h264_dpb_store_frame(
+        dpb, sps, dec.last_sh, dec.frame_poc, true,
+        ctx.y[..], ctx.u[..], ctx.v[..], ctx.mv_grid[..], dec.mv_l1_grid[..], dec.has_b_slice,
     );
-    h264_dpb_store_ref(dpb, sps, dec.last_sh, dec.frame_poc, ctx.y[..], ctx.u[..], ctx.v[..]);
-
-    let err = h264_export_frame(dec, ctx, sps, out);
-    if !ok(err) { return err; }
-    got_frame = true;
-    return VideoError.Ok;
+    return h264_pop_output_frame(dec, dpb, out, got_frame, false);
 }
 
 fn h264_next_pkt_nal(dec: const H264Decoder&, pkt: const u8[:], pos: i64&) -> i64, i64, bool {

@@ -169,8 +169,8 @@ fn h264_mc_luma(
         return;
     }
 
-    let ix = blk_x + ((mv_x >> 2) as! i64);
-    let iy = blk_y + ((mv_y >> 2) as! i64);
+    let ix = blk_x + (mv_x >> 2);
+    let iy = blk_y + (mv_y >> 2);
     let dx = (mv_x & 3) as! i64;
     let dy = (mv_y & 3) as! i64;
 
@@ -216,8 +216,8 @@ fn h264_mc_chroma(
         return;
     }
 
-    let ix = blk_x + ((mv_x >> 3) as! i64);
-    let iy = blk_y + ((mv_y >> 3) as! i64);
+    let ix = blk_x + (mv_x >> 3);
+    let iy = blk_y + (mv_y >> 3);
     let dx: i32 = mv_x & 7;
     let dy: i32 = mv_y & 7;
     let w00 = (8 - dx) * (8 - dy);

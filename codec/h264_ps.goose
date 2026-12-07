@@ -34,6 +34,7 @@ struct H264Sps {
     height:                i64,
     full_range:            bool,
     matrix_coeffs:         i32,
+    num_reorder_frames:    i32,
 }
 
 struct H264Pps {
@@ -66,6 +67,17 @@ struct H264MmcoOp {
     p1: u32,
 }
 
+struct H264WeightParam {
+    luma_flag:   bool,
+    luma_w:      i16,
+    luma_o:      i16,
+    chroma_flag: bool,
+    cb_w:        i16,
+    cb_o:        i16,
+    cr_w:        i16,
+    cr_o:        i16,
+}
+
 struct H264SliceHdr {
     valid:                  bool,
     nal_ref_idc:            u8,
@@ -86,6 +98,11 @@ struct H264SliceHdr {
     l0_mods:                H264RefListModOp[16],
     l1_mod_cnt:             i64,
     l1_mods:                H264RefListModOp[16],
+    has_explicit_weights:   bool,
+    luma_log2_denom:        i32,
+    chroma_log2_denom:      i32,
+    l0_weights:             H264WeightParam[16],
+    l1_weights:             H264WeightParam[16],
     no_output_prior_pics:   bool,
     long_term_ref_flag:     bool,
     adaptive_marking:       bool,
@@ -126,6 +143,7 @@ fn h264_empty_sps() -> H264Sps {
         height:                0,
         full_range:            false,
         matrix_coeffs:         5,
+        num_reorder_frames:    -1,
     };
 }
 
@@ -212,6 +230,56 @@ fn h264_parse_sps_poc(br: H264BitReader&, rbsp: const u8[:], sps: H264Sps&) -> b
     return !br.overread;
 }
 
+fn h264_skip_hrd_params(br: H264BitReader&, rbsp: const u8[:]) {
+    let cpb_cnt_m1 = h264_br_read_ue(br, rbsp) as! i64;
+    let _brs = h264_br_read_bits(br, rbsp, 4);
+    let _css = h264_br_read_bits(br, rbsp, 4);
+    var i: i64 = 0;
+    while i <= cpb_cnt_m1 && !br.overread {
+        let _brv = h264_br_read_ue(br, rbsp);
+        let _csv = h264_br_read_ue(br, rbsp);
+        let _cbr = h264_br_read_bit(br, rbsp);
+        i += 1;
+    }
+    let _icrd = h264_br_read_bits(br, rbsp, 5);
+    let _crdl = h264_br_read_bits(br, rbsp, 5);
+    let _dodl = h264_br_read_bits(br, rbsp, 5);
+    let _tol = h264_br_read_bits(br, rbsp, 5);
+}
+
+fn h264_parse_vui_timing_hrd(br: H264BitReader&, rbsp: const u8[:], sps: H264Sps&) {
+    if br.overread { return; }
+    if h264_br_read_bit(br, rbsp) != 0 {
+        let _c0 = h264_br_read_ue(br, rbsp);
+        let _c1 = h264_br_read_ue(br, rbsp);
+    }
+    if h264_br_read_bit(br, rbsp) != 0 {
+        let _nut = h264_br_read_bits(br, rbsp, 32);
+        let _ts = h264_br_read_bits(br, rbsp, 32);
+        let _ffr = h264_br_read_bit(br, rbsp);
+    }
+    let nal_hrd = h264_br_read_bit(br, rbsp) != 0;
+    if nal_hrd { h264_skip_hrd_params(br, rbsp); }
+    let vcl_hrd = h264_br_read_bit(br, rbsp) != 0;
+    if vcl_hrd { h264_skip_hrd_params(br, rbsp); }
+    if nal_hrd || vcl_hrd {
+        let _ldh = h264_br_read_bit(br, rbsp);
+    }
+    let _psp = h264_br_read_bit(br, rbsp);
+    if !br.overread && h264_br_read_bit(br, rbsp) != 0 {
+        let _mvob = h264_br_read_bit(br, rbsp);
+        let _mbpp = h264_br_read_ue(br, rbsp);
+        let _mbpm = h264_br_read_ue(br, rbsp);
+        let _lmvh = h264_br_read_ue(br, rbsp);
+        let _lmvv = h264_br_read_ue(br, rbsp);
+        let reorder = h264_br_read_ue(br, rbsp) as! i32;
+        let _max_dec = h264_br_read_ue(br, rbsp);
+        if !br.overread && reorder >= 0 && reorder <= 16 {
+            sps.num_reorder_frames = reorder;
+        }
+    }
+}
+
 fn h264_parse_sps_vui(br: H264BitReader&, rbsp: const u8[:], sps: H264Sps&) {
     if h264_br_read_bit(br, rbsp) != 0 {
         let ar = h264_br_read_bits(br, rbsp, 8);
@@ -232,6 +300,7 @@ fn h264_parse_sps_vui(br: H264BitReader&, rbsp: const u8[:], sps: H264Sps&) {
             sps.matrix_coeffs = h264_br_read_bits(br, rbsp, 8) as! i32;
         }
     }
+    h264_parse_vui_timing_hrd(br, rbsp, sps);
 }
 
 fn h264_parse_sps_dims(br: H264BitReader&, rbsp: const u8[:], sps: H264Sps&) -> bool {
@@ -268,6 +337,7 @@ fn h264_parse_sps(rbsp: const u8[:], sps: H264Sps&) -> bool {
     guard rbsp.len >= 4 else { return false; }
     sps.profile_idc = h264_br_read_bits(br, rbsp, 8) as! u8;
     let _cs_flags = h264_br_read_bits(br, rbsp, 8);
+    if sps.profile_idc == 66 { sps.num_reorder_frames = 0; }
     sps.level_idc = h264_br_read_bits(br, rbsp, 8) as! u8;
     let sid = h264_br_read_ue(br, rbsp) as! i32;
     guard sid >= 0 && sid < 32 else { return false; }
@@ -324,7 +394,21 @@ fn h264_parse_pps(rbsp: const u8[:], pps: H264Pps&) -> bool {
     return pps.valid;
 }
 
+fn h264_default_weight_param(def_lw: i16, def_cw: i16) -> H264WeightParam {
+    return H264WeightParam {
+        luma_flag:   false,
+        luma_w:      def_lw,
+        luma_o:      0,
+        chroma_flag: false,
+        cb_w:        def_cw,
+        cb_o:        0,
+        cr_w:        def_cw,
+        cr_o:        0,
+    };
+}
+
 fn h264_empty_slice_hdr() -> H264SliceHdr {
+    let wp = h264_default_weight_param(1, 1);
     return H264SliceHdr {
         valid:                  false,
         nal_ref_idc:            0,
@@ -345,6 +429,11 @@ fn h264_empty_slice_hdr() -> H264SliceHdr {
         l0_mods:                [H264RefListModOp { idc: 0, val: 0 }; 16],
         l1_mod_cnt:             0,
         l1_mods:                [H264RefListModOp { idc: 0, val: 0 }; 16],
+        has_explicit_weights:   false,
+        luma_log2_denom:        0,
+        chroma_log2_denom:      0,
+        l0_weights:             [wp; 16],
+        l1_weights:             [wp; 16],
         no_output_prior_pics:   false,
         long_term_ref_flag:     false,
         adaptive_marking:       false,
@@ -377,34 +466,64 @@ fn h264_parse_ref_list_mod(
     return false;
 }
 
-fn h264_skip_weight_list(br: H264BitReader&, rbsp: const u8[:], ref_cnt: i32) {
-    for _ in ref_cnt {
-        if h264_br_read_bit(br, rbsp) != 0 {
-            let _wl = h264_br_read_se(br, rbsp);
-            let _ol = h264_br_read_se(br, rbsp);
-        }
-        if h264_br_read_bit(br, rbsp) != 0 {
-            for _ in 2 {
-                let _wc = h264_br_read_se(br, rbsp);
-                let _oc = h264_br_read_se(br, rbsp);
-            }
-        }
+fn h264_parse_weight_entry(
+    br:             H264BitReader&,
+    rbsp:           const u8[:],
+    def_lw:         i16,
+    def_cw:         i16,
+    chroma_present: bool,
+) -> H264WeightParam {
+    var wp = h264_default_weight_param(def_lw, def_cw);
+    if h264_br_read_bit(br, rbsp) != 0 {
+        wp.luma_flag = true;
+        wp.luma_w = h264_br_read_se(br, rbsp) as! i16;
+        wp.luma_o = h264_br_read_se(br, rbsp) as! i16;
+    }
+    if chroma_present && h264_br_read_bit(br, rbsp) != 0 {
+        wp.chroma_flag = true;
+        wp.cb_w = h264_br_read_se(br, rbsp) as! i16;
+        wp.cb_o = h264_br_read_se(br, rbsp) as! i16;
+        wp.cr_w = h264_br_read_se(br, rbsp) as! i16;
+        wp.cr_o = h264_br_read_se(br, rbsp) as! i16;
+    }
+    return wp;
+}
+
+fn h264_parse_weight_list(
+    br:             H264BitReader&,
+    rbsp:           const u8[:],
+    ref_cnt:        i32,
+    def_lw:         i16,
+    def_cw:         i16,
+    chroma_present: bool,
+    out:            H264WeightParam[:],
+) {
+    for i in ref_cnt {
+        let wp = h264_parse_weight_entry(br, rbsp, def_lw, def_cw, chroma_present);
+        if i < out.len { out[i] = wp; }
     }
 }
 
-fn h264_skip_pred_weight_table(
-    br:         H264BitReader&,
-    rbsp:       const u8[:],
-    slice_type: i32,
-    l0_cnt:     i32,
-    l1_cnt:     i32,
-) {
-    let _lwd = h264_br_read_ue(br, rbsp);
-    let _cwd = h264_br_read_ue(br, rbsp);
-    h264_skip_weight_list(br, rbsp, l0_cnt);
-    if slice_type == H264_SLICE_B {
-        h264_skip_weight_list(br, rbsp, l1_cnt);
+fn h264_parse_pred_weight_table(
+    br:             H264BitReader&,
+    rbsp:           const u8[:],
+    chroma_present: bool,
+    hdr:            H264SliceHdr&,
+) -> bool {
+    let lwd = h264_br_read_ue(br, rbsp) as! i32;
+    var cwd: i32 = 0;
+    if chroma_present { cwd = h264_br_read_ue(br, rbsp) as! i32; }
+    guard lwd >= 0 && lwd <= 7 && cwd >= 0 && cwd <= 7 else { return false; }
+    hdr.has_explicit_weights = true;
+    hdr.luma_log2_denom = lwd;
+    hdr.chroma_log2_denom = cwd;
+    let def_lw = ((1 as! i32) << (lwd as! u32)) as! i16;
+    let def_cw = ((1 as! i32) << (cwd as! u32)) as! i16;
+    h264_parse_weight_list(br, rbsp, hdr.num_ref_l0_active, def_lw, def_cw, chroma_present, hdr.l0_weights[..]);
+    if hdr.slice_type == H264_SLICE_B {
+        h264_parse_weight_list(br, rbsp, hdr.num_ref_l1_active, def_lw, def_cw, chroma_present, hdr.l1_weights[..]);
     }
+    return !br.overread;
 }
 
 fn h264_parse_dec_ref_marking(
@@ -461,10 +580,11 @@ fn h264_parse_slice_poc(
 }
 
 fn h264_parse_slice_ref_cfg(
-    br:   H264BitReader&,
-    rbsp: const u8[:],
-    pps:  const H264Pps&,
-    hdr:  H264SliceHdr&,
+    br:             H264BitReader&,
+    rbsp:           const u8[:],
+    pps:            const H264Pps&,
+    chroma_present: bool,
+    hdr:            H264SliceHdr&,
 ) -> bool {
     hdr.num_ref_l0_active = pps.num_ref_idx_l0_active_def;
     hdr.num_ref_l1_active = pps.num_ref_idx_l1_active_def;
@@ -484,9 +604,7 @@ fn h264_parse_slice_ref_cfg(
     }
     if (pps.weighted_pred && hdr.slice_type == H264_SLICE_P) ||
         (pps.weighted_bipred_idc == 1 && hdr.slice_type == H264_SLICE_B) {
-        h264_skip_pred_weight_table(
-            br, rbsp, hdr.slice_type, hdr.num_ref_l0_active, hdr.num_ref_l1_active,
-        );
+        if !h264_parse_pred_weight_table(br, rbsp, chroma_present, hdr) { return false; }
     }
     return !br.overread;
 }
@@ -549,7 +667,7 @@ fn h264_parse_slice_header(
     if pps.redundant_pic_cnt_present {
         let _rpc = h264_br_read_ue(br, rbsp);
     }
-    if !h264_parse_slice_ref_cfg(br, rbsp, pps, hdr) { return false; }
+    if !h264_parse_slice_ref_cfg(br, rbsp, pps, sps.chroma_format_idc != 0, hdr) { return false; }
     if nri != 0 && !h264_parse_dec_ref_marking(br, rbsp, hdr) { return false; }
     return h264_parse_slice_tail(br, rbsp, pps, hdr);
 }

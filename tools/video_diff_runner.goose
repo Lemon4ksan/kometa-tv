@@ -93,6 +93,26 @@ fn run_webm(out_path: const u8[:]) -> i64, i64, i64 {
     return w, h, shown_cnt;
 }
 
+fn drain_h264_outputs(out_path: const u8[:], w: i64&, h: i64&, shown_cnt: i64&, force_all: bool) {
+    w = g_frm.width;
+    h = g_frm.height;
+    if !force_all {
+        if !emit_frame_yuv(out_path, g_frm) { abort("emit_frame_yuv failed"); }
+        shown_cnt += 1;
+    }
+    var more = true;
+    while more {
+        let perr = kometa_video::h264_pop_output_frame(g_h264, g_dpb, g_frm, more, force_all);
+        if !kometa_video::ok(perr) { abort("h264_pop_output_frame failed"); }
+        if more {
+            w = g_frm.width;
+            h = g_frm.height;
+            if !emit_frame_yuv(out_path, g_frm) { abort("emit_frame_yuv failed"); }
+            shown_cnt += 1;
+        }
+    }
+}
+
 fn run_mp4(out_path: const u8[:]) -> i64, i64, i64 {
     var cur = kometa_tv::Mp4VideoCursor { .. };
     let st = kometa_tv::mp4_open_video(cur, g_in[..]);
@@ -115,13 +135,9 @@ fn run_mp4(out_path: const u8[:]) -> i64, i64, i64 {
         var got = false;
         let dec_err = kometa_video::h264_decode_packet(g_h264, g_dpb, g_ctx, pkt.slice(g_in[..]), g_frm, got);
         if !kometa_video::ok(dec_err) { abort("h264_decode_packet failed"); }
-        if got {
-            w = g_frm.width;
-            h = g_frm.height;
-            if !emit_frame_yuv(out_path, g_frm) { abort("emit_frame_yuv failed"); }
-            shown_cnt += 1;
-        }
+        if got { drain_h264_outputs(out_path, w, h, shown_cnt, false); }
     }
+    drain_h264_outputs(out_path, w, h, shown_cnt, true);
     return w, h, shown_cnt;
 }
 
@@ -140,15 +156,11 @@ fn run_annexb_h264(out_path: const u8[:]) -> i64, i64, i64 {
                 var got = false;
                 let ferr = kometa_video::h264_finish_frame(g_h264, g_dpb, g_ctx, g_frm, got);
                 if !kometa_video::ok(ferr) { abort("h264_finish_frame failed"); }
-                if got {
-                    w = g_frm.width;
-                    h = g_frm.height;
-                    if !emit_frame_yuv(out_path, g_frm) { abort("emit_frame_yuv failed"); }
-                    shown_cnt += 1;
-                }
+                if got { drain_h264_outputs(out_path, w, h, shown_cnt, false); }
             }
         }
     }
+    drain_h264_outputs(out_path, w, h, shown_cnt, true);
     return w, h, shown_cnt;
 }
 
