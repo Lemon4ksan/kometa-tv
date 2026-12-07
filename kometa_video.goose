@@ -6,6 +6,9 @@ namespace kometa_video;
 
 import std;
 
+import render.frame;
+import render.yuv_rgb;
+
 const VIDEO_CODEC_VERSION: const u8[:] = "0.1.0";
 
 // Returns the current semantic version string of kometa_video.
