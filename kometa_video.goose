@@ -17,6 +17,7 @@ import codec.vp8_loopfilter;
 import codec.vp8_entropy;
 import codec.vp8_tokens;
 import codec.vp8;
+import codec.h264_bits;
 
 const VIDEO_CODEC_VERSION: const u8[:] = "0.1.0";
 

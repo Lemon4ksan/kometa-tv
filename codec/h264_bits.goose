@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+namespace kometa_video;
+
+// ITU-T H.264 NAL unit types (Table 7-1).
+const H264_NAL_SLICE:     u8 = 1;
+const H264_NAL_DPA:       u8 = 2;
+const H264_NAL_DPB:       u8 = 3;
+const H264_NAL_DPC:       u8 = 4;
+const H264_NAL_IDR_SLICE: u8 = 5;
+const H264_NAL_SEI:       u8 = 6;
+const H264_NAL_SPS:       u8 = 7;
+const H264_NAL_PPS:       u8 = 8;
+const H264_NAL_AUD:       u8 = 9;
+
+// MSB-first RBSP bitstream reader with Exp-Golomb coding and `more_rbsp_data` tracking.
+struct H264BitReader {
+    bit_pos:      i64,
+    stop_bit_pos: i64,
+    overread:     bool,
+}
+
+fn h264_find_stop_bit_pos(rbsp: const u8[:]) -> i64 {
+    var i = rbsp.len - 1;
+    while i >= 0 {
+        let b = rbsp[i];
+        if b != 0 {
+            var bit:  i64 = 7;
+            var mask: u8  = 1;
+            while bit > 0 && (b & mask) == 0 {
+                mask <<= 1;
+                bit -= 1;
+            }
+            return i * 8 + bit;
+        }
+        i -= 1;
+    }
+    return 0;
+}
+
+fn h264_br_init(br: H264BitReader&, rbsp: const u8[:]) {
+    br.bit_pos = 0;
+    br.stop_bit_pos = h264_find_stop_bit_pos(rbsp);
+    br.overread = false;
+}
+
+fn h264_br_bits_left(br: const H264BitReader&, rbsp: const u8[:]) -> i64 {
+    let rem = rbsp.len * 8 - br.bit_pos;
+    return if rem > 0 { rem } else { 0 };
+}
+
+fn h264_br_more_rbsp_data(br: const H264BitReader&) -> bool {
+    return !br.overread && br.bit_pos < br.stop_bit_pos;
+}
+
+fn h264_br_byte_aligned(br: const H264BitReader&) -> bool {
+    return (br.bit_pos & 7) == 0;
+}
+
+fn h264_br_align(br: H264BitReader&) {
+    let rem = br.bit_pos & 7;
+    if rem != 0 { br.bit_pos += 8 - rem; }
+}
+
+fn h264_br_read_bit(br: H264BitReader&, rbsp: const u8[:]) -> u32 {
+    let byte_i = br.bit_pos >> 3;
+    if br.bit_pos < 0 || byte_i >= rbsp.len {
+        br.overread = true;
+        return 0;
+    }
+    let shift: u8 = (7 - (br.bit_pos & 7)) as! u8;
+    br.bit_pos += 1;
+    return ((rbsp[byte_i] >> shift) & 1) as! u32;
+}
+
+fn h264_br_read_bits(br: H264BitReader&, rbsp: const u8[:], n: i32) -> u32 {
+    guard n >= 0 && n <= 32 else {
+        br.overread = true;
+        return 0;
+    }
+    var out: u32 = 0;
+    for _ in n {
+        out = (out << 1) | h264_br_read_bit(br, rbsp);
+    }
+    return out;
+}
+
+// Unsigned Exp-Golomb code `ue(v)` per ITU-T H.264 Section 9.1.
+fn h264_br_read_ue(br: H264BitReader&, rbsp: const u8[:]) -> u32 {
+    var lz: i32 = 0;
+    while lz < 32 && h264_br_read_bit(br, rbsp) == 0 {
+        if br.overread { return 0; }
+        lz += 1;
+    }
+    if lz >= 32 {
+        br.overread = true;
+        return 0;
+    }
+    if lz == 0 { return 0; }
+    let suffix = h264_br_read_bits(br, rbsp, lz);
+    let one: u32 = 1;
+    return ((one << lz) - one) + suffix;
+}
+
+// Signed Exp-Golomb code `se(v)` per ITU-T H.264 Section 9.1.1.
+fn h264_br_read_se(br: H264BitReader&, rbsp: const u8[:]) -> i32 {
+    let k = h264_br_read_ue(br, rbsp);
+    if k == 0 { return 0; }
+    let mag = ((k + 1) >> 1) as! i32;
+    return if (k & 1) != 0 { mag } else { -mag };
+}
+
+// Unescapes NAL payload (skipping the 1-byte NAL header) into RBSP by dropping `00 00 03`.
+fn h264_unescape_rbsp(nal: const u8[:], rbsp: u8[>..]&) -> u8, u8 {
+    rbsp.clear();
+    guard nal.len >= 1 else { return 0, 0; }
+    let hdr = nal[0];
+    let nal_ref_idc = (hdr >> 5) & 3;
+    let nal_type = hdr & 0x1F;
+    var zeros: i32 = 0;
+    var i:     i64 = 1;
+    while i < nal.len {
+        let b = nal[i];
+        if b == 0 {
+            zeros += 1;
+            rbsp.push(0);
+        } else if b == 3 && zeros >= 2 {
+            zeros = 0;
+        } else {
+            zeros = 0;
+            rbsp.push(b);
+        }
+        i += 1;
+    }
+    return nal_ref_idc, nal_type;
+}
+
+fn h264_find_start_code(src: const u8[:], from: i64) -> i64, i64 {
+    var i = from;
+    while i + 2 < src.len {
+        if src[i] == 0 && src[i + 1] == 0 {
+            if src[i + 2] == 1 { return i, i + 3; }
+            if i + 3 < src.len && src[i + 2] == 0 && src[i + 3] == 1 { return i, i + 4; }
+        }
+        i += 1;
+    }
+    return src.len, src.len;
+}
+
+// Finds the next Annex-B NAL unit span `[nal_off, nal_off + nal_len)` starting at `pos`.
+fn h264_next_annexb_nal(src: const u8[:], pos: i64&) -> i64, i64, bool {
+    guard pos >= 0 && pos <= src.len else { return 0, 0, false; }
+    let _sc, start = h264_find_start_code(src, pos);
+    if start >= src.len {
+        pos = src.len;
+        return 0, 0, false;
+    }
+    let next_sc, _next_start = h264_find_start_code(src, start);
+    var end = next_sc;
+    while end > start && src[end - 1] == 0 && next_sc < src.len {
+        end -= 1;
+    }
+    pos = next_sc;
+    return start, end - start, end > start;
+}
+
+// Reads the next length-prefixed AVCC/MP4 NAL unit span `[nal_off, nal_off + nal_len)`.
+fn h264_next_avcc_nal(src: const u8[:], nal_len_size: i32, pos: i64&) -> i64, i64, bool {
+    let nls: i64 = nal_len_size;
+    guard nls >= 1 && nls <= 4 && pos >= 0 && pos + nls <= src.len else { return 0, 0, false; }
+    var sz: i64 = 0;
+    for k in nls {
+        let b: i64 = src[pos + k];
+        sz = (sz << 8) | b;
+    }
+    let start = pos + nls;
+    guard sz > 0 && start + sz <= src.len else {
+        pos = src.len;
+        return 0, 0, false;
+    }
+    pos = start + sz;
+    return start, sz, true;
+}
