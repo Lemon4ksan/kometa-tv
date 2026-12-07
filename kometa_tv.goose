@@ -7,6 +7,7 @@ namespace kometa_tv;
 import std;
 
 import media.types;
+import media.ebml;
 import media.ivf;
 
 const KOMETA_TV_VERSION: const u8[:] = "0.1.0";
