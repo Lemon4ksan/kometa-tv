@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// kometa_video: freestanding pure-Goose video codec and color conversion package.
+namespace kometa_video;
+
+import std;
+
+const VIDEO_CODEC_VERSION: const u8[:] = "0.1.0";
+
+// Returns the current semantic version string of kometa_video.
+fn video_codec_version() -> const u8[:] {
+    return VIDEO_CODEC_VERSION;
+}
