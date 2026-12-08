@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Lemon4ksan
+
+// kometa_tv_ui: Pure DisplayList HUD layout, hit-testing, and rendering.
+namespace kometa_tv_ui;
+
+import std;
+import av from "../av";
+import kometa_tv from "..";
+import kometa from "../vendor/kometa-fm";
+import etch from "../vendor/goose-etch";
+import raven from "../vendor/goose-raven";
+
+import .hud;
