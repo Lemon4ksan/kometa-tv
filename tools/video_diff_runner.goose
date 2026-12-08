@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Differential video oracle runner for `kometa_tv`.
-// Demuxes IVF, WebM, MP4, or raw Annex-B H.264 streams into planar YUV420p frames
+// Demuxes IVF, WebM, MP4, or raw Annex-B H.264 streams into planar YUV frames
 // for byte-exact comparison against `ffmpeg`.
 //
 // Usage:
@@ -12,15 +12,20 @@ import std;
 import os;
 import kometa_tv from "..";
 
-var g_in:       u8[>..]                    = [];
-var g_out:      u8[>..]                    = [];
-var g_vp8:      kometa_video::Vp8Decoder   = kometa_video::Vp8Decoder { .. };
-var g_vp9:      kometa_video::Vp9Decoder   = kometa_video::Vp9Decoder { .. };
-var g_vp9_work: kometa_video::Vp9TileWork  = kometa_video::Vp9TileWork { .. };
-var g_h264:     kometa_video::H264Decoder  = kometa_video::H264Decoder { .. };
-var g_dpb:      kometa_video::H264Dpb      = kometa_video::H264Dpb {};
-var g_ctx:      kometa_video::H264FrameCtx = kometa_video::H264FrameCtx {};
-var g_frm:      kometa_video::VideoFrame   = kometa_video::VideoFrame { .. };
+var g_in:       u8[>..]                      = [];
+var g_out:      u8[>..]                      = [];
+var g_vp8:      kometa_video::Vp8Decoder     = kometa_video::Vp8Decoder { .. };
+var g_vp9:      kometa_video::Vp9Decoder     = kometa_video::Vp9Decoder { .. };
+var g_vp9_work: kometa_video::Vp9TileWork    = kometa_video::Vp9TileWork { .. };
+var g_h264:     kometa_video::H264Decoder    = kometa_video::H264Decoder { .. };
+var g_dpb:      kometa_video::H264Dpb        = kometa_video::H264Dpb {};
+var g_ctx:      kometa_video::H264FrameCtx   = kometa_video::H264FrameCtx {};
+var g_av1:      kometa_video::Av1Decoder     = kometa_video::Av1Decoder {};
+var g_av1_work: kometa_video::Av1TileWork    = kometa_video::Av1TileWork {};
+var g_av1_rf:   kometa_video::Av1RefMvFrame  = kometa_video::Av1RefMvFrame {};
+var g_av1_wm:   kometa_video::Av1WedgeMaster = kometa_video::Av1WedgeMaster { data: [] };
+var g_av1_lr:   kometa_video::Av1LrScratch   = kometa_video::Av1LrScratch {};
+var g_frm:      kometa_video::VideoFrame     = kometa_video::VideoFrame { .. };
 
 fn append_plane_bytes(
     out_path: const u8[:],
@@ -49,7 +54,19 @@ fn emit_frame_yuv(out_path: const u8[:], f: const kometa_video::VideoFrame&) -> 
     );
 }
 
-fn decode_vp8_or_vp9_pkt(
+fn emit_shown_frame(
+    out_path:  const u8[:],
+    w:         i64&,
+    h:         i64&,
+    shown_cnt: i64&,
+) {
+    w = g_frm.width;
+    h = g_frm.height;
+    if !emit_frame_yuv(out_path, g_frm) { abort("emit_frame_yuv failed"); }
+    shown_cnt += 1;
+}
+
+fn decode_container_pkt(
     out_path:  const u8[:],
     codec:     kometa_tv::VideoCodec,
     pkt:       const u8[:],
@@ -61,37 +78,39 @@ fn decode_vp8_or_vp9_pkt(
         if !kometa_video::ok(kometa_video::vp8_decode_frame(g_vp8, pkt, g_frm)) {
             abort("vp8_decode_frame failed");
         }
-        if g_vp8.last_shown {
-            w = g_frm.width;
-            h = g_frm.height;
-            if !emit_frame_yuv(out_path, g_frm) { abort("emit_frame_yuv failed"); }
-            shown_cnt += 1;
-        }
+        if g_vp8.last_shown { emit_shown_frame(out_path, w, h, shown_cnt); }
         return;
     }
     if codec == kometa_tv::VideoCodec.Vp9 {
         let derr = kometa_video::vp9_decode_packet(g_vp9, g_vp9_work, pkt, g_frm);
         if !kometa_video::ok(derr) {
             write_stderr("vp9_decode_packet error\n");
-            print("vp9 err frame_cnt=", g_vp9.frame_cnt, " ft=", g_vp9.hdr.frame_type, " show_ex=", g_vp9.hdr.show_existing_frame, " fp_sz=", g_vp9.hdr.first_partition_size, " ch_off=", g_vp9.hdr.compressed_header_off, " pkt_len=", pkt.len, "\n");
             abort("vp9_decode_packet failed");
         }
-        if g_vp9.last_shown {
-            w = g_frm.width;
-            h = g_frm.height;
-            if !emit_frame_yuv(out_path, g_frm) { abort("emit_frame_yuv failed"); }
-            shown_cnt += 1;
-        }
+        if g_vp9.last_shown { emit_shown_frame(out_path, w, h, shown_cnt); }
+        return;
+    }
+    if codec == kometa_tv::VideoCodec.Av1 {
+        let derr = kometa_video::av1_decode_packet(
+            g_av1, g_av1_work, g_av1_rf, g_av1_wm, g_av1_lr, pkt, g_frm,
+        );
+        if !kometa_video::ok(derr) { abort("av1_decode_packet failed"); }
+        if g_av1.last_shown { emit_shown_frame(out_path, w, h, shown_cnt); }
         return;
     }
     abort("unsupported codec in container");
 }
 
-fn init_vp8_or_vp9(codec: kometa_tv::VideoCodec) {
+fn init_container_codec(codec: kometa_tv::VideoCodec, extra: const u8[:]) {
     if codec == kometa_tv::VideoCodec.Vp8 {
         kometa_video::vp8_init(g_vp8);
     } else if codec == kometa_tv::VideoCodec.Vp9 {
         kometa_video::vp9_init(g_vp9, g_vp9_work);
+    } else if codec == kometa_tv::VideoCodec.Av1 {
+        kometa_video::av1_init(g_av1, g_av1_work, g_av1_rf, g_av1_wm, g_av1_lr);
+        if !kometa_video::ok(kometa_video::av1_set_extradata(g_av1, g_av1_work, extra)) {
+            abort("av1_set_extradata failed");
+        }
     } else {
         abort("unsupported codec");
     }
@@ -100,7 +119,7 @@ fn init_vp8_or_vp9(codec: kometa_tv::VideoCodec) {
 fn run_ivf(out_path: const u8[:]) -> i64, i64, i64 {
     var cur, st = kometa_tv::ivf_open(g_in[..]);
     if !st.ok() { abort("ivf_open failed"); }
-    init_vp8_or_vp9(cur.info.codec);
+    init_container_codec(cur.info.codec, g_in[0..0]);
     var shown_cnt: i64 = 0;
     var w:         i64 = cur.info.width;
     var h:         i64 = cur.info.height;
@@ -108,7 +127,7 @@ fn run_ivf(out_path: const u8[:]) -> i64, i64, i64 {
         let pkt, pst = cur.next(g_in[..]);
         if pst == kometa_tv::DemuxStatus.End { break; }
         if !pst.ok() { abort("ivf next failed"); }
-        decode_vp8_or_vp9_pkt(out_path, cur.info.codec, pkt.slice(g_in[..]), w, h, shown_cnt);
+        decode_container_pkt(out_path, cur.info.codec, pkt.slice(g_in[..]), w, h, shown_cnt);
     }
     return w, h, shown_cnt;
 }
@@ -116,7 +135,8 @@ fn run_ivf(out_path: const u8[:]) -> i64, i64, i64 {
 fn run_webm(out_path: const u8[:]) -> i64, i64, i64 {
     var cur, st = kometa_tv::webm_open_video(g_in[..]);
     if !st.ok() { abort("webm_open_video failed"); }
-    init_vp8_or_vp9(cur.info.video.codec);
+    let extra = kometa_tv::codec_private_slice(cur.info, g_in[..]);
+    init_container_codec(cur.info.video.codec, extra);
     var shown_cnt: i64 = 0;
     var w:         i64 = cur.info.video.width;
     var h:         i64 = cur.info.video.height;
@@ -124,7 +144,7 @@ fn run_webm(out_path: const u8[:]) -> i64, i64, i64 {
         let pkt, pst = cur.next(g_in[..]);
         if pst == kometa_tv::DemuxStatus.End { break; }
         if !pst.ok() { abort("webm next failed"); }
-        decode_vp8_or_vp9_pkt(out_path, cur.info.video.codec, pkt.slice(g_in[..]), w, h, shown_cnt);
+        decode_container_pkt(out_path, cur.info.video.codec, pkt.slice(g_in[..]), w, h, shown_cnt);
     }
     return w, h, shown_cnt;
 }
@@ -153,8 +173,9 @@ fn run_mp4(out_path: const u8[:]) -> i64, i64, i64 {
     var cur = kometa_tv::Mp4VideoCursor { .. };
     let st = kometa_tv::mp4_open_video(cur, g_in[..]);
     if !st.ok() { abort("mp4_open_video failed"); }
-    if cur.info.codec == kometa_tv::VideoCodec.Vp9 {
-        kometa_video::vp9_init(g_vp9, g_vp9_work);
+    if cur.info.codec == kometa_tv::VideoCodec.Vp9 || cur.info.codec == kometa_tv::VideoCodec.Av1 {
+        let extra = kometa_tv::mp4_extra_slice(cur.info, g_in[..]);
+        init_container_codec(cur.info.codec, extra);
         var shown_cnt: i64 = 0;
         var w:         i64 = cur.info.width;
         var h:         i64 = cur.info.height;
@@ -162,7 +183,7 @@ fn run_mp4(out_path: const u8[:]) -> i64, i64, i64 {
             let pkt, pst = cur.next(g_in[..]);
             if pst == kometa_tv::DemuxStatus.End { break; }
             if !pst.ok() { abort("mp4 next failed"); }
-            decode_vp8_or_vp9_pkt(out_path, cur.info.codec, pkt.slice(g_in[..]), w, h, shown_cnt);
+            decode_container_pkt(out_path, cur.info.codec, pkt.slice(g_in[..]), w, h, shown_cnt);
         }
         return w, h, shown_cnt;
     }

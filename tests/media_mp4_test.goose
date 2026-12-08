@@ -355,8 +355,335 @@ fn test_fragmented_mp4_video() {
     assert(send == kometa_tv::DemuxStatus.End);
 }
 
+struct Mp4CursorHolder {
+    tag: i64,
+    cur: kometa_tv::Mp4VideoCursor,
+}
+
+fn compact_buf(buf: u8[>..]&, drop: i64) {
+    guard drop > 0 else { return; }
+    var rest: u8[>..] = [];
+    if drop < buf.len { rest.append(buf[drop..buf.len]); }
+    buf.clear();
+    buf.append(rest[..]);
+}
+
+fn build_faststart_progressive_mp4(out: u8[>..]&, mdat_start_out: i64&) {
+    out.clear();
+    var ftyp: u8[>..] = [];
+    ftyp.append("isom");
+    push_be32(ftyp, 512);
+    push_box(out, "ftyp", ftyp[..]);
+    let moov_start = out.len;
+
+    // Precompute moov size by building moov once with placeholder stco, then patching stco.
+    var tkhd: u8[>..] = [];
+    for _ in 12 { tkhd.push(0); }
+    push_be32(tkhd, 1);
+
+    var mdhd: u8[>..] = [];
+    push_be32(mdhd, 0);
+    push_be32(mdhd, 0);
+    push_be32(mdhd, 0);
+    push_be32(mdhd, 1000);
+    push_be32(mdhd, 300);
+
+    var hdlr: u8[>..] = [];
+    push_be32(hdlr, 0);
+    push_be32(hdlr, 0);
+    hdlr.append("vide");
+
+    var stbl: u8[>..] = [];
+    make_visual_stsd(stbl, 320, 240);
+
+    var stts: u8[>..] = [];
+    push_be32(stts, 0);
+    push_be32(stts, 1);
+    push_be32(stts, 3);
+    push_be32(stts, 100);
+    push_box(stbl, "stts", stts[..]);
+
+    var stsc: u8[>..] = [];
+    push_be32(stsc, 0);
+    push_be32(stsc, 1);
+    push_be32(stsc, 1);
+    push_be32(stsc, 3);
+    push_be32(stsc, 1);
+    push_box(stbl, "stsc", stsc[..]);
+
+    var stsz: u8[>..] = [];
+    push_be32(stsz, 0);
+    push_be32(stsz, 0);
+    push_be32(stsz, 3);
+    push_be32(stsz, 5);
+    push_be32(stsz, 3);
+    push_be32(stsz, 4);
+    push_box(stbl, "stsz", stsz[..]);
+
+    var stco: u8[>..] = [];
+    push_be32(stco, 0);
+    push_be32(stco, 1);
+    push_be32(stco, 0); // patched below
+    push_box(stbl, "stco", stco[..]);
+
+    var minf: u8[>..] = [];
+    push_box(minf, "stbl", stbl[..]);
+    var mdia: u8[>..] = [];
+    push_box(mdia, "mdhd", mdhd[..]);
+    push_box(mdia, "hdlr", hdlr[..]);
+    push_box(mdia, "minf", minf[..]);
+    var trak: u8[>..] = [];
+    push_box(trak, "tkhd", tkhd[..]);
+    push_box(trak, "mdia", mdia[..]);
+    var moov: u8[>..] = [];
+    push_box(moov, "trak", trak[..]);
+    let mdat_off: u32 = (moov_start + moov.len + 8 + 8) as! u32;
+    let stco_off = moov.len - 4;
+    moov[stco_off] = ((mdat_off >> 24) & 0xFF) as! u8;
+    moov[stco_off + 1] = ((mdat_off >> 16) & 0xFF) as! u8;
+    moov[stco_off + 2] = ((mdat_off >> 8) & 0xFF) as! u8;
+    moov[stco_off + 3] = (mdat_off & 0xFF) as! u8;
+    push_box(out, "moov", moov[..]);
+
+    mdat_start_out = out.len;
+    var mdat: u8[>..] = [];
+    mdat.append("AAAAABBBCCCC");
+    push_box(out, "mdat", mdat[..]);
+}
+
+fn make_av1_stsd(out: u8[>..]&, w: u16, h: u16) {
+    var entry: u8[>..] = [];
+    for _ in 6 { entry.push(0); }
+    push_be16(entry, 1);
+    for _ in 16 { entry.push(0); }
+    push_be16(entry, w);
+    push_be16(entry, h);
+    push_be32(entry, 0x00480000);
+    push_be32(entry, 0x00480000);
+    push_be32(entry, 0);
+    push_be16(entry, 1);
+    for _ in 32 { entry.push(0); }
+    push_be16(entry, 24);
+    push_be16(entry, 0xFFFF);
+    // 4-byte header-only av1C (like ffmpeg fMP4 with in-band OBU_SEQ_HDR)
+    const AV1C_EMPTY: u8[4] = [0x81, 0x00, 0x0C, 0x00];
+    push_box(entry, "av1C", AV1C_EMPTY[..]);
+
+    var av01: u8[>..] = [];
+    push_box(av01, "av01", entry[..]);
+    var stsd_b: u8[>..] = [];
+    push_be32(stsd_b, 0);
+    push_be32(stsd_b, 1);
+    stsd_b.append(av01[..]);
+    push_box(out, "stsd", stsd_b[..]);
+}
+
+fn append_moof_mdat(
+    out:     u8[>..]&,
+    tfdt_ts: u64,
+    s0:      const u8[:],
+    s1:      const u8[:],
+) {
+    var tfhd: u8[>..] = [];
+    push_be32(tfhd, 0x020000);
+    push_be32(tfhd, 1);
+
+    var tfdt: u8[>..] = [];
+    push_be32(tfdt, 0x01000000);
+    push_be64(tfdt, tfdt_ts);
+
+    var trun: u8[>..] = [];
+    push_be32(trun, 0x000605);
+    push_be32(trun, 2);
+    push_be32(trun, 0);
+    push_be32(trun, 0x02000000);
+    push_be32(trun, s0.len as! u32);
+    push_be32(trun, 0);
+    push_be32(trun, s1.len as! u32);
+    push_be32(trun, 0x00010000);
+
+    var traf: u8[>..] = [];
+    push_box(traf, "tfhd", tfhd[..]);
+    push_box(traf, "tfdt", tfdt[..]);
+    let trun_in_traf_off = traf.len;
+    push_box(traf, "trun", trun[..]);
+
+    var moof_box: u8[>..] = [];
+    push_box(moof_box, "traf", traf[..]);
+    let data_off: u32 = (moof_box.len + 8 + 8) as! u32;
+    let patch_off = 8 + trun_in_traf_off + 8 + 8;
+    moof_box[patch_off] = ((data_off >> 24) & 0xFF) as! u8;
+    moof_box[patch_off + 1] = ((data_off >> 16) & 0xFF) as! u8;
+    moof_box[patch_off + 2] = ((data_off >> 8) & 0xFF) as! u8;
+    moof_box[patch_off + 3] = (data_off & 0xFF) as! u8;
+    push_box(out, "moof", moof_box[..]);
+
+    var mdat: u8[>..] = [];
+    mdat.append(s0);
+    mdat.append(s1);
+    push_box(out, "mdat", mdat[..]);
+}
+
+fn build_av1_init_moov(out: u8[>..]&) {
+    var ftyp: u8[>..] = [];
+    ftyp.append("iso5");
+    push_be32(ftyp, 0);
+    push_box(out, "ftyp", ftyp[..]);
+
+    var tkhd: u8[>..] = [];
+    for _ in 12 { tkhd.push(0); }
+    push_be32(tkhd, 1);
+    var mdhd: u8[>..] = [];
+    push_be32(mdhd, 0);
+    push_be32(mdhd, 0);
+    push_be32(mdhd, 0);
+    push_be32(mdhd, 1000);
+    push_be32(mdhd, 0);
+    var hdlr: u8[>..] = [];
+    push_be32(hdlr, 0);
+    push_be32(hdlr, 0);
+    hdlr.append("vide");
+    var stbl: u8[>..] = [];
+    make_av1_stsd(stbl, 160, 120);
+    var minf: u8[>..] = [];
+    push_box(minf, "stbl", stbl[..]);
+    var mdia: u8[>..] = [];
+    push_box(mdia, "mdhd", mdhd[..]);
+    push_box(mdia, "hdlr", hdlr[..]);
+    push_box(mdia, "minf", minf[..]);
+    var trak: u8[>..] = [];
+    push_box(trak, "tkhd", tkhd[..]);
+    push_box(trak, "mdia", mdia[..]);
+
+    var trex: u8[>..] = [];
+    push_be32(trex, 0);
+    push_be32(trex, 1);
+    push_be32(trex, 1);
+    push_be32(trex, 40);
+    push_be32(trex, 0);
+    push_be32(trex, 0x00010000);
+    var mvex: u8[>..] = [];
+    push_box(mvex, "trex", trex[..]);
+
+    var moov: u8[>..] = [];
+    push_box(moov, "trak", trak[..]);
+    push_box(moov, "mvex", mvex[..]);
+    push_box(out, "moov", moov[..]);
+}
+
+fn test_mp4_cursor_plain_struct() {
+    var holder = Mp4CursorHolder { tag: 7, cur: kometa_tv::Mp4VideoCursor { .. } };
+    assert(holder.tag == 7 && !holder.cur.info.found);
+}
+
+fn test_progressive_mp4_streaming_partial_moov_and_mdat() {
+    var full:       u8[>..] = [];
+    var mdat_start: i64     = 0;
+    build_faststart_progressive_mp4(full, mdat_start);
+
+    var cur = kometa_tv::Mp4VideoCursor { .. };
+    // Partial ftyp / after ftyp / partial moov -> NeedMoreInput
+    assert(kometa_tv::mp4_open_video(cur, full[0..6]) == kometa_tv::DemuxStatus.NeedMoreInput);
+    assert(kometa_tv::mp4_open_video(cur, full[0..16]) == kometa_tv::DemuxStatus.NeedMoreInput);
+    assert(kometa_tv::mp4_open_video(cur, full[0..mdat_start - 12]) == kometa_tv::DemuxStatus.NeedMoreInput);
+
+    // Complete moov + partial mdat (only sample 0 + 1 byte of sample 1 arrived)
+    let split = mdat_start + 8 + 5 + 1;
+    var buf: u8[>..] = [];
+    buf.append(full[0..split]);
+    assert(kometa_tv::mp4_open_video(cur, buf[..]) == kometa_tv::DemuxStatus.Ok);
+
+    let p0, s0 = cur.next(buf[..]);
+    assert(s0.ok() && p0.slice(buf[..]) == "AAAAA");
+    let _, s1_wait = cur.next(buf[..]);
+    assert(s1_wait == kometa_tv::DemuxStatus.NeedMoreInput);
+
+    // Compact consumed prefix and rebase cursor before sample 1 completes
+    let drop = cur.safe_drop_offset(buf.len);
+    assert(drop == mdat_start + 8 + 5);
+    compact_buf(buf, drop);
+    cur.rebase(drop);
+    buf.append(full[split..full.len]);
+
+    let p1, s1 = cur.next(buf[..]);
+    assert(s1.ok() && p1.slice(buf[..]) == "BBB");
+    let p2, s2 = cur.next(buf[..]);
+    assert(s2.ok() && p2.slice(buf[..]) == "CCCC");
+    let _, s_end = cur.next(buf[..]);
+    assert(s_end == kometa_tv::DemuxStatus.End);
+}
+
+fn test_fmp4_streaming_av1_and_rebase() {
+    var init_seg: u8[>..] = [];
+    build_av1_init_moov(init_seg);
+    let init_len = init_seg.len;
+
+    var full: u8[>..] = [];
+    full.append(init_seg[..]);
+    append_moof_mdat(full, 0, "K111", "P11");
+    let frag1_end = full.len;
+    append_moof_mdat(full, 80, "K222", "P22");
+
+    // Partial moov -> NeedMoreInput
+    var cur = kometa_tv::Mp4VideoCursor { .. };
+    assert(kometa_tv::mp4_open_video(cur, full[0..init_len - 10]) == kometa_tv::DemuxStatus.NeedMoreInput);
+
+    // Complete ftyp + moov before first moof -> Ok, then next() returns NeedMoreInput
+    var buf: u8[>..] = [];
+    buf.append(full[0..init_len]);
+    assert(kometa_tv::mp4_open_video(cur, buf[..]) == kometa_tv::DemuxStatus.Ok);
+    assert(cur.is_fragmented && cur.info.codec == kometa_tv::VideoCodec.Av1);
+    const AV1C_EMPTY: u8[4] = [0x81, 0x00, 0x0C, 0x00];
+    assert(kometa_tv::mp4_extra_slice(cur.info, buf[..]) == AV1C_EMPTY[..]);
+    let _, st_no_moof = cur.next(buf[..]);
+    assert(st_no_moof == kometa_tv::DemuxStatus.NeedMoreInput);
+
+    // Partial moof1 -> NeedMoreInput
+    buf.append(full[init_len..init_len + 20]);
+    let _, st_part_moof = cur.next(buf[..]);
+    assert(st_part_moof == kometa_tv::DemuxStatus.NeedMoreInput);
+
+    // Complete moof1 + partial mdat1 (only "K111" + 1 byte of "P11")
+    let split = frag1_end - 2;
+    buf.append(full[init_len + 20..split]);
+    let p0, s0 = cur.next(buf[..]);
+    assert(s0.ok() && p0.keyframe && p0.slice(buf[..]) == "K111");
+    let _, st_part_mdat = cur.next(buf[..]);
+    assert(st_part_mdat == kometa_tv::DemuxStatus.NeedMoreInput);
+
+    // Mid-mdat compaction preserves sample 1 and moof2 offset!
+    let drop1 = cur.safe_drop_offset(buf.len);
+    assert(drop1 > init_len);
+    compact_buf(buf, drop1);
+    cur.rebase(drop1);
+    assert(kometa_tv::mp4_extra_slice(cur.info, buf[..]).len == 0);
+
+    // Append rest of mdat1 + moof2 + mdat2
+    buf.append(full[split..full.len]);
+    let p1, s1 = cur.next(buf[..]);
+    assert(s1.ok() && !p1.keyframe && p1.slice(buf[..]) == "P11");
+    let p2, s2 = cur.next(buf[..]);
+    assert(s2.ok() && p2.keyframe && p2.dts_us == 80000 && p2.slice(buf[..]) == "K222");
+    let p3, s3 = cur.next(buf[..]);
+    assert(s3.ok() && !p3.keyframe && p3.slice(buf[..]) == "P22");
+    let _, s_end = cur.next(buf[..]);
+    assert(s_end == kometa_tv::DemuxStatus.End);
+
+    // Standalone mp4_append_fragment rollback on partial segment
+    var cur_sa = kometa_tv::Mp4VideoCursor { .. };
+    assert(kometa_tv::mp4_open_video(cur_sa, init_seg[..]) == kometa_tv::DemuxStatus.Ok);
+    let frag1 = full[init_len..frag1_end];
+    assert(kometa_tv::mp4_append_fragment(cur_sa, frag1[0..frag1.len - 2]) == kometa_tv::DemuxStatus.NeedMoreInput);
+    assert(cur_sa.samples.len == 0);
+    assert(kometa_tv::mp4_append_fragment(cur_sa, frag1) == kometa_tv::DemuxStatus.Ok);
+    assert(cur_sa.samples.len == 2);
+}
+
 fn main() {
     test_progressive_mp4_video();
     test_fragmented_mp4_video();
+    test_mp4_cursor_plain_struct();
+    test_progressive_mp4_streaming_partial_moov_and_mdat();
+    test_fmp4_streaming_av1_and_rebase();
     print("media mp4 tests ok\n");
 }

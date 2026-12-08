@@ -28,11 +28,14 @@ struct Mp4VideoTrack {
 }
 
 // Sequential packet cursor yielding coded video frames from MP4 (`stbl`) or fMP4 (`moof`).
-root struct Mp4VideoCursor {
+struct Mp4VideoCursor {
     info:          Mp4VideoTrack,
-    samples:       VideoPacket[>..],
     pos:           i64,
     is_fragmented: bool,
+    moof_scan_pos: i64,
+    moof_count:    i64,
+    dropped_bytes: i64,
+    samples:       VideoPacket[>..],
 }
 
 fn mp4_signed_ticks_to_us(ticks: i64, timescale: u32) -> i64 {
@@ -178,7 +181,7 @@ fn mp4_push_chunk_samples(
     for _ in spc {
         if sidx >= total_cnt { return true; }
         let sz = mp4_stsz_sample_size(src, stsz, sidx);
-        guard sz >= 0 && off + sz <= src.len else { return false; }
+        guard sz >= 0 && off <= 0x7FFF_FFFF_FFFF_FFFF - sz else { return false; }
         samples.push(
             VideoPacket {
                 data_off:    off,
@@ -381,15 +384,20 @@ fn mp4_try_parse_video_trak(src: const u8[:], trak: const Mp4Box&, cur: Mp4Video
     mp4_parse_stsd(src, stsd, tr);
     if tr.codec == VideoCodec.Unknown { return false; }
     tr.found = true;
+    guard mp4_populate_stbl(src, stbl, tr.timescale, cur.samples) else {
+        cur.samples.clear();
+        return false;
+    }
     cur.info = tr;
-    return mp4_populate_stbl(src, stbl, tr.timescale, cur.samples);
+    return true;
 }
 
 fn mp4_parse_tfhd(
-    src:      const u8[:],
-    tfhd:     const Mp4Box&,
-    moof_off: i64,
-    trex:     const Mp4TrexDefaults&,
+    src:           const u8[:],
+    tfhd:          const Mp4Box&,
+    moof_off:      i64,
+    dropped_bytes: i64,
+    trex:          const Mp4TrexDefaults&,
 ) -> u32, i64, u32, u32, u32, bool {
     let p = tfhd.payload_start;
     guard p + 8 <= tfhd.end else { return 0, moof_off, 0, 0, 0, false; }
@@ -400,7 +408,10 @@ fn mp4_parse_tfhd(
     if (flags & 0x000001) != 0 {
         guard cur + 8 <= tfhd.end else { return tid, base_off, 0, 0, 0, false; }
         let b64 = mp4_be_u64(src, cur);
-        base_off = if b64 <= 0x7FFF_FFFF_FFFF_FFFF { b64 as! i64 } else { 0 };
+        guard b64 <= 0x7FFF_FFFF_FFFF_FFFF else { return tid, base_off, 0, 0, 0, false; }
+        let abs_off = b64 as! i64;
+        guard abs_off >= dropped_bytes else { return tid, base_off, 0, 0, 0, false; }
+        base_off = abs_off - dropped_bytes;
         cur += 8;
     }
     if (flags & 0x000002) != 0 {
@@ -478,7 +489,7 @@ fn mp4_push_trun_sample(
         scto = scto_u as! i32;
     }
     let sz_i: i64 = ssz;
-    guard data_off + sz_i <= src.len else { return false; }
+    guard data_off >= 0 && sz_i >= 0 && data_off <= 0x7FFF_FFFF_FFFF_FFFF - sz_i else { return false; }
     let dts_us = ticks_to_us(base_dts, 1, opts.timescale);
     let pts_us = dts_us + mp4_signed_ticks_to_us(scto, opts.timescale);
     let dur_us = ticks_to_us(sdur, 1, opts.timescale);
@@ -525,6 +536,7 @@ fn mp4_parse_trun(
     let has_first = (flags & 0x000004) != 0;
     let first_fl, ok_fl = mp4_read_trun_field(src, cur, trun.end, has_first, def_fl);
     guard ok_fl && data_off >= 0 else { return false; }
+    if (flags & 0x000F00) != 0 && cnt > (trun.end - cur) / 4 { return false; }
 
     let opts = Mp4TrunOpts {
         ver:          ver,
@@ -547,11 +559,17 @@ fn mp4_parse_trun(
     return true;
 }
 
-fn mp4_append_traf(cur: Mp4VideoCursor&, src: const u8[:], traf: const Mp4Box&, moof_off: i64) -> bool {
+fn mp4_append_traf(
+    cur:           Mp4VideoCursor&,
+    src:           const u8[:],
+    traf:          const Mp4Box&,
+    moof_off:      i64,
+    dropped_bytes: i64,
+) -> bool {
     let tfhd, ok_th = mp4_find_box(src, traf.payload_start, traf.end, MP4_BOX_TFHD);
     if !ok_th { return true; }
     let tid, base_off, def_dur, def_sz, def_fl, th_ok = mp4_parse_tfhd(
-        src, tfhd, moof_off, cur.info.trex,
+        src, tfhd, moof_off, dropped_bytes, cur.info.trex,
     );
     if !th_ok || tid != cur.info.track_id { return true; }
     cur.is_fragmented = true;
@@ -575,14 +593,18 @@ fn mp4_append_traf(cur: Mp4VideoCursor&, src: const u8[:], traf: const Mp4Box&, 
     return true;
 }
 
-// Appends all video fragment samples from a `moof` box into `cur.samples`.
-fn mp4_append_moof_box(cur: Mp4VideoCursor&, src: const u8[:], moof: const Mp4Box&) -> bool {
+fn mp4_append_moof_box_with_base(
+    cur:           Mp4VideoCursor&,
+    src:           const u8[:],
+    moof:          const Mp4Box&,
+    dropped_bytes: i64,
+) -> bool {
     var pos = moof.payload_start;
     while pos < moof.end {
         let traf, st = mp4_read_box(src, pos, moof.end);
         if !st.ok() { break; }
         if traf.box_type == MP4_BOX_TRAF {
-            if !mp4_append_traf(cur, src, traf, moof.offset) { return false; }
+            if !mp4_append_traf(cur, src, traf, moof.offset, dropped_bytes) { return false; }
         }
         if traf.end <= pos { break; }
         pos = traf.end;
@@ -590,33 +612,162 @@ fn mp4_append_moof_box(cur: Mp4VideoCursor&, src: const u8[:], moof: const Mp4Bo
     return true;
 }
 
+// Appends all video fragment samples from a `moof` box into `cur.samples`.
+fn mp4_append_moof_box(cur: Mp4VideoCursor&, src: const u8[:], moof: const Mp4Box&) -> bool {
+    return mp4_append_moof_box_with_base(cur, src, moof, cur.dropped_bytes);
+}
+
+fn mp4_empty_packet() -> VideoPacket {
+    return VideoPacket {
+        data_off:    0,
+        data_len:    0,
+        pts_us:      0,
+        dts_us:      0,
+        duration_us: 0,
+        keyframe:    false,
+    };
+}
+
+fn mp4_peek_box_span(src: const u8[:], off: i64, limit: i64) -> Mp4Box, bool, DemuxStatus {
+    var b = Mp4Box { box_type: 0, offset: off, payload_start: off, end: off };
+    guard off >= 0 && limit <= src.len && limit >= 0 else { return b, false, DemuxStatus.Corrupted; }
+    if off >= limit { return b, false, DemuxStatus.End; }
+    if off + 8 > limit { return b, false, DemuxStatus.NeedMoreInput; }
+
+    let size32 = mp4_be_u32(src, off);
+    let btype = mp4_be_u32(src, off + 4);
+    var hdr_sz:   i64 = 8;
+    var box_size: u64 = size32;
+    if size32 == 1 {
+        if off + 16 > limit { return b, false, DemuxStatus.NeedMoreInput; }
+        box_size = mp4_be_u64(src, off + 8);
+        hdr_sz = 16;
+    } else if size32 == 0 {
+        box_size = (limit - off) as! u64;
+    }
+    if box_size < (hdr_sz as! u64) || box_size > 0x7FFF_FFFF_FFFF_FFFF {
+        return b, false, DemuxStatus.Corrupted;
+    }
+    let bsize_i64 = box_size as! i64;
+    guard off <= 0x7FFF_FFFF_FFFF_FFFF - bsize_i64 else { return b, false, DemuxStatus.Corrupted; }
+    b.box_type = btype;
+    b.payload_start = off + hdr_sz;
+    b.end = off + bsize_i64;
+    return b, b.end <= limit, DemuxStatus.Ok;
+}
+
+fn mp4_is_pre_moov_box(btype: u32) -> bool {
+    return btype == MP4_BOX_FTYP || btype == MP4_BOX_STYP || btype == MP4_BOX_MDAT ||
+        btype == 0x66726565 || btype == 0x736B6970 || btype == 0x77696465 || btype == 0x7064696E;
+}
+
+fn mp4_find_moov(src: const u8[:]) -> Mp4Box, DemuxStatus {
+    var pos: i64 = 0;
+    var saw_valid = false;
+    while pos < src.len {
+        let bx, st = mp4_read_box(src, pos, src.len);
+        if st == DemuxStatus.NeedMoreInput { return bx, DemuxStatus.NeedMoreInput; }
+        if !st.ok() { return bx, DemuxStatus.InvalidHeader; }
+        if bx.box_type == MP4_BOX_MOOV { return bx, DemuxStatus.Ok; }
+        if bx.box_type == MP4_BOX_MOOF { return bx, DemuxStatus.InvalidHeader; }
+        if !mp4_is_pre_moov_box(bx.box_type) && !saw_valid {
+            return bx, DemuxStatus.InvalidHeader;
+        }
+        saw_valid = true;
+        if bx.end <= pos { return bx, DemuxStatus.InvalidHeader; }
+        pos = bx.end;
+    }
+    return Mp4Box { box_type: 0, offset: 0, payload_start: 0, end: 0 }, DemuxStatus.NeedMoreInput;
+}
+
+fn mp4_scan_fragment_box(cur: Mp4VideoCursor&, src: const u8[:]) -> bool, DemuxStatus {
+    let bx, complete, st = mp4_peek_box_span(src, cur.moof_scan_pos, src.len);
+    if st == DemuxStatus.End { return true, DemuxStatus.Ok; }
+    if !st.ok() { return true, st; }
+    if bx.box_type != MP4_BOX_MOOF {
+        if !complete {
+            if bx.end > src.len { cur.moof_scan_pos = bx.end; }
+            return true, DemuxStatus.NeedMoreInput;
+        }
+        cur.moof_scan_pos = bx.end;
+        return false, DemuxStatus.Ok;
+    }
+    if !complete { return true, DemuxStatus.NeedMoreInput; }
+    if !mp4_append_moof_box_with_base(cur, src, bx, cur.dropped_bytes) {
+        return true, DemuxStatus.Corrupted;
+    }
+    cur.moof_count += 1;
+    cur.moof_scan_pos = bx.end;
+    return false, DemuxStatus.Ok;
+}
+
+fn mp4_scan_fragments(cur: Mp4VideoCursor&, src: const u8[:]) -> DemuxStatus {
+    guard cur.info.found else { return DemuxStatus.InvalidHeader; }
+    while cur.moof_scan_pos < src.len {
+        let done, st = mp4_scan_fragment_box(cur, src);
+        if done { return st; }
+    }
+    if cur.moof_scan_pos > src.len { return DemuxStatus.NeedMoreInput; }
+    return DemuxStatus.Ok;
+}
+
+fn mp4_samples_in_bounds(samples: const VideoPacket[:], start: i64, limit: i64) -> bool {
+    for i in start..samples.len {
+        let p = samples[i];
+        if p.data_off < 0 || p.data_off + p.data_len > limit { return false; }
+    }
+    return true;
+}
+
+fn mp4_rollback_samples(cur: Mp4VideoCursor&, saved_len: i64, saved_frag: bool, saved_moofs: i64) {
+    if saved_len == 0 {
+        cur.samples.clear();
+    } else {
+        cur.samples.resize(saved_len);
+    }
+    cur.is_fragmented = saved_frag;
+    cur.moof_count = saved_moofs;
+}
+
+fn mp4_append_fragment_box(cur: Mp4VideoCursor&, seg: const u8[:], pos: i64&) -> bool, DemuxStatus {
+    let b, st = mp4_read_box(seg, pos, seg.len);
+    if st == DemuxStatus.End { return true, DemuxStatus.Ok; }
+    if !st.ok() { return true, st; }
+    if b.box_type == MP4_BOX_MOOF {
+        if !mp4_append_moof_box_with_base(cur, seg, b, 0) {
+            return true, DemuxStatus.Corrupted;
+        }
+        cur.moof_count += 1;
+    }
+    if b.end <= pos { return true, DemuxStatus.Ok; }
+    pos = b.end;
+    return false, DemuxStatus.Ok;
+}
+
 // Parses a standalone media segment (`styp`/`moof`/`mdat`) and appends samples to `cur`.
 fn mp4_append_fragment(cur: Mp4VideoCursor&, seg: const u8[:]) -> DemuxStatus {
     guard cur.info.found else { return DemuxStatus.InvalidHeader; }
+    let saved_len = cur.samples.len;
+    let saved_frag = cur.is_fragmented;
+    let saved_moofs = cur.moof_count;
     var pos: i64 = 0;
     while pos < seg.len {
-        let b, st = mp4_read_box(seg, pos, seg.len);
-        if st == DemuxStatus.End { break; }
-        if !st.ok() { return st; }
-        if b.box_type == MP4_BOX_MOOF {
-            if !mp4_append_moof_box(cur, seg, b) { return DemuxStatus.Corrupted; }
+        let done, st = mp4_append_fragment_box(cur, seg, pos);
+        if !done { continue; }
+        if !st.ok() {
+            mp4_rollback_samples(cur, saved_len, saved_frag, saved_moofs);
+            return st;
         }
-        if b.end <= pos { break; }
-        pos = b.end;
+        break;
+    }
+    if !mp4_samples_in_bounds(cur.samples[..], saved_len, seg.len) {
+        mp4_rollback_samples(cur, saved_len, saved_frag, saved_moofs);
+        return DemuxStatus.NeedMoreInput;
     }
     return DemuxStatus.Ok;
 }
 
-// Opens an MP4 / fMP4 byte buffer on its primary video track, skipping non-video tracks.
-fn mp4_open_video(cur: Mp4VideoCursor&, src: const u8[:]) -> DemuxStatus {
-    cur.info = mp4_empty_track();
-    cur.samples.clear();
-    cur.pos = 0;
-    cur.is_fragmented = false;
-
-    let moov, found_moov = mp4_find_box(src, 0, src.len, MP4_BOX_MOOV);
-    if !found_moov { return DemuxStatus.InvalidHeader; }
-
+fn mp4_parse_moov_traks(cur: Mp4VideoCursor&, src: const u8[:], moov: const Mp4Box&) -> bool {
     var pos = moov.payload_start;
     while pos < moov.end {
         let ch, st = mp4_read_box(src, pos, moov.end);
@@ -625,25 +776,98 @@ fn mp4_open_video(cur: Mp4VideoCursor&, src: const u8[:]) -> DemuxStatus {
         if ch.end <= pos { break; }
         pos = ch.end;
     }
-    if !cur.info.found { return DemuxStatus.InvalidHeader; }
+    return cur.info.found;
+}
+
+// Opens an MP4 / fMP4 byte buffer on its primary video track, skipping non-video tracks.
+fn mp4_open_video(cur: Mp4VideoCursor&, src: const u8[:]) -> DemuxStatus {
+    cur.info = mp4_empty_track();
+    cur.samples.clear();
+    cur.pos = 0;
+    cur.is_fragmented = false;
+    cur.moof_scan_pos = 0;
+    cur.moof_count = 0;
+    cur.dropped_bytes = 0;
+
+    let moov, st_m = mp4_find_moov(src);
+    guard st_m.ok() else { return st_m; }
+    guard mp4_parse_moov_traks(cur, src, moov) else { return DemuxStatus.InvalidHeader; }
+
     cur.info.trex = mp4_parse_trex(src, moov, cur.info.track_id);
-    if cur.samples.len == 0 || cur.info.trex.found { return mp4_append_fragment(cur, src); }
+    cur.is_fragmented = cur.samples.len == 0 || cur.info.trex.found;
+    cur.moof_scan_pos = moov.end;
+    if cur.is_fragmented {
+        let fst = mp4_scan_fragments(cur, src);
+        if fst == DemuxStatus.Corrupted || fst == DemuxStatus.InvalidHeader { return fst; }
+    }
     return DemuxStatus.Ok;
 }
 
-// Yields the next coded video packet from `cur`, or `DemuxStatus.End` at end of stream.
-fn next(cur: Mp4VideoCursor&, _src: const u8[:]) -> VideoPacket, DemuxStatus {
+// Returns the maximum leading byte count that can safely be dropped without invalidating pending samples or `moof` headers.
+fn safe_drop_offset(cur: const Mp4VideoCursor&, src_len: i64) -> i64 {
+    var lim = src_len;
+    if cur.is_fragmented && cur.moof_scan_pos >= 0 && cur.moof_scan_pos < lim {
+        lim = cur.moof_scan_pos;
+    }
+    let start = if cur.pos > 0 { cur.pos } else { 0 };
+    for i in start..cur.samples.len {
+        let off = cur.samples[i].data_off;
+        if off >= 0 && off < lim { lim = off; }
+    }
+    return lim;
+}
+
+// Drops consumed packet entries and shifts remaining sample/moof offsets after dropping `drop` leading bytes.
+fn rebase(cur: Mp4VideoCursor&, drop: i64) {
+    guard drop > 0 else { return; }
+    cur.dropped_bytes += drop;
+    if cur.info.extra_len > 0 && cur.info.extra_off >= 0 {
+        cur.info.extra_off -= drop;
+        if cur.info.extra_off < 0 {
+            cur.info.extra_off = 0;
+            cur.info.extra_len = 0;
+        }
+    }
+    if cur.moof_scan_pos >= 0 {
+        cur.moof_scan_pos -= drop;
+        if cur.moof_scan_pos < 0 { cur.moof_scan_pos = 0; }
+    }
+    let start = if cur.pos > 0 { cur.pos } else { 0 };
+    if start >= cur.samples.len {
+        cur.samples.clear();
+        cur.pos = 0;
+        return;
+    }
+    let rem = cur.samples.len - start;
+    for i in rem {
+        var pkt = cur.samples[start + i];
+        pkt.data_off -= drop;
+        if pkt.data_off < 0 {
+            pkt.data_off = -1;
+            pkt.data_len = 0;
+        }
+        cur.samples[i] = pkt;
+    }
+    cur.samples.resize(rem);
+    cur.pos = 0;
+}
+
+// Yields the next coded video packet from `cur`, or `DemuxStatus.End` / `NeedMoreInput`.
+fn next(cur: Mp4VideoCursor&, src: const u8[:]) -> VideoPacket, DemuxStatus {
+    if cur.pos >= cur.samples.len && cur.is_fragmented {
+        let st = mp4_scan_fragments(cur, src);
+        if !st.ok() && cur.pos >= cur.samples.len { return mp4_empty_packet(), st; }
+    }
     if cur.pos >= cur.samples.len {
-        return VideoPacket {
-            data_off:    0,
-            data_len:    0,
-            pts_us:      0,
-            dts_us:      0,
-            duration_us: 0,
-            keyframe:    false,
-        }, DemuxStatus.End;
+        if cur.is_fragmented && cur.moof_count == 0 {
+            return mp4_empty_packet(), DemuxStatus.NeedMoreInput;
+        }
+        return mp4_empty_packet(), DemuxStatus.End;
     }
     let pkt = cur.samples[cur.pos];
+    if pkt.data_off < 0 || pkt.data_off + pkt.data_len > src.len {
+        return mp4_empty_packet(), DemuxStatus.NeedMoreInput;
+    }
     cur.pos += 1;
     return pkt, DemuxStatus.Ok;
 }

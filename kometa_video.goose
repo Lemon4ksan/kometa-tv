@@ -46,6 +46,24 @@ import codec.vp9_mv;
 import codec.vp9_loopfilter;
 import codec.vp9_tile;
 import codec.vp9;
+import codec.av1_tables;
+import codec.av1_scan;
+import codec.av1_entropy;
+import codec.av1_cdf_data;
+import codec.av1_cdf;
+import codec.av1_obu;
+import codec.av1_frame_hdr;
+import codec.av1_tx1d;
+import codec.av1_transform;
+import codec.av1_predict_intra;
+import codec.av1_predict_inter;
+import codec.av1_mv;
+import codec.av1_filter;
+import codec.av1_qm;
+import codec.av1_ctx;
+import codec.av1_recon;
+import codec.av1_tile;
+import codec.av1;
 
 const VIDEO_CODEC_VERSION: const u8[:] = "0.1.0";
 

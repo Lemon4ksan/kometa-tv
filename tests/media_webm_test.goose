@@ -180,8 +180,189 @@ fn test_mkv_avc_codec_private_and_trunc() {
     assert(st_trunc == kometa_tv::DemuxStatus.NeedMoreInput);
 }
 
+fn compact_buf(buf: u8[>..]&, drop: i64) {
+    guard drop > 0 else { return; }
+    var rest: u8[>..] = [];
+    if drop < buf.len { rest.append(buf[drop..buf.len]); }
+    buf.clear();
+    buf.append(rest[..]);
+}
+
+fn ebml_write_unknown_elem_hdr(out: u8[>..]&, id: u32) {
+    if id <= 0xFF {
+        out.push(id as! u8);
+    } else {
+        out.push(((id >> 24) & 0xFF) as! u8);
+        out.push(((id >> 16) & 0xFF) as! u8);
+        out.push(((id >> 8) & 0xFF) as! u8);
+        out.push((id & 0xFF) as! u8);
+    }
+    out.push(0xFF);
+}
+
+fn test_webm_streaming_header_and_partial_cluster() {
+    var full: u8[>..] = [];
+    build_synthetic_webm_with_audio_and_video(full);
+
+    let ref_cur, ref_st = kometa_tv::webm_open_video(full[..]);
+    assert(ref_st.ok());
+    let c_off = ref_cur.info.first_cluster_offset;
+    assert(c_off > 0);
+
+    // Before Tracks arrives (after EBML + Info): NeedMoreInput
+    let _, st_pre_tracks = kometa_tv::webm_open_video(full[0..c_off - 30]);
+    assert(st_pre_tracks == kometa_tv::DemuxStatus.NeedMoreInput);
+
+    // EBML + Info + Tracks arrived, before first Cluster: open succeeds, next() returns NeedMoreInput
+    var cur, st_hdr = kometa_tv::webm_open_video(full[0..c_off]);
+    assert(st_hdr.ok() && cur.info.video.found);
+    let _, st_wait_c = cur.next(full[0..c_off]);
+    assert(st_wait_c == kometa_tv::DemuxStatus.NeedMoreInput);
+
+    // Partial Cluster header (2 bytes of ID_CLUSTER) also returns NeedMoreInput
+    var cur2, st_hdr2 = kometa_tv::webm_open_video(full[0..c_off + 2]);
+    assert(st_hdr2.ok());
+    let _, st_wait_c2 = cur2.next(full[0..c_off + 2]);
+    assert(st_wait_c2 == kometa_tv::DemuxStatus.NeedMoreInput);
+
+    // Truncated inside VP8_KF SimpleBlock -> NeedMoreInput, keeping in_cluster
+    let mid_kf_cut = full.len - 18;
+    let _, s_kf_wait = cur.next(full[0..mid_kf_cut]);
+    assert(s_kf_wait == kometa_tv::DemuxStatus.NeedMoreInput && cur.in_cluster);
+
+    // Partial Cluster containing TC + audio + VP8_KF, ending right before BlockGroup (17 bytes)
+    let grp_cut = full.len - 17;
+    let p0, s0 = cur.next(full[0..grp_cut]);
+    assert(s0.ok() && p0.keyframe && p0.pts_us == 100000);
+    let _, s_mid = cur.next(full[0..grp_cut]);
+    assert(s_mid == kometa_tv::DemuxStatus.NeedMoreInput);
+    assert(cur.in_cluster);
+
+    // Truncated inside BlockGroup -> NeedMoreInput
+    let _, s_grp_wait = cur.next(full[0..full.len - 10]);
+    assert(s_grp_wait == kometa_tv::DemuxStatus.NeedMoreInput && cur.in_cluster);
+
+    // Remaining Cluster bytes arrive
+    let p1, s1 = cur.next(full[..]);
+    assert(s1.ok() && !p1.keyframe && p1.pts_us == 133000);
+    let _, s2 = cur.next(full[..]);
+    assert(s2 == kometa_tv::DemuxStatus.End);
+}
+
+fn test_webm_unknown_cluster_av1_and_rebase() {
+    var stream:    u8[>..] = [];
+    var ebml_body: u8[>..] = [];
+    ebml_write_elem(ebml_body, 0x4282, "webm");
+    ebml_write_elem(stream, 0x1A45DFA3, ebml_body[..]);
+
+    // Unknown-size Segment
+    ebml_write_unknown_elem_hdr(stream, 0x18538067);
+
+    var info_body: u8[>..] = [];
+    const TC_SCALE: u8[3] = [0x0F, 0x42, 0x40];
+    ebml_write_elem(info_body, 0x2AD7B1, TC_SCALE[..]);
+    ebml_write_elem(stream, 0x1549A966, info_body[..]);
+
+    const AV1_PRIV: u8[6] = [0x81, 0x00, 0x0C, 0x00, 0x0A, 0x00];
+    var vid_box: u8[>..] = [];
+    ebml_write_u16_be(vid_box, 0xB0, 128);
+    ebml_write_u16_be(vid_box, 0xBA, 96);
+    var t1: u8[>..] = [];
+    ebml_write_u8(t1, 0xD7, 1);
+    ebml_write_u8(t1, 0x83, 1);
+    ebml_write_elem(t1, 0x86, "V_AV1");
+    ebml_write_elem(t1, 0x63A2, AV1_PRIV[..]);
+    ebml_write_elem(t1, 0xE0, vid_box[..]);
+    var tracks: u8[>..] = [];
+    ebml_write_elem(tracks, 0xAE, t1[..]);
+    ebml_write_elem(stream, 0x1654AE6B, tracks[..]);
+
+    // Phase 1: EBML + unknown Segment + Info + Tracks (no Cluster yet)
+    var cur, st_o = kometa_tv::webm_open_video(stream[..]);
+    assert(st_o.ok() && cur.info.video.codec == kometa_tv::VideoCodec.Av1);
+    assert(kometa_tv::codec_private_slice(cur.info, stream[..]) == AV1_PRIV[..]);
+    let _, st_need0 = cur.next(stream[..]);
+    assert(st_need0 == kometa_tv::DemuxStatus.NeedMoreInput);
+
+    // Phase 2: Unknown-size Cluster 1 with SimpleBlock
+    const AV1_BLK0: u8[3] = [0x12, 0x00, 0x32];
+    ebml_write_unknown_elem_hdr(stream, 0x1F43B675);
+    ebml_write_u8(stream, 0xE7, 10);
+    var blk: u8[>..] = [];
+    build_block_payload(blk, 1, 0, 0x80, AV1_BLK0[..]);
+    ebml_write_elem(stream, 0xA3, blk[..]);
+
+    let p0, s0 = cur.next(stream[..]);
+    assert(s0.ok() && p0.keyframe && p0.pts_us == 10000);
+    assert(p0.slice(stream[..]) == AV1_BLK0[..]);
+    let _, st_need1 = cur.next(stream[..]);
+    assert(st_need1 == kometa_tv::DemuxStatus.NeedMoreInput && cur.in_cluster && cur.cluster_unknown);
+
+    // Compact consumed prefix and rebase cursor mid-unknown-cluster
+    let drop = cur.safe_drop_offset();
+    assert(drop > 0);
+    compact_buf(stream, drop);
+    cur.rebase(drop);
+    assert(kometa_tv::codec_private_slice(cur.info, stream[..]).len == 0);
+
+    // Phase 3: Sized Cluster 2 closes unknown-size Cluster 1
+    const AV1_BLK1: u8[3] = [0x12, 0x00, 0x33];
+    var c2: u8[>..] = [];
+    ebml_write_u8(c2, 0xE7, 50);
+    build_block_payload(blk, 1, 0, 0x00, AV1_BLK1[..]);
+    ebml_write_elem(c2, 0xA3, blk[..]);
+    ebml_write_elem(stream, 0x1F43B675, c2[..]);
+
+    let p1, s1 = cur.next(stream[..]);
+    assert(s1.ok() && !p1.keyframe && p1.pts_us == 50000);
+    assert(p1.slice(stream[..]) == AV1_BLK1[..]);
+    let _, s_end = cur.next(stream[..]);
+    assert(s_end == kometa_tv::DemuxStatus.End);
+}
+
+fn test_webm_small_chunk_streaming_and_rebase() {
+    var full: u8[>..] = [];
+    build_synthetic_webm_with_audio_and_video(full);
+
+    var buf: u8[>..] = [];
+    var cur = kometa_tv::WebmVideoCursor { .. };
+    var opened = false;
+    var got_cnt:  i64    = 0;
+    var pts_list: i64[2] = [0, 0];
+    var pos:      i64    = 0;
+    while pos < full.len {
+        let end_p = if pos + 11 < full.len { pos + 11 } else { full.len };
+        buf.append(full[pos..end_p]);
+        pos = end_p;
+        if !opened {
+            let c, st = kometa_tv::webm_open_video(buf[..]);
+            if st == kometa_tv::DemuxStatus.NeedMoreInput { continue; }
+            assert(st.ok());
+            cur = c;
+            opened = true;
+        }
+        loop {
+            let pkt, st = cur.next(buf[..]);
+            if st == kometa_tv::DemuxStatus.NeedMoreInput || st == kometa_tv::DemuxStatus.End { break; }
+            assert(st.ok() && got_cnt < 2);
+            pts_list[got_cnt] = pkt.pts_us;
+            got_cnt += 1;
+            let drop = cur.safe_drop_offset();
+            compact_buf(buf, drop);
+            cur.rebase(drop);
+        }
+    }
+    assert(opened && got_cnt == 2);
+    assert(pts_list[0] == 100000 && pts_list[1] == 133000);
+    let _, st_eof = cur.next(buf[..]);
+    assert(st_eof == kometa_tv::DemuxStatus.End);
+}
+
 fn main() {
     test_webm_video_mux_and_demux();
     test_mkv_avc_codec_private_and_trunc();
+    test_webm_streaming_header_and_partial_cluster();
+    test_webm_unknown_cluster_av1_and_rebase();
+    test_webm_small_chunk_streaming_and_rebase();
     print("media webm tests ok\n");
 }

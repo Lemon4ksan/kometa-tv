@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Lemon4ksan
 
-"""Differential conformance oracle comparing pure-Goose VP8/H.264 + IVF/WebM/MP4
-against local reference `ffmpeg` (`yuv420p` raw frames)."""
+"""Differential conformance oracle comparing pure-Goose VP8/VP9/H.264/AV1 + IVF/WebM/MP4
+against local reference `ffmpeg` raw YUV frames."""
 
 from __future__ import annotations
 
@@ -312,6 +312,109 @@ CASES: list[OracleCase] = [
         extra_args=["-profile:v", "1", "-b:v", "160k"],
         pix_fmt="yuv444p",
     ),
+    OracleCase(
+        name="av1_ivf_317x193_life",
+        fmt="ivf",
+        codec="libaom-av1",
+        lavfi_src="life=s=317x193:rate=25:mold=10",
+        width=317,
+        height=193,
+        frames=10,
+        extra_args=["-cpu-used", "8", "-crf", "30", "-b:v", "0"],
+    ),
+    OracleCase(
+        name="av1_ivf_lossless",
+        fmt="ivf",
+        codec="libaom-av1",
+        lavfi_src="testsrc2=s=96x64:rate=25",
+        width=96,
+        height=64,
+        frames=6,
+        extra_args=["-cpu-used", "8", "-aom-params", "lossless=1"],
+    ),
+    OracleCase(
+        name="av1_webm_altref",
+        fmt="webm",
+        codec="libaom-av1",
+        lavfi_src="mandelbrot=s=128x96:rate=25",
+        width=128,
+        height=96,
+        frames=12,
+        extra_args=["-cpu-used", "8", "-auto-alt-ref", "1", "-lag-in-frames", "8", "-aq-mode", "1", "-crf", "28", "-b:v", "0"],
+    ),
+    OracleCase(
+        name="av1_ivf_multitile",
+        fmt="ivf",
+        codec="libaom-av1",
+        lavfi_src="testsrc2=s=512x128:rate=25",
+        width=512,
+        height=128,
+        frames=5,
+        extra_args=["-cpu-used", "8", "-tiles", "2x2", "-crf", "30", "-b:v", "0"],
+    ),
+    OracleCase(
+        name="av1_mp4_multikf",
+        fmt="mp4",
+        codec="libaom-av1",
+        lavfi_src="testsrc2=s=162x122:rate=25",
+        width=162,
+        height=122,
+        frames=10,
+        extra_args=["-cpu-used", "8", "-g", "5", "-crf", "28", "-b:v", "0"],
+    ),
+    OracleCase(
+        name="av1_fmp4_empty_av1c",
+        fmt="mp4",
+        codec="libaom-av1",
+        lavfi_src="rgbtestsrc=s=160x120:rate=25",
+        width=160,
+        height=120,
+        frames=8,
+        extra_args=["-cpu-used", "8", "-g", "4", "-crf", "28", "-b:v", "0", "-movflags", "frag_keyframe+empty_moov+default_base_moof"],
+    ),
+    OracleCase(
+        name="av1_ivf_scc_intrabc_palette",
+        fmt="ivf",
+        codec="libaom-av1",
+        lavfi_src="testsrc2=s=256x128:rate=25",
+        width=256,
+        height=128,
+        frames=4,
+        extra_args=["-cpu-used", "8", "-usage", "allintra", "-crf", "24", "-b:v", "0", "-enable-intrabc", "1", "-enable-palette", "1"],
+    ),
+    OracleCase(
+        name="av1_ivf_yuv422p",
+        fmt="ivf",
+        codec="libaom-av1",
+        lavfi_src="smptebars=s=128x96:rate=25",
+        width=128,
+        height=96,
+        frames=6,
+        extra_args=["-cpu-used", "8", "-crf", "26", "-b:v", "0"],
+        pix_fmt="yuv422p",
+    ),
+    OracleCase(
+        name="av1_ivf_profile1_yuv444p",
+        fmt="ivf",
+        codec="libaom-av1",
+        lavfi_src="rgbtestsrc=s=96x64:rate=25",
+        width=96,
+        height=64,
+        frames=6,
+        extra_args=["-cpu-used", "8", "-profile:v", "1", "-crf", "26", "-b:v", "0"],
+        pix_fmt="yuv444p",
+    ),
+    OracleCase(
+        name="av1_ivf_monochrome_gray",
+        fmt="ivf",
+        codec="libaom-av1",
+        lavfi_src="life=s=96x64:rate=25:mold=10",
+        width=96,
+        height=64,
+        frames=6,
+        extra_args=["-cpu-used", "8", "-crf", "26", "-b:v", "0"],
+        pix_fmt="gray",
+    ),
 ]
 
 
@@ -357,11 +460,19 @@ def generate_and_ref_decode(spec: OracleCase) -> tuple[Path, Path]:
 
 
 def find_first_diff(got: bytes, ref: bytes, w: int, h: int, pix_fmt: str) -> str:
-    cw = w if pix_fmt == "yuv444p" else (w + 1) // 2
-    ch = h if pix_fmt in ("yuv444p", "yuv422p") else (h + 1) // 2
+    if pix_fmt in ("gray", "gray8"):
+        cw, ch = 0, 0
+    elif pix_fmt == "yuv444p":
+        cw, ch = w, h
+    elif pix_fmt == "yuv422p":
+        cw, ch = (w + 1) // 2, h
+    else:
+        cw, ch = (w + 1) // 2, (h + 1) // 2
     y_sz = w * h
     uv_sz = cw * ch
     frame_sz = y_sz + 2 * uv_sz
+    if frame_sz == 0:
+        return f"empty frame dimensions w={w} h={h} pix_fmt={pix_fmt}"
     limit = min(len(got), len(ref))
     for i in range(limit):
         if got[i] != ref[i]:
@@ -369,12 +480,14 @@ def find_first_diff(got: bytes, ref: bytes, w: int, h: int, pix_fmt: str) -> str
             rem = i % frame_sz
             if rem < y_sz:
                 plane, r, c = "Y", rem // w, rem % w
-            elif rem < y_sz + uv_sz:
+            elif uv_sz > 0 and rem < y_sz + uv_sz:
                 off = rem - y_sz
                 plane, r, c = "U", off // cw, off % cw
-            else:
+            elif uv_sz > 0:
                 off = rem - y_sz - uv_sz
                 plane, r, c = "V", off // cw, off % cw
+            else:
+                plane, r, c = "Y", rem // w, rem % w
             return f"frame={fidx} {plane}({r},{c}) got={got[i]} ref={ref[i]}"
     return f"length mismatch got={len(got)} ref={len(ref)}"
 
@@ -398,12 +511,19 @@ def verify_case(spec: OracleCase) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--rebuild", action="store_true", help="Rebuild video_diff_runner.exe on laptop")
+    parser.add_argument(
+        "--filter", type=str, default="", help="Only run cases whose name contains this substring"
+    )
     args = parser.parse_args()
+    selected = [spec for spec in CASES if args.filter in spec.name] if args.filter else CASES
+    if not selected:
+        print(f"No oracle cases matched --filter {args.filter!r}")
+        return 1
     if args.rebuild or not RUNNER_BIN.exists():
         print("Building video_diff_runner.exe on laptop...")
         build_runner()
     ok_all = True
-    for spec in CASES:
+    for spec in selected:
         if not verify_case(spec):
             ok_all = False
     return 0 if ok_all else 1

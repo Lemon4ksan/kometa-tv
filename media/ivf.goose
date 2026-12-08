@@ -95,12 +95,84 @@ fn ivf_open(src: const u8[:]) -> IvfCursor, DemuxStatus {
     return cur, st;
 }
 
+// Shifts cursor offset backward after dropping `drop` consumed bytes from the front of the buffer.
+fn rebase(cur: IvfCursor&, drop: i64) {
+    guard drop > 0 else { return; }
+    cur.pos -= drop;
+    if cur.pos < 0 { cur.pos = 0; }
+}
+
+fn ivf_av1_read_leb128(src: const u8[:], pos: i64&) -> i64, bool {
+    var val: u64 = 0;
+    for i in 8 {
+        guard pos < src.len else { return 0, false; }
+        let b = src[pos];
+        pos += 1;
+        val |= ((b & 0x7F) as u64) << ((i * 7) as! u32);
+        if (b & 0x80) == 0 {
+            guard val <= 0x7FFF_FFFF else { return 0, false; }
+            return val as! i64, true;
+        }
+    }
+    return 0, false;
+}
+
+fn ivf_av1_next_obu(payload: const u8[:], pos: i64&) -> i32, i64, i64, bool {
+    let b0 = payload[pos];
+    pos += 1;
+    guard (b0 & 0x80) == 0 else { return 0, 0, 0, false; }
+    let obu_type: i32 = (b0 >> 3) & 0x0F;
+    if (b0 & 0x04) != 0 {
+        guard pos < payload.len else { return 0, 0, 0, false; }
+        pos += 1;
+    }
+    var obu_end = payload.len;
+    if (b0 & 0x02) != 0 {
+        let sz, ok_sz = ivf_av1_read_leb128(payload, pos);
+        guard ok_sz && sz <= payload.len - pos else { return 0, 0, 0, false; }
+        obu_end = pos + sz;
+    }
+    let pay_start = pos;
+    pos = obu_end;
+    return obu_type, pay_start, obu_end, true;
+}
+
+fn ivf_detect_vp9_keyframe(payload: const u8[:]) -> bool {
+    let b0 = payload[0];
+    guard (b0 & 0xC0) == 0x80 else { return false; }
+    // Profile 3 inserts 1 reserved bit before show_existing_frame and frame_type.
+    if (b0 & 0x30) == 0x30 {
+        return (b0 & 0x06) == 0;
+    }
+    return (b0 & 0x0C) == 0;
+}
+
+fn ivf_detect_av1_keyframe(payload: const u8[:]) -> bool {
+    var pos: i64 = 0;
+    var reduced_still = false;
+    while pos < payload.len {
+        let obu_type, p_start, p_end, ok = ivf_av1_next_obu(payload, pos);
+        guard ok else { return false; }
+        if obu_type == 1 && p_start < p_end {
+            reduced_still = (payload[p_start] & 0x08) != 0;
+        } else if (obu_type == 3 || obu_type == 6) && p_start < p_end {
+            if reduced_still { return true; }
+            let fb = payload[p_start];
+            if (fb & 0x80) == 0 && ((fb >> 5) & 0x03) == 0 { return true; }
+        }
+    }
+    return false;
+}
+
+// Best-effort bitstream keyframe detection without importing codec decoders (H.264 in IVF returns false).
 fn ivf_detect_keyframe(codec: VideoCodec, payload: const u8[:]) -> bool {
     guard payload.len > 0 else { return false; }
     if codec == VideoCodec.Vp8 {
         // RFC 6386 Section 9.1: bit 0 of frame tag is 0 for keyframes, 1 for interframes.
         return (payload[0] & 1) == 0;
     }
+    if codec == VideoCodec.Vp9 { return ivf_detect_vp9_keyframe(payload); }
+    if codec == VideoCodec.Av1 { return ivf_detect_av1_keyframe(payload); }
     return false;
 }
 

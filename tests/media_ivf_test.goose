@@ -119,8 +119,60 @@ fn test_fourcc_variants_and_errors() {
     assert(st_f == kometa_tv::DemuxStatus.NeedMoreInput);
 }
 
+fn test_av1_vp9_keyframes_and_rebase() {
+    var av1: u8[>..] = [];
+    build_ivf_header(av1, "AV01", 64, 64, 30, 1, 4);
+
+    // Packet 0: OBU_TD + OBU_SEQ_HDR(reduced_still=0) + OBU_FRAME(key, show=1)
+    const AV1_KF: u8[10] = [0x12, 0x00, 0x0A, 0x02, 0x00, 0x00, 0x32, 0x02, 0x10, 0xAA];
+    // Packet 1: OBU_TD + OBU_FRAME(inter frame_type=1 -> fb=0x30)
+    const AV1_IF: u8[6] = [0x12, 0x00, 0x32, 0x02, 0x30, 0xBB];
+    // Packet 2: OBU_FRAME(show_existing_frame=1 -> fb=0x80)
+    const AV1_SE: u8[3] = [0x32, 0x01, 0x80];
+    // Packet 3: OBU_SEQ_HDR(reduced_still=1 -> 0x08) + OBU_FRAME
+    const AV1_RS: u8[7] = [0x0A, 0x02, 0x08, 0x00, 0x32, 0x01, 0xFF];
+    push_ivf_frame(av1, 0, AV1_KF[..]);
+    push_ivf_frame(av1, 1, AV1_IF[..]);
+    push_ivf_frame(av1, 2, AV1_SE[..]);
+    push_ivf_frame(av1, 3, AV1_RS[..]);
+
+    var cur, st = kometa_tv::ivf_open(av1[..]);
+    assert(st.ok());
+    let p0, s0 = cur.next(av1[..]);
+    assert(s0.ok() && p0.keyframe);
+    let p1, s1 = cur.next(av1[..]);
+    assert(s1.ok() && !p1.keyframe);
+
+    // Compact consumed prefix and rebase cursor before remaining packets
+    let drop = cur.pos;
+    var compacted: u8[>..] = [];
+    compacted.append(av1[drop..av1.len]);
+    cur.rebase(drop);
+    assert(cur.pos == 0);
+
+    let p2, s2 = cur.next(compacted[..]);
+    assert(s2.ok() && !p2.keyframe);
+    let p3, s3 = cur.next(compacted[..]);
+    assert(s3.ok() && p3.keyframe);
+    let _, s4 = cur.next(compacted[..]);
+    assert(s4 == kometa_tv::DemuxStatus.End);
+
+    // VP9 keyframe/interframe (profile 0 and profile 3)
+    const VP9_KF0:  u8[4] = [0x82, 0x49, 0x83, 0x42];
+    const VP9_IF0:  u8[2] = [0x86, 0x00];
+    const VP9_KF3:  u8[2] = [0xB0, 0x00];
+    const VP9_IF3:  u8[2] = [0xB2, 0x00];
+    const H264_IDR: u8[4] = [0x00, 0x00, 0x01, 0x65];
+    assert(kometa_tv::ivf_detect_keyframe(kometa_tv::VideoCodec.Vp9, VP9_KF0[..]));
+    assert(!kometa_tv::ivf_detect_keyframe(kometa_tv::VideoCodec.Vp9, VP9_IF0[..]));
+    assert(kometa_tv::ivf_detect_keyframe(kometa_tv::VideoCodec.Vp9, VP9_KF3[..]));
+    assert(!kometa_tv::ivf_detect_keyframe(kometa_tv::VideoCodec.Vp9, VP9_IF3[..]));
+    assert(!kometa_tv::ivf_detect_keyframe(kometa_tv::VideoCodec.H264, H264_IDR[..]));
+}
+
 fn main() {
     test_vp8_multiframe_ivf();
     test_fourcc_variants_and_errors();
+    test_av1_vp9_keyframes_and_rebase();
     print("media ivf tests ok\n");
 }

@@ -9,9 +9,14 @@ const WEBM_TRACK_VIDEO:   u64 = 1;
 const ID_EBML:            u32 = 0x1A45DFA3;
 const ID_DOC_TYPE:        u32 = 0x4282;
 const ID_SEGMENT:         u32 = 0x18538067;
+const ID_SEEK_HEAD:       u32 = 0x114D9B74;
 const ID_INFO:            u32 = 0x1549A966;
 const ID_TRACKS:          u32 = 0x1654AE6B;
+const ID_CHAPTERS:        u32 = 0x1043A770;
 const ID_CLUSTER:         u32 = 0x1F43B675;
+const ID_CUES:            u32 = 0x1C53BB6B;
+const ID_TAGS:            u32 = 0x1254C367;
+const ID_ATTACHMENTS:     u32 = 0x1941A469;
 const ID_TIMECODE_SCALE:  u32 = 0x2AD7B1;
 const ID_TRACK_ENTRY:     u32 = 0xAE;
 const ID_TRACK_NUMBER:    u32 = 0xD7;
@@ -53,6 +58,7 @@ struct WebmInfo {
     timecode_scale_ns:    u64            = WEBM_DEFAULT_TC_NS,
     video:                WebmVideoTrack = WebmVideoTrack { .. },
     first_cluster_offset: i64            = -1,
+    scan_pos:             i64            = -1,
     has_tracks:           bool           = false,
 }
 
@@ -65,6 +71,7 @@ struct WebmVideoCursor {
     elem_pos:         i64  = -1,
     cluster_tc_ticks: u64  = 0,
     in_cluster:       bool = false,
+    saw_cluster:      bool = false,
 }
 
 // Returns true when `src` begins with an EBML header signature.
@@ -240,19 +247,31 @@ fn webm_scan_segment_child(
     return false, DemuxStatus.Ok;
 }
 
+fn webm_scan_step(src: const u8[:], sp: i64&, scan_end: i64, info: WebmInfo&) -> bool, DemuxStatus {
+    info.scan_pos = sp;
+    let ch, decl_end, st_c = ebml_peek_header(src, sp, scan_end, true);
+    if st_c == DemuxStatus.End { return true, DemuxStatus.Ok; }
+    if !st_c.ok() {
+        if info.video.found && info.first_cluster_offset >= 0 { return true, DemuxStatus.Ok; }
+        if st_c == DemuxStatus.NeedMoreInput && info.has_tracks && info.video.found {
+            return true, DemuxStatus.Ok;
+        }
+        return true, st_c;
+    }
+    let stop, c_st = webm_scan_segment_child(src, ch, decl_end, scan_end, info);
+    guard c_st.ok() else { return true, c_st; }
+    if stop { return true, DemuxStatus.Ok; }
+    sp = decl_end;
+    info.scan_pos = sp;
+    return false, DemuxStatus.Ok;
+}
+
 fn webm_scan_children(src: const u8[:], start: i64, scan_end: i64, info: WebmInfo&) -> DemuxStatus {
     var sp = start;
+    info.scan_pos = sp;
     while sp < scan_end {
-        let ch, decl_end, st_c = ebml_peek_header(src, sp, scan_end, true);
-        if st_c == DemuxStatus.End { return DemuxStatus.Ok; }
-        if !st_c.ok() {
-            if info.video.found && info.first_cluster_offset >= 0 { return DemuxStatus.Ok; }
-            return st_c;
-        }
-        let stop, c_st = webm_scan_segment_child(src, ch, decl_end, scan_end, info);
-        guard c_st.ok() else { return c_st; }
-        if stop { return DemuxStatus.Ok; }
-        sp = decl_end;
+        let done, st = webm_scan_step(src, sp, scan_end, info);
+        if done { return st; }
     }
     return DemuxStatus.Ok;
 }
@@ -273,6 +292,10 @@ fn webm_parse_header(src: const u8[:]) -> WebmInfo, DemuxStatus {
     let scan_end = if seg.unknown_size || seg_decl > src.len { src.len } else { seg_decl };
     let sc_st = webm_scan_children(src, seg.payload_start, scan_end, info);
     guard sc_st.ok() else { return info, sc_st; }
+    if !info.has_tracks && info.first_cluster_offset < 0 &&
+        (info.segment_unknown || info.segment_end > src.len) {
+        return info, DemuxStatus.NeedMoreInput;
+    }
     guard info.has_tracks && info.video.found else { return info, DemuxStatus.InvalidHeader; }
     return info, DemuxStatus.Ok;
 }
@@ -282,8 +305,43 @@ fn webm_open_video(src: const u8[:]) -> WebmVideoCursor, DemuxStatus {
     let info, st = webm_parse_header(src);
     var cur = WebmVideoCursor { info: info, .. };
     guard st.ok() else { return cur, st; }
-    cur.cluster_pos = info.first_cluster_offset;
+    if info.first_cluster_offset >= 0 {
+        cur.cluster_pos = info.first_cluster_offset;
+    } else if info.segment_unknown || info.segment_end > src.len {
+        cur.cluster_pos = info.scan_pos;
+    }
     return cur, DemuxStatus.Ok;
+}
+
+fn webm_shift_off(off: i64&, drop: i64) {
+    if off >= 0 {
+        off -= drop;
+        if off < 0 { off = 0; }
+    }
+}
+
+// Returns the number of consumed prefix bytes before the cursor's current read position.
+fn safe_drop_offset(cur: const WebmVideoCursor&) -> i64 {
+    let pos = if cur.in_cluster { cur.elem_pos } else { cur.cluster_pos };
+    return if pos > 0 { pos } else { 0 };
+}
+
+// Adjusts cursor and header offsets after dropping `drop` consumed bytes from the front of the buffer.
+fn rebase(cur: WebmVideoCursor&, drop: i64) {
+    guard drop > 0 else { return; }
+    if !cur.info.segment_unknown { webm_shift_off(cur.info.segment_end, drop); }
+    webm_shift_off(cur.info.first_cluster_offset, drop);
+    webm_shift_off(cur.info.scan_pos, drop);
+    if cur.info.video.codec_private_len > 0 && cur.info.video.codec_private_off >= 0 {
+        cur.info.video.codec_private_off -= drop;
+        if cur.info.video.codec_private_off < 0 {
+            cur.info.video.codec_private_off = 0;
+            cur.info.video.codec_private_len = 0;
+        }
+    }
+    webm_shift_off(cur.cluster_pos, drop);
+    webm_shift_off(cur.cluster_end, drop);
+    webm_shift_off(cur.elem_pos, drop);
 }
 
 fn webm_compute_pts_us(cluster_tc: u64, rel_tc: i16, scale_ns: u64) -> i64 {
@@ -367,51 +425,81 @@ fn webm_seg_limit(cur: const WebmVideoCursor&, src_len: i64) -> i64 {
     return cur.info.segment_end;
 }
 
+fn webm_seg_bounded(cur: const WebmVideoCursor&, src_len: i64) -> bool {
+    return !cur.info.segment_unknown && cur.info.segment_end <= src_len;
+}
+
+fn webm_is_level1_id(id: u32) -> bool {
+    return id == ID_CLUSTER || id == ID_CUES || id == ID_SEEK_HEAD ||
+        id == ID_INFO || id == ID_TRACKS || id == ID_TAGS ||
+        id == ID_CHAPTERS || id == ID_ATTACHMENTS;
+}
+
 fn webm_enter_cluster_box(cur: WebmVideoCursor&, el: EbmlElement, decl_end: i64, seg_lim: i64) {
     cur.in_cluster = true;
+    cur.saw_cluster = true;
     cur.cluster_unknown = el.unknown_size;
     cur.cluster_end = if el.unknown_size { seg_lim } else { decl_end };
     cur.elem_pos = el.payload_start;
     cur.cluster_tc_ticks = 0;
 }
 
+fn webm_try_cluster_step(
+    cur:         WebmVideoCursor&,
+    src:         const u8[:],
+    seg_lim:     i64,
+    seg_bounded: bool,
+) -> bool, DemuxStatus {
+    let el, decl_end, st = ebml_peek_header(src, cur.cluster_pos, seg_lim, !seg_bounded);
+    if st == DemuxStatus.End { return true, DemuxStatus.End; }
+    guard st.ok() else { return true, st; }
+    if el.id == ID_CLUSTER {
+        webm_enter_cluster_box(cur, el, decl_end, seg_lim);
+        return true, DemuxStatus.Ok;
+    }
+    guard !el.unknown_size && decl_end <= seg_lim else {
+        return true, if seg_bounded { DemuxStatus.Corrupted } else { DemuxStatus.NeedMoreInput };
+    }
+    cur.cluster_pos = decl_end;
+    return false, DemuxStatus.Ok;
+}
+
 fn webm_enter_next_cluster(cur: WebmVideoCursor&, src: const u8[:]) -> DemuxStatus {
     if cur.cluster_pos < 0 { return DemuxStatus.End; }
+    let seg_bounded = webm_seg_bounded(cur, src.len);
     let seg_lim = webm_seg_limit(cur, src.len);
     while cur.cluster_pos < seg_lim {
-        let el, decl_end, st = ebml_peek_header(src, cur.cluster_pos, seg_lim, true);
-        if st == DemuxStatus.End { return DemuxStatus.End; }
-        guard st.ok() else { return st; }
-        if el.id == ID_CLUSTER {
-            webm_enter_cluster_box(cur, el, decl_end, seg_lim);
-            return DemuxStatus.Ok;
+        let done, st = webm_try_cluster_step(cur, src, seg_lim, seg_bounded);
+        if done {
+            if st == DemuxStatus.End { break; }
+            return st;
         }
-        guard !el.unknown_size && decl_end <= seg_lim else { return DemuxStatus.NeedMoreInput; }
-        cur.cluster_pos = decl_end;
     }
+    if seg_bounded { return DemuxStatus.End; }
+    if !cur.info.segment_unknown || !cur.saw_cluster { return DemuxStatus.NeedMoreInput; }
     return DemuxStatus.End;
 }
 
-fn webm_step_in_cluster(cur: WebmVideoCursor&, src: const u8[:]) -> VideoPacket, bool, DemuxStatus {
-    let lim = if cur.cluster_end < src.len { cur.cluster_end } else { src.len };
-    let el, decl_end, st = ebml_peek_header(src, cur.elem_pos, lim, true);
-    if st == DemuxStatus.End {
-        cur.in_cluster = false;
-        cur.cluster_pos = lim;
-        return VideoPacket { .. }, false, DemuxStatus.End;
+fn webm_cluster_lim(cur: const WebmVideoCursor&, src_len: i64) -> i64, bool {
+    if cur.cluster_unknown {
+        return webm_seg_limit(cur, src_len), webm_seg_bounded(cur, src_len);
     }
-    guard st.ok() else { return VideoPacket { .. }, false, st; }
-    if el.unknown_size {
-        if el.id == ID_CLUSTER {
-            cur.in_cluster = false;
-            cur.cluster_pos = el.hdr_start;
-            return VideoPacket { .. }, false, DemuxStatus.End;
-        }
-        return VideoPacket { .. }, false, DemuxStatus.NeedMoreInput;
-    }
-    guard decl_end <= lim else { return VideoPacket { .. }, false, DemuxStatus.NeedMoreInput; }
-    cur.elem_pos = decl_end;
+    if cur.cluster_end <= src_len { return cur.cluster_end, true; }
+    return src_len, false;
+}
 
+fn webm_close_cluster(cur: WebmVideoCursor&, next_pos: i64) -> VideoPacket, bool, DemuxStatus {
+    cur.in_cluster = false;
+    cur.cluster_pos = next_pos;
+    return VideoPacket { .. }, false, DemuxStatus.End;
+}
+
+fn webm_dispatch_cluster_elem(
+    cur:      WebmVideoCursor&,
+    src:      const u8[:],
+    el:       EbmlElement,
+    decl_end: i64,
+) -> VideoPacket, bool, DemuxStatus {
     if el.id == ID_CLUSTER_TC {
         let v, ok = ebml_read_uint(src, el.payload_start, decl_end);
         guard ok else { return VideoPacket { .. }, false, DemuxStatus.Corrupted; }
@@ -428,6 +516,29 @@ fn webm_step_in_cluster(cur: WebmVideoCursor&, src: const u8[:]) -> VideoPacket,
         return webm_handle_block_group(cur, src, grp);
     }
     return VideoPacket { .. }, false, DemuxStatus.Ok;
+}
+
+fn webm_step_in_cluster(cur: WebmVideoCursor&, src: const u8[:]) -> VideoPacket, bool, DemuxStatus {
+    let lim, bounded = webm_cluster_lim(cur, src.len);
+    let el, decl_end, st = ebml_peek_header(src, cur.elem_pos, lim, !bounded);
+    if st == DemuxStatus.End {
+        if bounded { return webm_close_cluster(cur, lim); }
+        return VideoPacket { .. }, false, DemuxStatus.NeedMoreInput;
+    }
+    guard st.ok() else { return VideoPacket { .. }, false, st; }
+    if cur.cluster_unknown && webm_is_level1_id(el.id) {
+        return webm_close_cluster(cur, el.hdr_start);
+    }
+    if el.unknown_size {
+        let err_u = if bounded { DemuxStatus.Corrupted } else { DemuxStatus.NeedMoreInput };
+        return VideoPacket { .. }, false, err_u;
+    }
+    guard decl_end <= lim else {
+        let err_d = if bounded { DemuxStatus.Corrupted } else { DemuxStatus.NeedMoreInput };
+        return VideoPacket { .. }, false, err_d;
+    }
+    cur.elem_pos = decl_end;
+    return webm_dispatch_cluster_elem(cur, src, el, decl_end);
 }
 
 // Yields the next video track packet from `src`, skipping audio and metadata blocks.
