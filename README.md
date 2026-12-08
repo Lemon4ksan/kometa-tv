@@ -27,10 +27,6 @@ just test
 just fmt-check
 ```
 
-## Patent & Standards Notice
-
-`kometa-tv` provides original pure-Goose source code implementing published video coding standards, including ITU-T H.264 / ISO/IEC 14496-10 (AVC), RFC 6386 (VP8), VP9, and AV1. Following the precedent of projects such as FFmpeg, this repository distributes source code only and grants no rights or licenses under any third-party patents that may be essential to practicing those standards. Building and commercial distribution of compiled binaries in jurisdictions with active software or codec patents are the sole responsibility of the downstream builder or distributor.
-
 ## License
 
 `kometa-tv` uses the Apache License, Version 2.0. See [LICENSE](LICENSE) for
