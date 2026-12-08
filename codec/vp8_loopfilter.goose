@@ -23,22 +23,6 @@ struct Vp8LfMbInfo {
     has_nonzero: bool,
 }
 
-fn vp8_sat_i8(x: i32) -> i32 {
-    if x < -128 { return -128; }
-    if x > 127 { return 127; }
-    return x;
-}
-
-fn vp8_abs_i32(x: i32) -> i32 {
-    return if x >= 0 { x } else { -x };
-}
-
-fn vp8_clamp_0_63(x: i32) -> i32 {
-    if x < 0 { return 0; }
-    if x > 63 { return 63; }
-    return x;
-}
-
 fn vp8_sar(v: i32, bits: i32) -> i32 {
     if v >= 0 { return v >> bits; }
     let one:  i32 = 1;
@@ -47,7 +31,7 @@ fn vp8_sar(v: i32, bits: i32) -> i32 {
 }
 
 fn vp8_lf_simple_thresh(p1: i32, p0: i32, q0: i32, q1: i32, limit: i32) -> bool {
-    return vp8_abs_i32(p0 - q0) * 2 + (vp8_abs_i32(p1 - q1) >> 1) <= limit;
+    return iabs(p0 - q0) * 2 + (iabs(p1 - q1) >> 1) <= limit;
 }
 
 fn vp8_lf_normal_thresh(
@@ -67,9 +51,9 @@ fn vp8_lf_normal_thresh(
     let q2: i32 = buf[off + 2 * step];
     let q3: i32 = buf[off + 3 * step];
     if !vp8_lf_simple_thresh(p1, p0, q0, q1, 2 * edge_lm + int_lm) { return false; }
-    return vp8_abs_i32(p3 - p2) <= int_lm && vp8_abs_i32(p2 - p1) <= int_lm &&
-        vp8_abs_i32(p1 - p0) <= int_lm && vp8_abs_i32(q3 - q2) <= int_lm &&
-        vp8_abs_i32(q2 - q1) <= int_lm && vp8_abs_i32(q1 - q0) <= int_lm;
+    return iabs(p3 - p2) <= int_lm && iabs(p2 - p1) <= int_lm &&
+        iabs(p1 - p0) <= int_lm && iabs(q3 - q2) <= int_lm &&
+        iabs(q2 - q1) <= int_lm && iabs(q1 - q0) <= int_lm;
 }
 
 fn vp8_lf_hev(buf: const u8[:], off: i64, step: i64, hev_thresh: i32) -> bool {
@@ -78,7 +62,7 @@ fn vp8_lf_hev(buf: const u8[:], off: i64, step: i64, hev_thresh: i32) -> bool {
     let p0: i32 = buf[off - step];
     let q0: i32 = buf[off];
     let q1: i32 = buf[off + step];
-    return vp8_abs_i32(p1 - p0) > hev_thresh || vp8_abs_i32(q1 - q0) > hev_thresh;
+    return iabs(p1 - p0) > hev_thresh || iabs(q1 - q0) > hev_thresh;
 }
 
 fn vp8_lf_filter_common(buf: u8[:], off: i64, step: i64, use_outer_taps: bool) {
@@ -89,17 +73,17 @@ fn vp8_lf_filter_common(buf: u8[:], off: i64, step: i64, use_outer_taps: bool) {
     let q1: i32 = buf[off + step];
     var a = 3 * (q0 - p0);
     if use_outer_taps {
-        a += vp8_sat_i8(p1 - q1);
+        a += iclip(p1 - q1, -128, 127);
     }
-    a = vp8_sat_i8(a);
+    a = iclip(a, -128, 127);
     let f1 = vp8_sar(if a + 4 > 127 { 127 } else { a + 4 }, 3);
     let f2 = vp8_sar(if a + 3 > 127 { 127 } else { a + 3 }, 3);
-    buf[off - step] = vp8_clip_u8(p0 + f2);
-    buf[off] = vp8_clip_u8(q0 - f1);
+    buf[off - step] = clamp_u8(p0 + f2);
+    buf[off] = clamp_u8(q0 - f1);
     if !use_outer_taps {
         let d = vp8_sar(f1 + 1, 1);
-        buf[off - 2 * step] = vp8_clip_u8(p1 + d);
-        buf[off + step] = vp8_clip_u8(q1 - d);
+        buf[off - 2 * step] = clamp_u8(p1 + d);
+        buf[off + step] = clamp_u8(q1 - d);
     }
 }
 
@@ -111,16 +95,16 @@ fn vp8_lf_filter_mb_taps(buf: u8[:], off: i64, step: i64) {
     let q0: i32 = buf[off];
     let q1: i32 = buf[off + step];
     let q2: i32 = buf[off + 2 * step];
-    let w = vp8_sat_i8(vp8_sat_i8(p1 - q1) + 3 * (q0 - p0));
+    let w = iclip(iclip(p1 - q1, -128, 127) + 3 * (q0 - p0), -128, 127);
     let a0 = vp8_sar(27 * w + 63, 7);
     let a1 = vp8_sar(18 * w + 63, 7);
     let a2 = vp8_sar(9 * w + 63, 7);
-    buf[off - step] = vp8_clip_u8(p0 + a0);
-    buf[off] = vp8_clip_u8(q0 - a0);
-    buf[off - 2 * step] = vp8_clip_u8(p1 + a1);
-    buf[off + step] = vp8_clip_u8(q1 - a1);
-    buf[off - 3 * step] = vp8_clip_u8(p2 + a2);
-    buf[off + 2 * step] = vp8_clip_u8(q2 - a2);
+    buf[off - step] = clamp_u8(p0 + a0);
+    buf[off] = clamp_u8(q0 - a0);
+    buf[off - 2 * step] = clamp_u8(p1 + a1);
+    buf[off + step] = clamp_u8(q1 - a1);
+    buf[off - 3 * step] = clamp_u8(p2 + a2);
+    buf[off + 2 * step] = clamp_u8(q2 - a2);
 }
 
 fn vp8_lf_edge(
@@ -175,7 +159,7 @@ fn vp8_lf_apply_deltas(hdr: const Vp8LfHdr&, mb: const Vp8LfMbInfo&, base_lv: i3
     }
     if mb.ref_frame == VP8_REF_CURRENT {
         if mb.y_mode == VP8_B_PRED { lv += hdr.mode_delta[0]; }
-        return vp8_clamp_0_63(lv);
+        return iclip(lv, 0, 63);
     }
     if mb.y_mode == VP8_ZEROMV {
         lv += hdr.mode_delta[1];
@@ -184,7 +168,7 @@ fn vp8_lf_apply_deltas(hdr: const Vp8LfHdr&, mb: const Vp8LfMbInfo&, base_lv: i3
     } else {
         lv += hdr.mode_delta[2];
     }
-    return vp8_clamp_0_63(lv);
+    return iclip(lv, 0, 63);
 }
 
 fn vp8_lf_interior_limit(lv: i32, sharpness: i32) -> i32 {
@@ -212,7 +196,7 @@ fn vp8_lf_calc_params(hdr: const Vp8LfHdr&, mb: const Vp8LfMbInfo&) -> i32, i32,
     if hdr.seg_enabled && sid >= 0 && sid < 4 {
         lv = if hdr.seg_abs { hdr.seg_lf_level[sid] } else { lv + hdr.seg_lf_level[sid] };
     }
-    lv = vp8_lf_apply_deltas(hdr, mb, vp8_clamp_0_63(lv));
+    lv = vp8_lf_apply_deltas(hdr, mb, iclip(lv, 0, 63));
     return lv, vp8_lf_interior_limit(lv, hdr.sharpness), vp8_lf_hev_threshold(lv, hdr.is_keyframe);
 }
 

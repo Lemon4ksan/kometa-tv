@@ -116,3 +116,11 @@ fn read_tree(
     }
     return 0;
 }
+
+// Decodes an `n`-bit category extra value MSB-first using per-bit probabilities `probs`.
+fn read_cat_bits(d: Vp8BoolDecoder&, src: const u8[:], probs: const u8[:], n: i64) -> i32 {
+    guard n > 0 && n <= probs.len else { return 0; }
+    var v: i32 = 0;
+    for i in n { v = (v << 1) | d.read_bool(src, probs[i]); }
+    return v;
+}

@@ -27,21 +27,6 @@ const AV1_BASE_ANGLES:    u8[8]  = [90, 180, 45, 135, 113, 157, 203, 67];
 const AV1_DC_MODE_MAP:    u8[4]  = [13, 11, 12, 0];
 const AV1_PAETH_MODE_MAP: u8[4]  = [13, 1, 2, 9];
 
-fn av1_iabs(v: i32) -> i32 {
-    return if v < 0 { -v } else { v };
-}
-
-fn av1_ctz(n: i32) -> i32 {
-    var v = n;
-    var c: i32 = 0;
-    if v <= 0 { return 0; }
-    while (v & 1) == 0 {
-        v = v >> 1;
-        c += 1;
-    }
-    return c;
-}
-
 fn av1_resolve_angle_mode(mode: i32, angle_delta: i32, have_left: bool, have_top: bool) -> i32, i32 {
     let ang: i32 = AV1_BASE_ANGLES[mode - AV1_VERT_PRED] + 3 * angle_delta;
     if ang < 90 && have_top { return AV1_IMPL_Z1, ang; }
@@ -238,17 +223,17 @@ fn av1_dc_gen(edge: const u8[:], w: i64, h: i64, mode: i32) -> i32 {
     if mode == AV1_IMPL_TOP_DC {
         var s: i32 = (w as! i32) >> 1;
         for i in w { s += edge[AV1_EDGE_TL + 1 + i]; }
-        return s >> av1_ctz(w as! i32);
+        return s >> ctz_u32(w as! u32);
     }
     if mode == AV1_IMPL_LEFT_DC {
         var s: i32 = (h as! i32) >> 1;
         for i in h { s += edge[AV1_EDGE_TL - 1 - i]; }
-        return s >> av1_ctz(h as! i32);
+        return s >> ctz_u32(h as! u32);
     }
     var s: i32 = ((w + h) as! i32) >> 1;
     for i in w { s += edge[AV1_EDGE_TL + 1 + i]; }
     for i in h { s += edge[AV1_EDGE_TL - 1 - i]; }
-    s = s >> av1_ctz((w + h) as! i32);
+    s = s >> ctz_u32((w + h) as! u32);
     if w != h {
         let mult: i32 = if w > h * 2 || h > w * 2 { 0x3334 } else { 0x5556 };
         s = (s * mult) >> 16;
@@ -286,9 +271,9 @@ fn av1_ipred_paeth(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: 
         for x in w {
             let top: i32 = edge[AV1_EDGE_TL + 1 + x];
             let base = left + top - tl;
-            let ld = av1_iabs(left - base);
-            let td = av1_iabs(top - base);
-            let tld = av1_iabs(tl - base);
+            let ld = iabs(left - base);
+            let td = iabs(top - base);
+            let tld = iabs(tl - base);
             var px = tl;
             if ld <= td && ld <= tld { px = left; }
             else if td <= tld { px = top; }
@@ -390,31 +375,31 @@ fn av1_filter_edge(
     let kbase: i64 = (str - 1) * 5;
     let l0:    i64 = if lim0 < 0 { 0 } else if sz < lim0 { sz } else { lim0 };
     let l1:    i64 = if lim1 < l0 { l0 } else if sz < lim1 { sz } else { lim1 };
-    for i in l0 { out[out_off + i] = inp[in_base + av1_iclip(i as! i32, from, to - 1)]; }
+    for i in l0 { out[out_off + i] = inp[in_base + iclip(i as! i32, from, to - 1)]; }
     for i in l0..l1 {
         var s: i32 = 0;
         for j in 5 {
-            let idx = av1_iclip((i - 2 + j) as! i32, from, to - 1);
+            let idx = iclip((i - 2 + j) as! i32, from, to - 1);
             s += (inp[in_base + idx] as! i32) * K[kbase + j];
         }
         out[out_off + i] = ((s + 8) >> 4) as! u8;
     }
-    for i in l1..sz { out[out_off + i] = inp[in_base + av1_iclip(i as! i32, from, to - 1)]; }
+    for i in l1..sz { out[out_off + i] = inp[in_base + iclip(i as! i32, from, to - 1)]; }
 }
 
 fn av1_upsample_edge(out: u8[:], out_off: i64, hsz: i64, inp: const u8[:], in_base: i64, from: i32, to: i32) {
     const K: i8[4] = [-1, 9, 9, -1];
     for i in hsz - 1 {
-        out[out_off + i * 2] = inp[in_base + av1_iclip(i as! i32, from, to - 1)];
+        out[out_off + i * 2] = inp[in_base + iclip(i as! i32, from, to - 1)];
         var s: i32 = 0;
         for j in 4 {
-            let idx = av1_iclip((i + j - 1) as! i32, from, to - 1);
+            let idx = iclip((i + j - 1) as! i32, from, to - 1);
             s += (inp[in_base + idx] as! i32) * K[j];
         }
         out[out_off + i * 2 + 1] = clamp_u8((s + 8) >> 4);
     }
     let last = hsz - 1;
-    out[out_off + last * 2] = inp[in_base + av1_iclip(last as! i32, from, to - 1)];
+    out[out_off + last * 2] = inp[in_base + iclip(last as! i32, from, to - 1)];
 }
 
 fn av1_z1_prep(
@@ -729,7 +714,7 @@ fn av1_cfl_ac(
         let prev = (y - 1) * cw;
         for x in cw { ac[ab + x] = ac[prev + x]; }
     }
-    let log2sz = av1_ctz(cw as! i32) + av1_ctz(ch as! i32);
+    let log2sz = ctz_u32(cw as! u32) + ctz_u32(ch as! u32);
     var total: i32 = (1 << log2sz) >> 1;
     for i in cw * ch { total += ac[i]; }
     let mean: i32 = total >> log2sz;
@@ -753,7 +738,7 @@ fn av1_cfl_pred(
         let aoff = y * w;
         for x in w {
             let diff = alpha * ac[aoff + x];
-            let mag = (av1_iabs(diff) + 32) >> 6;
+            let mag = (iabs(diff) + 32) >> 6;
             let delta = if diff < 0 { -mag } else { mag };
             dst[roff + x] = clamp_u8(dc + delta);
         }

@@ -74,6 +74,19 @@ fn align16(v: i64) -> i64 {
     return (v + 15) & ~15;
 }
 
+// Rounds a positive dimension up to the nearest 64-byte multiple.
+fn align64(v: i64) -> i64 {
+    if v <= 0 { return 0; }
+    return (v + 63) & ~63;
+}
+
+// Maps an ITU-T H.273 / CICP `matrix_coefficients` code to `ColorSpace`.
+fn color_space_from_mc(mc: i32) -> ColorSpace {
+    if mc == 1 { return ColorSpace.Bt709; }
+    if mc == 9 || mc == 10 { return ColorSpace.Bt2020; }
+    return ColorSpace.Bt601;
+}
+
 // Returns `(chroma_width, chroma_height)` for a pixel format and luma size.
 fn chroma_dims(fmt: PixelFormat, width: i64, height: i64) -> i64, i64 {
     match fmt {
@@ -136,6 +149,61 @@ fn alloc_frame(
     fill_plane(f.y_data, y_bytes, y_black);
     fill_plane(f.u_data, uv_bytes, 128);
     fill_plane(f.v_data, uv_bytes, 128);
+    return VideoError.Ok;
+}
+
+// Copies a `w` x `h` rectangular byte plane from `src[src_origin..]` into `dst`.
+fn copy_plane(
+    dst:        u8[:],
+    dst_stride: i64,
+    src:        const u8[:],
+    src_origin: i64,
+    src_stride: i64,
+    w:          i64,
+    h:          i64,
+) {
+    guard w > 0 && h > 0 && dst_stride >= w && src_stride >= w && src_origin >= 0 else { return; }
+    guard (h - 1) * dst_stride + w <= dst.len else { return; }
+    guard src_origin + (h - 1) * src_stride + w <= src.len else { return; }
+    for r in h {
+        let doff = r * dst_stride;
+        let soff = src_origin + r * src_stride;
+        for c in w { dst[doff + c] = src[soff + c]; }
+    }
+}
+
+// Allocates `out` and copies Y (and U/V when not Gray8) from source plane buffers.
+fn export_planar_frame(
+    out:       VideoFrame&,
+    width:     i64,
+    height:    i64,
+    fmt:       PixelFormat,
+    cs:        ColorSpace,
+    range:     ColorRange,
+    keyframe:  bool,
+    y_src:     const u8[:],
+    y_off:     i64,
+    y_stride:  i64,
+    u_src:     const u8[:],
+    u_off:     i64,
+    uv_stride: i64,
+    v_src:     const u8[:],
+    v_off:     i64,
+) -> VideoError {
+    let err = alloc_frame(out, width, height, fmt, cs, range);
+    if !ok(err) { return err; }
+    out.keyframe = keyframe;
+    copy_plane(out.y_data[..], out.y_stride, y_src, y_off, y_stride, out.width, out.height);
+    if fmt != PixelFormat.Gray8 {
+        copy_plane(
+            out.u_data[..], out.uv_stride, u_src, u_off, uv_stride,
+            out.chroma_width, out.chroma_height,
+        );
+        copy_plane(
+            out.v_data[..], out.uv_stride, v_src, v_off, uv_stride,
+            out.chroma_width, out.chroma_height,
+        );
+    }
     return VideoError.Ok;
 }
 

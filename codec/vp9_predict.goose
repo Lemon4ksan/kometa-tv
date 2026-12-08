@@ -4,19 +4,6 @@
 // VP9 spatial intra prediction (10 modes across 4x4..32x32) and 8-tap subpel inter prediction.
 namespace kometa_video;
 
-fn vp9_avg2(a: u8, b: u8) -> u8 {
-    let ai: i32 = a;
-    let bi: i32 = b;
-    return ((ai + bi + 1) >> 1) as! u8;
-}
-
-fn vp9_avg3(a: u8, b: u8, c: u8) -> u8 {
-    let ai: i32 = a;
-    let bi: i32 = b;
-    let ci: i32 = c;
-    return ((ai + 2 * bi + ci + 2) >> 2) as! u8;
-}
-
 fn vp9_pred_fill_rect(dst: u8[:], off: i64, stride: i64, bs: i64, val: u8) {
     for r in bs {
         let ro = off + r * stride;
@@ -85,12 +72,12 @@ fn vp9_pred_tm(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:], l
 
 fn vp9_pred_d45(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:]) {
     if bs == 4 {
-        let d0 = vp9_avg3(above[1], above[2], above[3]);
-        let d1 = vp9_avg3(above[2], above[3], above[4]);
-        let d2 = vp9_avg3(above[3], above[4], above[5]);
-        let d3 = vp9_avg3(above[4], above[5], above[6]);
-        let d4 = vp9_avg3(above[5], above[6], above[7]);
-        let d5 = vp9_avg3(above[6], above[7], above[8]);
+        let d0 = avg3_u8(above[1], above[2], above[3]);
+        let d1 = avg3_u8(above[2], above[3], above[4]);
+        let d2 = avg3_u8(above[3], above[4], above[5]);
+        let d3 = avg3_u8(above[4], above[5], above[6]);
+        let d4 = avg3_u8(above[5], above[6], above[7]);
+        let d5 = avg3_u8(above[6], above[7], above[8]);
         let d6 = above[8];
         dst[off] = d0;
         dst[off + 1] = d1;
@@ -111,7 +98,7 @@ fn vp9_pred_d45(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:]) 
         return;
     }
     let above_right = above[bs];
-    for x in (bs - 1) { dst[off + x] = vp9_avg3(above[1 + x], above[2 + x], above[3 + x]); }
+    for x in (bs - 1) { dst[off + x] = avg3_u8(above[1 + x], above[2 + x], above[3 + x]); }
     dst[off + bs - 1] = above_right;
     for r in 1..bs {
         let ro = off + r * stride;
@@ -123,16 +110,16 @@ fn vp9_pred_d45(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:]) 
 
 fn vp9_pred_d63(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:]) {
     if bs == 4 {
-        let e0 = vp9_avg2(above[1], above[2]);
-        let e1 = vp9_avg2(above[2], above[3]);
-        let e2 = vp9_avg2(above[3], above[4]);
-        let e3 = vp9_avg2(above[4], above[5]);
-        let e4 = vp9_avg2(above[5], above[6]);
-        let o0 = vp9_avg3(above[1], above[2], above[3]);
-        let o1 = vp9_avg3(above[2], above[3], above[4]);
-        let o2 = vp9_avg3(above[3], above[4], above[5]);
-        let o3 = vp9_avg3(above[4], above[5], above[6]);
-        let o4 = vp9_avg3(above[5], above[6], above[7]);
+        let e0 = avg2_u8(above[1], above[2]);
+        let e1 = avg2_u8(above[2], above[3]);
+        let e2 = avg2_u8(above[3], above[4]);
+        let e3 = avg2_u8(above[4], above[5]);
+        let e4 = avg2_u8(above[5], above[6]);
+        let o0 = avg3_u8(above[1], above[2], above[3]);
+        let o1 = avg3_u8(above[2], above[3], above[4]);
+        let o2 = avg3_u8(above[3], above[4], above[5]);
+        let o3 = avg3_u8(above[4], above[5], above[6]);
+        let o4 = avg3_u8(above[5], above[6], above[7]);
         dst[off] = e0;
         dst[off + 1] = e1;
         dst[off + 2 * stride] = e1;
@@ -153,8 +140,8 @@ fn vp9_pred_d63(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:]) 
     }
     let fill_v = above[bs];
     for c in bs {
-        dst[off + c] = vp9_avg2(above[1 + c], above[2 + c]);
-        dst[off + stride + c] = vp9_avg3(above[1 + c], above[2 + c], above[3 + c]);
+        dst[off + c] = avg2_u8(above[1 + c], above[2 + c]);
+        dst[off + stride + c] = avg3_u8(above[1 + c], above[2 + c], above[3 + c]);
     }
     var r:    i64 = 2;
     var size: i64 = bs - 2;
@@ -176,12 +163,12 @@ fn vp9_pred_d63(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:]) 
 }
 
 fn vp9_pred_d117(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:], left: const u8[:]) {
-    for c in bs { dst[off + c] = vp9_avg2(above[c], above[1 + c]); }
-    dst[off + stride] = vp9_avg3(left[0], above[0], above[1]);
-    for c in 1..bs { dst[off + stride + c] = vp9_avg3(above[c - 1], above[c], above[1 + c]); }
-    dst[off + 2 * stride] = vp9_avg3(above[0], left[0], left[1]);
+    for c in bs { dst[off + c] = avg2_u8(above[c], above[1 + c]); }
+    dst[off + stride] = avg3_u8(left[0], above[0], above[1]);
+    for c in 1..bs { dst[off + stride + c] = avg3_u8(above[c - 1], above[c], above[1 + c]); }
+    dst[off + 2 * stride] = avg3_u8(above[0], left[0], left[1]);
     for r in 3..bs {
-        dst[off + r * stride] = vp9_avg3(left[r - 3], left[r - 2], left[r - 1]);
+        dst[off + r * stride] = avg3_u8(left[r - 3], left[r - 2], left[r - 1]);
     }
     for r in 2..bs {
         let ro = off + r * stride;
@@ -193,13 +180,13 @@ fn vp9_pred_d117(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:],
 fn vp9_pred_d135(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:], left: const u8[:]) {
     var border: u8[63] = [0; 63];
     for i in (bs - 2) {
-        border[i] = vp9_avg3(left[bs - 3 - i], left[bs - 2 - i], left[bs - 1 - i]);
+        border[i] = avg3_u8(left[bs - 3 - i], left[bs - 2 - i], left[bs - 1 - i]);
     }
-    border[bs - 2] = vp9_avg3(above[0], left[0], left[1]);
-    border[bs - 1] = vp9_avg3(left[0], above[0], above[1]);
-    border[bs] = vp9_avg3(above[0], above[1], above[2]);
+    border[bs - 2] = avg3_u8(above[0], left[0], left[1]);
+    border[bs - 1] = avg3_u8(left[0], above[0], above[1]);
+    border[bs] = avg3_u8(above[0], above[1], above[2]);
     for i in (bs - 2) {
-        border[bs + 1 + i] = vp9_avg3(above[1 + i], above[2 + i], above[3 + i]);
+        border[bs + 1 + i] = avg3_u8(above[1 + i], above[2 + i], above[3 + i]);
     }
     for r in bs {
         let ro = off + r * stride;
@@ -209,14 +196,14 @@ fn vp9_pred_d135(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:],
 }
 
 fn vp9_pred_d153(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:], left: const u8[:]) {
-    dst[off] = vp9_avg2(above[0], left[0]);
-    for r in 1..bs { dst[off + r * stride] = vp9_avg2(left[r - 1], left[r]); }
+    dst[off] = avg2_u8(above[0], left[0]);
+    for r in 1..bs { dst[off + r * stride] = avg2_u8(left[r - 1], left[r]); }
 
-    dst[off + 1] = vp9_avg3(left[0], above[0], above[1]);
-    dst[off + stride + 1] = vp9_avg3(above[0], left[0], left[1]);
-    for r in 2..bs { dst[off + r * stride + 1] = vp9_avg3(left[r - 2], left[r - 1], left[r]); }
+    dst[off + 1] = avg3_u8(left[0], above[0], above[1]);
+    dst[off + stride + 1] = avg3_u8(above[0], left[0], left[1]);
+    for r in 2..bs { dst[off + r * stride + 1] = avg3_u8(left[r - 2], left[r - 1], left[r]); }
 
-    for c in 0..(bs - 2) { dst[off + 2 + c] = vp9_avg3(above[c], above[1 + c], above[2 + c]); }
+    for c in 0..(bs - 2) { dst[off + 2 + c] = avg3_u8(above[c], above[1 + c], above[2 + c]); }
     for r in 1..bs {
         let ro = off + r * stride;
         let prev = off + (r - 1) * stride;
@@ -225,13 +212,13 @@ fn vp9_pred_d153(dst: u8[:], off: i64, stride: i64, bs: i64, above: const u8[:],
 }
 
 fn vp9_pred_d207(dst: u8[:], off: i64, stride: i64, bs: i64, left: const u8[:]) {
-    for r in 0..(bs - 1) { dst[off + r * stride] = vp9_avg2(left[r], left[r + 1]); }
+    for r in 0..(bs - 1) { dst[off + r * stride] = avg2_u8(left[r], left[r + 1]); }
     let bot = off + (bs - 1) * stride;
     let lb = left[bs - 1];
     dst[bot] = lb;
 
-    for r in 0..(bs - 2) { dst[off + r * stride + 1] = vp9_avg3(left[r], left[r + 1], left[r + 2]); }
-    dst[off + (bs - 2) * stride + 1] = vp9_avg3(left[bs - 2], lb, lb);
+    for r in 0..(bs - 2) { dst[off + r * stride + 1] = avg3_u8(left[r], left[r + 1], left[r + 2]); }
+    dst[off + (bs - 2) * stride + 1] = avg3_u8(left[bs - 2], lb, lb);
     for c in 1..bs { dst[bot + c] = lb; }
 
     var r: i64 = bs - 2;
@@ -425,12 +412,6 @@ fn vp9_scale_mv(mv_r: i32, mv_c: i32, x: i32, y: i32, sf: const Vp9ScaleFactor&)
     return vp9_scale_coord(mv_r, sf.y_scale_fp) + y_off, vp9_scale_coord(mv_c, sf.x_scale_fp) + x_off;
 }
 
-fn vp9_clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
-    if v < lo { return lo; }
-    if v > hi { return hi; }
-    return v;
-}
-
 fn vp9_clamp_mv_umv_sb(
     mv_r:      i32,
     mv_c:      i32,
@@ -447,8 +428,8 @@ fn vp9_clamp_mv_umv_sb(
     let sp_r = sp_l - 16;
     let sp_t = (4 + bh_px) << 4;
     let sp_b = sp_t - 16;
-    let r = vp9_clamp_i32(mv_r << (1 - ss_y), (mb_top << (1 - ss_y)) - sp_t, (mb_bottom << (1 - ss_y)) + sp_b);
-    let c = vp9_clamp_i32(mv_c << (1 - ss_x), (mb_left << (1 - ss_x)) - sp_l, (mb_right << (1 - ss_x)) + sp_r);
+    let r = iclip(mv_r << (1 - ss_y), (mb_top << (1 - ss_y)) - sp_t, (mb_bottom << (1 - ss_y)) + sp_b);
+    let c = iclip(mv_c << (1 - ss_x), (mb_left << (1 - ss_x)) - sp_l, (mb_right << (1 - ss_x)) + sp_r);
     return r, c;
 }
 
@@ -460,7 +441,7 @@ fn vp9_sample_clamped(src: const u8[:], stride: i64, ref_w: i64, ref_h: i64, px:
 }
 
 fn vp9_put_pred_px(dst: u8[:], off: i64, val: u8, avg: bool) {
-    dst[off] = if avg { vp9_avg2(dst[off], val) } else { val };
+    dst[off] = if avg { avg2_u8(dst[off], val) } else { val };
 }
 
 fn vp9_convolve_copy_avg(

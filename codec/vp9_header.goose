@@ -37,13 +37,8 @@ fn vp9_rb_read_signed_lit(rb: Vp9RawBitReader&, src: const u8[:], bits: i32) -> 
 }
 
 fn vp9_unsigned_bits(max_v: i32) -> i32 {
-    var x = max_v;
-    var n: i32 = 0;
-    while x > 0 {
-        x >>= 1;
-        n += 1;
-    }
-    return n;
+    if max_v <= 0 { return 0; }
+    return (floor_log2_u64(max_v as! u64) as! i32) + 1;
 }
 
 fn vp9_rb_decode_unsigned_max(rb: Vp9RawBitReader&, src: const u8[:], max_v: i32) -> i32 {
@@ -161,12 +156,6 @@ struct Vp9FrameHeader {
 
 fn vp9_valid_ref_size(ref_w: i32, ref_h: i32, w: i32, h: i32) -> bool {
     return 2 * w >= ref_w && 2 * h >= ref_h && w <= 16 * ref_w && h <= 16 * ref_h;
-}
-
-fn vp9_clamp_q(v: i32) -> i64 {
-    if v < 0 { return 0; }
-    if v > 255 { return 255; }
-    return v;
 }
 
 fn vp9_tile_offset(idx: i32, mis: i32, log2: i32) -> i32 {
@@ -295,12 +284,12 @@ fn vp9_build_seg_dequant(hdr: Vp9FrameHeader&) {
         var q = hdr.base_qindex;
         if hdr.seg.enabled && (hdr.seg.feature_mask[seg_id] & 1) != 0 {
             let alt = hdr.seg.feature_data[seg_id * 4];
-            q = vp9_clamp_q(if hdr.seg.abs_delta { alt } else { hdr.base_qindex + alt }) as! i32;
+            q = iclip(if hdr.seg.abs_delta { alt } else { hdr.base_qindex + alt }, 0, 255);
         }
-        hdr.y_dequant[seg_id * 2] = VP9_DC_QLOOKUP[vp9_clamp_q(q + hdr.y_dc_delta_q)];
-        hdr.y_dequant[seg_id * 2 + 1] = VP9_AC_QLOOKUP[vp9_clamp_q(q)];
-        hdr.uv_dequant[seg_id * 2] = VP9_DC_QLOOKUP[vp9_clamp_q(q + hdr.uv_dc_delta_q)];
-        hdr.uv_dequant[seg_id * 2 + 1] = VP9_AC_QLOOKUP[vp9_clamp_q(q + hdr.uv_ac_delta_q)];
+        hdr.y_dequant[seg_id * 2] = VP9_DC_QLOOKUP[iclip(q + hdr.y_dc_delta_q, 0, 255)];
+        hdr.y_dequant[seg_id * 2 + 1] = VP9_AC_QLOOKUP[iclip(q, 0, 255)];
+        hdr.uv_dequant[seg_id * 2] = VP9_DC_QLOOKUP[iclip(q + hdr.uv_dc_delta_q, 0, 255)];
+        hdr.uv_dequant[seg_id * 2 + 1] = VP9_AC_QLOOKUP[iclip(q + hdr.uv_ac_delta_q, 0, 255)];
     }
 }
 

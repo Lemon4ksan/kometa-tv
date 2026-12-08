@@ -12,12 +12,6 @@ struct Vp8DequantTable {
     y2_ac: i32[4],
 }
 
-fn vp8_clamp_q(q: i32) -> i64 {
-    if q < 0 { return 0; }
-    if q > 127 { return 127; }
-    return q;
-}
-
 fn vp8_build_dequant(dq: Vp8DequantTable&, seg: const Vp8SegHdr&, qh: const Vp8QuantHdr&) {
     let seg_cnt: i64 = if seg.enabled { 4 } else { 1 };
     for s in seg_cnt {
@@ -25,31 +19,17 @@ fn vp8_build_dequant(dq: Vp8DequantTable&, seg: const Vp8SegHdr&, qh: const Vp8Q
         if seg.enabled {
             q = if seg.abs_mode { seg.quant_idx[s] } else { q + seg.quant_idx[s] };
         }
-        dq.y1_dc[s] = VP8_DC_QLOOKUP[vp8_clamp_q(q + qh.y1_dc_delta_q)];
-        dq.y1_ac[s] = VP8_AC_QLOOKUP[vp8_clamp_q(q)];
-        var uv_dc = VP8_DC_QLOOKUP[vp8_clamp_q(q + qh.uv_dc_delta_q)];
+        dq.y1_dc[s] = VP8_DC_QLOOKUP[iclip(q + qh.y1_dc_delta_q, 0, 127)];
+        dq.y1_ac[s] = VP8_AC_QLOOKUP[iclip(q, 0, 127)];
+        var uv_dc = VP8_DC_QLOOKUP[iclip(q + qh.uv_dc_delta_q, 0, 127)];
         if uv_dc > 132 { uv_dc = 132; }
         dq.uv_dc[s] = uv_dc;
-        dq.uv_ac[s] = VP8_AC_QLOOKUP[vp8_clamp_q(q + qh.uv_ac_delta_q)];
-        dq.y2_dc[s] = VP8_DC_QLOOKUP[vp8_clamp_q(q + qh.y2_dc_delta_q)] * 2;
-        var y2_ac = (VP8_AC_QLOOKUP[vp8_clamp_q(q + qh.y2_ac_delta_q)] * 155) / 100;
+        dq.uv_ac[s] = VP8_AC_QLOOKUP[iclip(q + qh.uv_ac_delta_q, 0, 127)];
+        dq.y2_dc[s] = VP8_DC_QLOOKUP[iclip(q + qh.y2_dc_delta_q, 0, 127)] * 2;
+        var y2_ac = (VP8_AC_QLOOKUP[iclip(q + qh.y2_ac_delta_q, 0, 127)] * 155) / 100;
         if y2_ac < 8 { y2_ac = 8; }
         dq.y2_ac[s] = y2_ac;
     }
-}
-
-fn vp8_read_cat_bits(
-    d:         Vp8BoolDecoder&,
-    src:       const u8[:],
-    base:      i32,
-    cat_probs: const u8[:],
-) -> i32 {
-    var extra: i32 = 0;
-    for k in cat_probs.len {
-        let bit = d.read_bool(src, cat_probs[k]);
-        extra = (extra << 1) | bit;
-    }
-    return base + extra;
 }
 
 fn vp8_read_large_token(
@@ -66,20 +46,20 @@ fn vp8_read_large_token(
     }
     if d.read_bool(src, coeff_probs[p_off + 6]) == 0 {
         if d.read_bool(src, coeff_probs[p_off + 7]) == 0 {
-            return vp8_read_cat_bits(d, src, VP8_CAT_BASE[0], VP8_CAT1_PROBS[..]);
+            return VP8_CAT_BASE[0] + d.read_cat_bits(src, VP8_CAT1_PROBS[..], VP8_CAT1_PROBS.len);
         }
-        return vp8_read_cat_bits(d, src, VP8_CAT_BASE[1], VP8_CAT2_PROBS[..]);
+        return VP8_CAT_BASE[1] + d.read_cat_bits(src, VP8_CAT2_PROBS[..], VP8_CAT2_PROBS.len);
     }
     if d.read_bool(src, coeff_probs[p_off + 8]) == 0 {
         if d.read_bool(src, coeff_probs[p_off + 9]) == 0 {
-            return vp8_read_cat_bits(d, src, VP8_CAT_BASE[2], VP8_CAT3_PROBS[..]);
+            return VP8_CAT_BASE[2] + d.read_cat_bits(src, VP8_CAT3_PROBS[..], VP8_CAT3_PROBS.len);
         }
-        return vp8_read_cat_bits(d, src, VP8_CAT_BASE[3], VP8_CAT4_PROBS[..]);
+        return VP8_CAT_BASE[3] + d.read_cat_bits(src, VP8_CAT4_PROBS[..], VP8_CAT4_PROBS.len);
     }
     if d.read_bool(src, coeff_probs[p_off + 10]) == 0 {
-        return vp8_read_cat_bits(d, src, VP8_CAT_BASE[4], VP8_CAT5_PROBS[..]);
+        return VP8_CAT_BASE[4] + d.read_cat_bits(src, VP8_CAT5_PROBS[..], VP8_CAT5_PROBS.len);
     }
-    return vp8_read_cat_bits(d, src, VP8_CAT_BASE[5], VP8_CAT6_PROBS[..]);
+    return VP8_CAT_BASE[5] + d.read_cat_bits(src, VP8_CAT6_PROBS[..], VP8_CAT6_PROBS.len);
 }
 
 fn vp8_advance_zeros(

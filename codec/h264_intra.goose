@@ -28,19 +28,6 @@ const H264_CHROMA_H:     i32 = 1;
 const H264_CHROMA_V:     i32 = 2;
 const H264_CHROMA_PLANE: i32 = 3;
 
-fn h264_avg2_u8(a: u8, b: u8) -> u8 {
-    let ai: i32 = a;
-    let bi: i32 = b;
-    return ((ai + bi + 1) >> 1) as! u8;
-}
-
-fn h264_avg3_u8(a: u8, b: u8, c: u8) -> u8 {
-    let ai: i32 = a;
-    let bi: i32 = b;
-    let ci: i32 = c;
-    return ((ai + 2 * bi + ci + 2) >> 2) as! u8;
-}
-
 fn h264_fill_rect(plane: u8[:], off: i64, stride: i64, w: i64, h: i64, val: u8) {
     guard w > 0 && h > 0 && stride >= w && off >= 0 && off + (h - 1) * stride + w <= plane.len else { return; }
     for r in h {
@@ -100,8 +87,8 @@ fn h264_intra4x4_avail_tr(blk_idx: i64, avail_top_mb: bool, avail_top_right_mb: 
 fn h264_pred4_ddl(plane: u8[:], off: i64, stride: i64, t: const u8[:]) {
     guard t.len >= 8 && stride >= 4 && off >= 0 && off + 3 * stride + 4 <= plane.len else { return; }
     var d: u8[7] = [128; 7];
-    for k in 6 { d[k] = h264_avg3_u8(t[k], t[k + 1], t[k + 2]); }
-    d[6] = h264_avg3_u8(t[6], t[7], t[7]);
+    for k in 6 { d[k] = avg3_u8(t[k], t[k + 1], t[k + 2]); }
+    d[6] = avg3_u8(t[6], t[7], t[7]);
     for y in 4 {
         let ro = off + y * stride;
         for x in 4 { plane[ro + x] = d[x + y]; }
@@ -113,8 +100,8 @@ fn h264_pred4_vl(plane: u8[:], off: i64, stride: i64, t: const u8[:]) {
     var ev: u8[5] = [128; 5];
     var od: u8[5] = [128; 5];
     for k in 5 {
-        ev[k] = h264_avg2_u8(t[k], t[k + 1]);
-        od[k] = h264_avg3_u8(t[k], t[k + 1], t[k + 2]);
+        ev[k] = avg2_u8(t[k], t[k + 1]);
+        od[k] = avg3_u8(t[k], t[k + 1], t[k + 2]);
     }
     for x in 4 {
         plane[off + x] = ev[x];
@@ -128,11 +115,11 @@ fn h264_vr_px(seq: const u8[:], z: i64) -> u8 {
     guard seq.len >= 8 else { return 128; }
     if z >= 0 && (z & 1) == 0 {
         let k = 3 + (z >> 1);
-        return h264_avg2_u8(seq[k], seq[k + 1]);
+        return avg2_u8(seq[k], seq[k + 1]);
     }
     let k = if z < 0 { z + 4 } else { (z + 7) >> 1 };
-    guard k >= 1 && k + 1 < 8 else { return h264_avg3_u8(seq[0], seq[1], seq[2]); }
-    return h264_avg3_u8(seq[k - 1], seq[k], seq[k + 1]);
+    guard k >= 1 && k + 1 < 8 else { return avg3_u8(seq[0], seq[1], seq[2]); }
+    return avg3_u8(seq[k - 1], seq[k], seq[k + 1]);
 }
 
 // Writes diagonal 4x4 modes requiring T, L, and TL: VR (mode 5) and transposed HD (mode 6).
@@ -163,7 +150,7 @@ fn h264_pred4_ddr(plane: u8[:], off: i64, stride: i64, t: const u8[:], l: const 
         let ro = off + y * stride;
         for x in 4 {
             let idx = 4 + x - y;
-            plane[ro + x] = h264_avg3_u8(seq[idx - 1], seq[idx], seq[idx + 1]);
+            plane[ro + x] = avg3_u8(seq[idx - 1], seq[idx], seq[idx + 1]);
         }
     }
 }
@@ -176,13 +163,13 @@ fn h264_pred4_hu(plane: u8[:], off: i64, stride: i64, l: const u8[:]) {
             if z >= 6 {
                 plane[ro + x] = l[3];
             } else if z == 5 {
-                plane[ro + x] = h264_avg3_u8(l[2], l[3], l[3]);
+                plane[ro + x] = avg3_u8(l[2], l[3], l[3]);
             } else if (z & 1) == 0 {
                 let k = z >> 1;
-                plane[ro + x] = h264_avg2_u8(l[k], l[k + 1]);
+                plane[ro + x] = avg2_u8(l[k], l[k + 1]);
             } else {
                 let k = z >> 1;
-                plane[ro + x] = h264_avg3_u8(l[k], l[k + 1], l[k + 2]);
+                plane[ro + x] = avg3_u8(l[k], l[k + 1], l[k + 2]);
             }
         }
     }

@@ -17,14 +17,6 @@ struct Av1LastColLut {
     data: u8[3344],
 }
 
-fn av1_imin(a: i32, b: i32) -> i32 {
-    return if a < b { a } else { b };
-}
-
-fn av1_imax(a: i32, b: i32) -> i32 {
-    return if a > b { a } else { b };
-}
-
 fn av1_last_col_lut_new() -> Av1LastColLut {
     var lut = Av1LastColLut { data: [0; 3344] };
     av1_last_col_lut_init(lut);
@@ -46,7 +38,7 @@ fn av1_last_col_lut_init(lut: Av1LastColLut&) {
         for n in cnt {
             let rc:  i64 = av1_scan_pos(tx as! i32, n);
             let rcx: i32 = (rc & mask) as! i32;
-            max_col = av1_imax(max_col, rcx);
+            max_col = imax(max_col, rcx);
             lut.data[lut_off + n] = max_col as! u8;
         }
     }
@@ -54,7 +46,7 @@ fn av1_last_col_lut_init(lut: Av1LastColLut&) {
 
 fn av1_last_nonzero_col(lut: const Av1LastColLut&, tx: i32, eob: i32, row_1d: i32, col_1d: i32, lw: i32, sh: i32) -> i32 {
     if col_1d == AV1_TX1D_IDENTITY && row_1d != AV1_TX1D_IDENTITY {
-        return av1_imin(sh - 1, eob);
+        return imin(sh - 1, eob);
     }
     if row_1d == AV1_TX1D_IDENTITY && col_1d != AV1_TX1D_IDENTITY {
         return eob >> (lw + 2);
@@ -166,7 +158,7 @@ fn av1_inv_txfm_add(
     for i in sw * sh { coeff[i] = 0; }
     let rnd: i32 = (1 << shift) >> 1;
     for i in w * sh {
-        tmp[i] = av1_iclip((tmp[i] + rnd) >> shift, -32768, 32767);
+        tmp[i] = iclip((tmp[i] + rnd) >> shift, -32768, 32767);
     }
     for x in w {
         av1_apply_1d_tx(tmp, x, w, lh, c1d, -32768, 32767);

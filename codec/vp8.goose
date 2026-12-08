@@ -458,42 +458,15 @@ fn vp8_update_ref_slots(dec: Vp8Decoder&, cur_slot: i64) {
     if dec.ref_hdr.refresh_last { dec.ref_slots[VP8_REF_LAST] = cur_slot; }
 }
 
-fn vp8_copy_plane_crop(
-    dst:        u8[:],
-    dst_stride: i64,
-    src:        const u8[:],
-    src_origin: i64,
-    src_stride: i64,
-    w:          i64,
-    h:          i64,
-) {
-    guard w > 0 && h > 0 && dst_stride >= w && src_stride >= w && src_origin >= 0 else { return; }
-    guard (h - 1) * dst_stride + w <= dst.len else { return; }
-    guard src_origin + (h - 1) * src_stride + w <= src.len else { return; }
-    for r in h {
-        let doff = r * dst_stride;
-        let soff = src_origin + r * src_stride;
-        for c in w { dst[doff + c] = src[soff + c]; }
-    }
-}
-
 fn vp8_export_video_frame(dec: const Vp8Decoder&, cur_slot: i64, out: VideoFrame&) -> VideoError {
-    let w = dec.frame_hdr.w;
-    let h = dec.frame_hdr.h;
-    let err = alloc_frame(out, w, h, PixelFormat.Yuv420p, ColorSpace.Bt601, ColorRange.Limited);
-    if !ok(err) { return err; }
-    out.keyframe = dec.frame_hdr.is_keyframe;
     let yo, uvo = vp8_slot_origins(dec, cur_slot);
-    vp8_copy_plane_crop(out.y_data[..], out.y_stride, dec.buf_y[..], yo, dec.y_stride, w, h);
-    vp8_copy_plane_crop(
-        out.u_data[..], out.uv_stride, dec.buf_u[..], uvo, dec.uv_stride, out.chroma_width,
-        out.chroma_height,
+    return export_planar_frame(
+        out, dec.frame_hdr.w, dec.frame_hdr.h, PixelFormat.Yuv420p, ColorSpace.Bt601,
+        ColorRange.Limited, dec.frame_hdr.is_keyframe,
+        dec.buf_y[..], yo, dec.y_stride,
+        dec.buf_u[..], uvo, dec.uv_stride,
+        dec.buf_v[..], uvo,
     );
-    vp8_copy_plane_crop(
-        out.v_data[..], out.uv_stride, dec.buf_v[..], uvo, dec.uv_stride, out.chroma_width,
-        out.chroma_height,
-    );
-    return VideoError.Ok;
 }
 
 fn vp8_decode_rows(

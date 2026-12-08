@@ -232,44 +232,26 @@ fn h264_set_extradata(dec: H264Decoder&, extra: const u8[:]) -> VideoError {
     return VideoError.Ok;
 }
 
-fn h264_color_space_from_mc(mc: i32) -> ColorSpace {
-    if mc == 1 { return ColorSpace.Bt709; }
-    if mc == 9 || mc == 10 { return ColorSpace.Bt2020; }
-    return ColorSpace.Bt601;
-}
-
-fn h264_copy_plane_crop(dst: u8[:], d_str: i64, src: const u8[:], s_str: i64, ox: i64, oy: i64, w: i64, h: i64) {
-    for y in h {
-        let s_off = (oy + y) * s_str + ox;
-        let d_off = y * d_str;
-        for x in w { dst[d_off + x] = src[s_off + x]; }
-    }
-}
-
 fn h264_export_dpb_slot(dpb: H264Dpb&, slot: i32, out: VideoFrame&) -> VideoError {
     let s: i64 = slot;
     guard s >= 0 && s < dpb.num_slots else { return VideoError.InvalidDimensions; }
     let sl = dpb.slots[slot];
-    let cs = h264_color_space_from_mc(sl.matrix_coeffs);
-    let cr = if sl.full_range { ColorRange.Full } else { ColorRange.Limited };
-    let err = alloc_frame(out, sl.crop_w, sl.crop_h, PixelFormat.Yuv420p, cs, cr);
-    if !ok(err) { return err; }
-
     let ox = sl.crop_l * 2;
     let oy = sl.crop_t * 2;
     guard ox >= 0 && oy >= 0 && ox + sl.crop_w <= dpb.mb_w * 16 && oy + sl.crop_h <= dpb.mb_h * 16 else {
         return VideoError.InvalidDimensions;
     }
-    h264_copy_plane_crop(out.y_data[..], out.y_stride, h264_dpb_slot_y(dpb, slot), dpb.y_stride, ox, oy, sl.crop_w, sl.crop_h);
-    h264_copy_plane_crop(
-        out.u_data[..], out.uv_stride, h264_dpb_slot_u(dpb, slot), dpb.c_stride,
-        sl.crop_l, sl.crop_t, out.chroma_width, out.chroma_height,
+    let cs = color_space_from_mc(sl.matrix_coeffs);
+    let cr = if sl.full_range { ColorRange.Full } else { ColorRange.Limited };
+    let y_off = oy * dpb.y_stride + ox;
+    let uv_off = sl.crop_t * dpb.c_stride + sl.crop_l;
+    let err = export_planar_frame(
+        out, sl.crop_w, sl.crop_h, PixelFormat.Yuv420p, cs, cr, sl.keyframe,
+        h264_dpb_slot_y(dpb, slot), y_off, dpb.y_stride,
+        h264_dpb_slot_u(dpb, slot), uv_off, dpb.c_stride,
+        h264_dpb_slot_v(dpb, slot), uv_off,
     );
-    h264_copy_plane_crop(
-        out.v_data[..], out.uv_stride, h264_dpb_slot_v(dpb, slot), dpb.c_stride,
-        sl.crop_l, sl.crop_t, out.chroma_width, out.chroma_height,
-    );
-    out.keyframe = sl.keyframe;
+    if !ok(err) { return err; }
     h264_dpb_mark_output_done(dpb, slot);
     return VideoError.Ok;
 }

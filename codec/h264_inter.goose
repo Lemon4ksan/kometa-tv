@@ -117,7 +117,7 @@ fn h264_subpel_hv_line(patch: const u8[:], pw: i64, pr: i64, pc: i64, frac: i64,
     } else {
         patch[pr * pw + pc + 1]
     };
-    return h264_avg2_u8(int_px, half);
+    return avg2_u8(int_px, half);
 }
 
 fn h264_subpel_diag(patch: const u8[:], pw: i64, pr: i64, pc: i64, dx: i64, dy: i64) -> u8 {
@@ -125,17 +125,17 @@ fn h264_subpel_diag(patch: const u8[:], pw: i64, pr: i64, pc: i64, dx: i64, dy: 
         let j = h264_round_j(patch, pw, pr, pc);
         if dx == 2 { return j; }
         let hm = if dx == 1 { h264_round_v(patch, pw, pr, pc) } else { h264_round_v(patch, pw, pr, pc + 1) };
-        return h264_avg2_u8(j, hm);
+        return avg2_u8(j, hm);
     }
     if dx == 2 {
         let j = h264_round_j(patch, pw, pr, pc);
         let bs = if dy == 1 { h264_round_h(patch, pw, pr, pc) } else { h264_round_h(patch, pw, pr + 1, pc) };
-        return h264_avg2_u8(j, bs);
+        return avg2_u8(j, bs);
     }
     // Corner quarter-pel positions: (1,1)=e, (3,1)=g, (1,3)=p, (3,3)=r.
     let hr = if dy == 1 { pr } else { pr + 1 };
     let vc = if dx == 1 { pc } else { pc + 1 };
-    return h264_avg2_u8(h264_round_h(patch, pw, hr, pc), h264_round_v(patch, pw, pr, vc));
+    return avg2_u8(h264_round_h(patch, pw, hr, pc), h264_round_v(patch, pw, pr, vc));
 }
 
 fn h264_luma_subpel_sample(patch: const u8[:], pw: i64, y: i64, x: i64, dx: i64, dy: i64) -> u8 {

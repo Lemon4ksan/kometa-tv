@@ -42,19 +42,6 @@ root struct Vp9TileWork {
     prev_seg:    u8[>..]          = [],
 }
 
-fn vp9_align64(v: i64) -> i64 {
-    return (v + 63) & ~63;
-}
-
-fn vp9_resize_zero_u8(buf: u8[>..]&, n: i64) {
-    if buf.len == n {
-        for i in n { buf[i] = 0; }
-        return;
-    }
-    buf.clear();
-    for _ in n { buf.push(0); }
-}
-
 fn vp9_resize_zero_i32(buf: i32[>..]&, n: i64, val: i32) {
     if buf.len == n {
         for i in n { buf[i] = val; }
@@ -100,10 +87,10 @@ fn vp9_alloc_slot(w: Vp9TileWork&, slot: i64, hdr: const Vp9FrameHeader&) {
     guard slot >= 0 && slot < VP9_POOL_SLOTS else { return; }
     let cw: i64 = (hdr.width + hdr.subsampling_x) >> hdr.subsampling_x;
     let ch: i64 = (hdr.height + hdr.subsampling_y) >> hdr.subsampling_y;
-    let ys = vp9_align64(hdr.width);
-    let uvs = vp9_align64(cw);
-    let y_need = ys * vp9_align64(hdr.height);
-    let uv_need = uvs * vp9_align64(ch);
+    let ys = align64(hdr.width);
+    let uvs = align64(cw);
+    let y_need = ys * align64(hdr.height);
+    let uv_need = uvs * align64(ch);
     let mv_need: i64 = hdr.mi_rows * hdr.mi_cols;
 
     if y_need > w.y_slot_cap {
@@ -146,14 +133,6 @@ fn vp9_alloc_slot(w: Vp9TileWork&, slot: i64, hdr: const Vp9FrameHeader&) {
     };
 }
 
-fn vp9_copy_plane_crop(dst: u8[>..]&, dst_s: i64, src: const u8[:], src_o: i64, src_s: i64, w: i64, h: i64) {
-    for r in h {
-        let doff = r * dst_s;
-        let soff = src_o + r * src_s;
-        for c in w { dst[doff + c] = src[soff + c]; }
-    }
-}
-
 fn vp9_export_slot(w: const Vp9TileWork&, slot: i64, out: VideoFrame&) -> VideoError {
     guard slot >= 0 && slot < VP9_POOL_SLOTS && w.slots[slot].valid else { return VideoError.InvalidHeader; }
     let m = w.slots[slot];
@@ -172,15 +151,14 @@ fn vp9_export_slot(w: const Vp9TileWork&, slot: i64, out: VideoFrame&) -> VideoE
         ColorSpace.Bt601
     };
     let cr = if m.color_range != 0 { ColorRange.Full } else { ColorRange.Limited };
-    let err = alloc_frame(out, m.width, m.height, fmt, cs, cr);
-    if !ok(err) { return err; }
-    out.keyframe = m.keyframe;
     let yo = slot * w.y_slot_cap;
     let uvo = slot * w.uv_slot_cap;
-    vp9_copy_plane_crop(out.y_data, out.y_stride, w.pool_y[..], yo, m.y_stride, out.width, out.height);
-    vp9_copy_plane_crop(out.u_data, out.uv_stride, w.pool_u[..], uvo, m.uv_stride, out.chroma_width, out.chroma_height);
-    vp9_copy_plane_crop(out.v_data, out.uv_stride, w.pool_v[..], uvo, m.uv_stride, out.chroma_width, out.chroma_height);
-    return VideoError.Ok;
+    return export_planar_frame(
+        out, m.width, m.height, fmt, cs, cr, m.keyframe,
+        w.pool_y[..], yo, m.y_stride,
+        w.pool_u[..], uvo, m.uv_stride,
+        w.pool_v[..], uvo,
+    );
 }
 
 fn vp9_build_full_coef_probs(fc: const Vp9FrameContext&, full: u8[:]) {
@@ -245,12 +223,6 @@ fn vp9_nb_pair(tx_size: i32, tx_type: i32, c: i64) -> i64, i64 {
     return VP9_NB_32X32_DEF[i], VP9_NB_32X32_DEF[i + 1];
 }
 
-fn vp9_read_cat_bits(d: Vp8BoolDecoder&, src: const u8[:], probs: const u8[:], n: i64) -> i32 {
-    var v: i32 = 0;
-    for i in n { v = (v << 1) | d.read_bool(src, probs[i]); }
-    return v;
-}
-
 fn vp9_read_coef_cat_val(d: Vp8BoolDecoder&, src: const u8[:], full: const u8[:], fo: i64) -> i32, u8 {
     if d.read_bool(src, full[fo + 3]) == 0 {
         if d.read_bool(src, full[fo + 4]) != 0 {
@@ -260,20 +232,20 @@ fn vp9_read_coef_cat_val(d: Vp8BoolDecoder&, src: const u8[:], full: const u8[:]
     }
     if d.read_bool(src, full[fo + 6]) == 0 {
         if d.read_bool(src, full[fo + 7]) != 0 {
-            return 7 + vp9_read_cat_bits(d, src, VP9_CAT2_PROB[..], 2), 4;
+            return 7 + d.read_cat_bits(src, VP9_CAT2_PROB[..], 2), 4;
         }
-        return 5 + vp9_read_cat_bits(d, src, VP9_CAT1_PROB[..], 1), 4;
+        return 5 + d.read_cat_bits(src, VP9_CAT1_PROB[..], 1), 4;
     }
     if d.read_bool(src, full[fo + 8]) == 0 {
         if d.read_bool(src, full[fo + 9]) != 0 {
-            return 19 + vp9_read_cat_bits(d, src, VP9_CAT4_PROB[..], 4), 5;
+            return 19 + d.read_cat_bits(src, VP9_CAT4_PROB[..], 4), 5;
         }
-        return 11 + vp9_read_cat_bits(d, src, VP9_CAT3_PROB[..], 3), 5;
+        return 11 + d.read_cat_bits(src, VP9_CAT3_PROB[..], 3), 5;
     }
     if d.read_bool(src, full[fo + 10]) != 0 {
-        return 67 + vp9_read_cat_bits(d, src, VP9_CAT6_PROB[..], 14), 5;
+        return 67 + d.read_cat_bits(src, VP9_CAT6_PROB[..], 14), 5;
     }
-    return 35 + vp9_read_cat_bits(d, src, VP9_CAT5_PROB[..], 5), 5;
+    return 35 + d.read_cat_bits(src, VP9_CAT5_PROB[..], 5), 5;
 }
 
 fn vp9_coef_band(tx_size: i32, c: i64) -> i64 {
@@ -1110,11 +1082,11 @@ fn vp9_prepare_tile_work(w: Vp9TileWork&, hdr: const Vp9FrameHeader&) -> i64 {
         for _ in n_mi { w.mi_pool.push(Vp9ModeInfo { .. }); }
     }
     vp9_resize_zero_i32(w.mi_grid, n_mi, -1);
-    vp9_resize_zero_u8(w.cur_seg, n_mi);
-    if w.prev_seg.len != n_mi { vp9_resize_zero_u8(w.prev_seg, n_mi); }
+    fill_plane(w.cur_seg, n_mi, 0);
+    if w.prev_seg.len != n_mi { fill_plane(w.prev_seg, n_mi, 0); }
     let aligned_cols: i64 = (hdr.mi_cols + 7) & ~7;
-    vp9_resize_zero_u8(w.above_seg, aligned_cols);
-    vp9_resize_zero_u8(w.above_ctx, aligned_cols * 6);
+    fill_plane(w.above_seg, aligned_cols, 0);
+    fill_plane(w.above_ctx, aligned_cols * 6, 0);
     return aligned_cols;
 }
 

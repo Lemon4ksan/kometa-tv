@@ -63,10 +63,6 @@ struct Vp9MiContext {
     mb_to_right:    i32 = 0,
 }
 
-fn vp9_abs_i32(v: i32) -> i32 {
-    return if v < 0 { -v } else { v };
-}
-
 fn vp9_is_inter_mi(mi: const Vp9ModeInfo&) -> bool {
     return mi.ref0 > VP9_REF_INTRA;
 }
@@ -97,7 +93,7 @@ fn vp9_seg_data(seg: const Vp9SegHdr&, seg_id: i32, feat: i32) -> i32 {
 }
 
 fn vp9_use_mv_hp(mv: const Vp9Mv&) -> bool {
-    return vp9_abs_i32(mv.row) < 64 && vp9_abs_i32(mv.col) < 64;
+    return iabs(mv.row) < 64 && iabs(mv.col) < 64;
 }
 
 fn vp9_lower_mv_precision(mv: Vp9Mv&, allow_hp: bool) {
@@ -107,8 +103,8 @@ fn vp9_lower_mv_precision(mv: Vp9Mv&, allow_hp: bool) {
 }
 
 fn vp9_clamp_mv_ref(mv: Vp9Mv&, ctx: const Vp9MiContext&) {
-    mv.col = vp9_clamp_i32(mv.col, ctx.mb_to_left - VP9_MV_BORDER, ctx.mb_to_right + VP9_MV_BORDER);
-    mv.row = vp9_clamp_i32(mv.row, ctx.mb_to_top - VP9_MV_BORDER, ctx.mb_to_bottom + VP9_MV_BORDER);
+    mv.col = iclip(mv.col, ctx.mb_to_left - VP9_MV_BORDER, ctx.mb_to_right + VP9_MV_BORDER);
+    mv.row = iclip(mv.row, ctx.mb_to_top - VP9_MV_BORDER, ctx.mb_to_bottom + VP9_MV_BORDER);
 }
 
 fn vp9_set_mi_row_col(ctx: Vp9MiContext&, mi_grid: const i32[:], mi_row: i32, bh: i32, mi_col: i32, bw: i32) {

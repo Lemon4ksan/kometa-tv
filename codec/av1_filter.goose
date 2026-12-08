@@ -53,18 +53,14 @@ fn av1_noskip_idx(y8: i32, s: i32) -> i64 {
     return y8 * 2 + s;
 }
 
-fn av1_lf_clamp_i8(t: i32) -> i32 {
-    return av1_iclip(t, -128, 127);
-}
-
 fn av1_lf_calc_eih(lut: Av1FilterLUT&, sharpness: i32) {
     for lvl_i in 0..64 {
         var lim: i32 = lvl_i as! i32;
         if sharpness > 0 {
             lim >>= ((sharpness + 3) >> 2) as! u32;
-            lim = av1_imin(lim, 9 - sharpness);
+            lim = imin(lim, 9 - sharpness);
         }
-        lim = av1_imax(lim, 1);
+        lim = imax(lim, 1);
         lut.i[lvl_i] = lim as! u8;
         lut.e[lvl_i] = (2 * ((lvl_i as! i32) + 2) + lim) as! u8;
     }
@@ -75,11 +71,11 @@ fn av1_lf_filter4_tap(buf: u8[:], off: i64, step: i64, hev_thr: i32) {
     let p0: i32 = buf[off - step];
     let q0: i32 = buf[off];
     let q1: i32 = buf[off + step];
-    let hev = av1_iabs(p1 - p0) > hev_thr || av1_iabs(q1 - q0) > hev_thr;
-    var f: i32 = if hev { av1_lf_clamp_i8(p1 - q1) } else { 0 };
-    f = av1_lf_clamp_i8(3 * (q0 - p0) + f);
-    let f1 = av1_imin(f + 4, 127) >> 3;
-    let f2 = av1_imin(f + 3, 127) >> 3;
+    let hev = iabs(p1 - p0) > hev_thr || iabs(q1 - q0) > hev_thr;
+    var f: i32 = if hev { iclip(p1 - q1, -128, 127) } else { 0 };
+    f = iclip(3 * (q0 - p0) + f, -128, 127);
+    let f1 = imin(f + 4, 127) >> 3;
+    let f2 = imin(f + 3, 127) >> 3;
     buf[off - step] = clamp_u8(p0 + f2);
     buf[off] = clamp_u8(q0 - f1);
     if !hev {
@@ -144,20 +140,20 @@ fn av1_lf_filter14_wide(buf: u8[:], off: i64, step: i64) {
 fn av1_lf_mask_ok(buf: const u8[:], off: i64, step: i64, lim: i32, blim: i32, wd: i32) -> bool {
     let p1: i32 = buf[off - 2 * step]; let p0: i32 = buf[off - step];
     let q0: i32 = buf[off];            let q1: i32 = buf[off + step];
-    var ok = av1_iabs(p1 - p0) <= blim && av1_iabs(q1 - q0) <= blim &&
-             (av1_iabs(p0 - q0) * 2 + (av1_iabs(p1 - q1) >> 1)) <= lim;
+    var ok = iabs(p1 - p0) <= blim && iabs(q1 - q0) <= blim &&
+             (iabs(p0 - q0) * 2 + (iabs(p1 - q1) >> 1)) <= lim;
     if !ok || wd <= 4 { return ok; }
     let p2: i32 = buf[off - 3 * step]; let q2: i32 = buf[off + 2 * step];
-    ok = av1_iabs(p2 - p1) <= blim && av1_iabs(q2 - q1) <= blim;
+    ok = iabs(p2 - p1) <= blim && iabs(q2 - q1) <= blim;
     if !ok || wd <= 6 { return ok; }
     let p3: i32 = buf[off - 4 * step]; let q3: i32 = buf[off + 3 * step];
-    return av1_iabs(p3 - p2) <= blim && av1_iabs(q3 - q2) <= blim;
+    return iabs(p3 - p2) <= blim && iabs(q3 - q2) <= blim;
 }
 
 fn av1_lf_flat_le1(buf: const u8[:], off: i64, step: i64, k: i64, ref_p: i32, ref_q: i32) -> bool {
     let p: i32 = buf[off - (k + 1) * step];
     let q: i32 = buf[off + k * step];
-    return av1_iabs(p - ref_p) <= 1 && av1_iabs(q - ref_q) <= 1;
+    return iabs(p - ref_p) <= 1 && iabs(q - ref_q) <= 1;
 }
 
 fn av1_lf_flat8in(buf: const u8[:], off: i64, step: i64, wd: i32) -> bool {
@@ -201,19 +197,19 @@ fn av1_calc_lf_one(
     mr_en:     bool,
     mr:        const Av1LfDeltas&,
 ) {
-    let base = av1_iclip(av1_iclip(base_lvl + lf_delta, 0, 63) + seg_delta, 0, 63);
+    let base = iclip(iclip(base_lvl + lf_delta, 0, 63) + seg_delta, 0, 63);
     if !mr_en {
         for k in 0..16 { vals[voff + k] = base as! u8; }
         return;
     }
     let sh: u32 = if base >= 32 { 1 } else { 0 };
-    let v0 = av1_iclip(base + (mr.ref_delta[0] << sh), 0, 63) as! u8;
+    let v0 = iclip(base + (mr.ref_delta[0] << sh), 0, 63) as! u8;
     vals[voff] = v0;
     vals[voff + 1] = v0;
     for r in 1..8 {
         for m in 0..2 {
             let delta = mr.mode_delta[m] + mr.ref_delta[r];
-            vals[voff + r * 2 + m] = av1_iclip(base + (delta << sh), 0, 63) as! u8;
+            vals[voff + r * 2 + m] = iclip(base + (delta << sh), 0, 63) as! u8;
         }
     }
 }
@@ -268,13 +264,13 @@ fn av1_or_fuv(f: Av1Filter&, hv: i32, cr: i32, tx: i32, bit_pos: i32, bits: i32)
 fn av1_mask_edges_intra(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i32, tx: i32, a: u8[:], l: u8[:]) {
     let tw = AV1_TXFM_DIMS[tx * 8] as! i32;
     let th = AV1_TXFM_DIMS[tx * 8 + 1] as! i32;
-    let twl4c = av1_imin(2, AV1_TXFM_DIMS[tx * 8 + 2]);
-    let thl4c = av1_imin(2, AV1_TXFM_DIMS[tx * 8 + 3]);
+    let twl4c = imin(2, AV1_TXFM_DIMS[tx * 8 + 2]);
+    let thl4c = imin(2, AV1_TXFM_DIMS[tx * 8 + 3]);
     for y in 0..h4 {
-        av1_or_fy(f, 0, bx4, av1_imin(twl4c, l[y]), by4 + y);
+        av1_or_fy(f, 0, bx4, imin(twl4c, l[y]), by4 + y);
     }
     for x in 0..w4 {
-        av1_or_fy(f, 1, by4, av1_imin(thl4c, a[x]), bx4 + x);
+        av1_or_fy(f, 1, by4, imin(thl4c, a[x]), bx4 + x);
     }
     var x = tw;
     while x < w4 {
@@ -316,8 +312,8 @@ fn av1_mask_edges_chroma(f: Av1Filter&, cby4: i32, cbx4: i32, cw4: i32, ch4: i32
     let th = AV1_TXFM_DIMS[tx * 8 + 1] as! i32;
     let twl4c: i32 = if AV1_TXFM_DIMS[tx * 8 + 2] != 0 { 1 } else { 0 };
     let thl4c: i32 = if AV1_TXFM_DIMS[tx * 8 + 3] != 0 { 1 } else { 0 };
-    for y in 0..ch4 { av1_or_fuv(f, 0, cbx4, av1_imin(twl4c, l[y]), cby4 + y, 4 - ss_ver); }
-    for x in 0..cw4 { av1_or_fuv(f, 1, cby4, av1_imin(thl4c, a[x]), cbx4 + x, 4 - ss_hor); }
+    for y in 0..ch4 { av1_or_fuv(f, 0, cbx4, imin(twl4c, l[y]), cby4 + y, 4 - ss_ver); }
+    for x in 0..cw4 { av1_or_fuv(f, 1, cby4, imin(thl4c, a[x]), cbx4 + x, 4 - ss_hor); }
     if !skip_inter {
         av1_or_fuv_span(f, 0, cbx4, cw4, tw, twl4c, cby4, ch4, ss_ver);
         av1_or_fuv_span(f, 1, cby4, ch4, th, thl4c, cbx4, cw4, ss_hor);
@@ -327,8 +323,8 @@ fn av1_mask_edges_chroma(f: Av1Filter&, cby4: i32, cbx4: i32, cw4: i32, ch4: i32
 }
 
 fn av1_decomp_tx_leaf(txa: u8[:], y0: i32, x0: i32, tw: i32, th: i32, lw: i32, lh: i32) {
-    let lwc = av1_imin(2, lw) as! u8;
-    let lhc = av1_imin(2, lh) as! u8;
+    let lwc = imin(2, lw) as! u8;
+    let lhc = imin(2, lh) as! u8;
     for dy in 0..th {
         let row_y = y0 + dy;
         for dx in 0..tw {
@@ -370,7 +366,7 @@ fn av1_mask_inter_inner_v(f: Av1Filter&, txa: const u8[:], by4: i32, bx4: i32, w
         var x = txa[1024 + yi * 32] as! i32;
         while x < w4 {
             let rtx = txa[yi * 32 + x] as! i32;
-            av1_or_fy(f, 0, bx4 + x, av1_imin(ltx, rtx), by4 + yi);
+            av1_or_fy(f, 0, bx4 + x, imin(ltx, rtx), by4 + yi);
             ltx = rtx;
             x += txa[1024 + yi * 32 + x];
         }
@@ -383,7 +379,7 @@ fn av1_mask_inter_inner_h(f: Av1Filter&, txa: const u8[:], by4: i32, bx4: i32, w
         var y = txa[3072 + xi] as! i32;
         while y < h4 {
             let btx = txa[2048 + y * 32 + xi] as! i32;
-            av1_or_fy(f, 1, by4 + y, av1_imin(ttx, btx), bx4 + xi);
+            av1_or_fy(f, 1, by4 + y, imin(ttx, btx), bx4 + xi);
             ttx = btx;
             y += txa[3072 + y * 32 + xi];
         }
@@ -406,10 +402,10 @@ fn av1_mask_edges_inter(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i32, ski
         y += th; yo += 1;
     }
     for yi in 0..h4 {
-        av1_or_fy(f, 0, bx4, av1_imin(txa[yi * 32], l[yi]), by4 + yi);
+        av1_or_fy(f, 0, bx4, imin(txa[yi * 32], l[yi]), by4 + yi);
     }
     for xi in 0..w4 {
-        av1_or_fy(f, 1, by4, av1_imin(txa[2048 + xi], a[xi]), bx4 + xi);
+        av1_or_fy(f, 1, by4, imin(txa[2048 + xi], a[xi]), bx4 + xi);
     }
     if !skip {
         av1_mask_inter_inner_v(f, txa[..], by4, bx4, w4, h4);
@@ -464,16 +460,16 @@ fn av1_create_lf_mask_intra(
     luv:       u8[:],
 ) {
     let base = seg_id * 64;
-    let w4 = av1_imin(bw4, iw4 - bx4);
-    let h4 = av1_imin(bh4, ih4 - by4);
+    let w4 = imin(bw4, iw4 - bx4);
+    let h4 = imin(bh4, ih4 - by4);
     av1_fill_lf_lvl_plane(lf_lvl, b4_stride, bx4, by4, w4, h4, lut_vals[base], lut_vals[base + 16], 0);
     av1_mask_edges_intra(f, by4 & 31, bx4 & 31, w4, h4, ytx, ay, ly);
     if !skip { av1_fill_noskip_mask(f, by4 & 31, bx4 & 31, w4, h4); }
     if !has_uv { return; }
     let cbx4 = bx4 >> ss_hor;
     let cby4 = by4 >> ss_ver;
-    let cw4 = av1_imin((bw4 + ss_hor) >> ss_hor, ((iw4 + ss_hor) >> ss_hor) - cbx4);
-    let ch4 = av1_imin((bh4 + ss_ver) >> ss_ver, ((ih4 + ss_ver) >> ss_ver) - cby4);
+    let cw4 = imin((bw4 + ss_hor) >> ss_hor, ((iw4 + ss_hor) >> ss_hor) - cbx4);
+    let ch4 = imin((bh4 + ss_ver) >> ss_ver, ((ih4 + ss_ver) >> ss_ver) - cby4);
     av1_fill_lf_lvl_plane(lf_lvl, b4_stride, cbx4, cby4, cw4, ch4, lut_vals[base + 32], lut_vals[base + 48], 2);
     av1_mask_edges_chroma(f, cby4 & (31 >> ss_ver), cbx4 & (31 >> ss_hor), cw4, ch4, false, uvtx, auv, luv, ss_hor, ss_ver);
 }
@@ -506,16 +502,16 @@ fn av1_create_lf_mask_inter(
     luv:       u8[:],
 ) {
     let base = seg_id * 64 + ref_slot * 2 + is_global;
-    let w4 = av1_imin(bw4, iw4 - bx4);
-    let h4 = av1_imin(bh4, ih4 - by4);
+    let w4 = imin(bw4, iw4 - bx4);
+    let h4 = imin(bh4, ih4 - by4);
     av1_fill_lf_lvl_plane(lf_lvl, b4_stride, bx4, by4, w4, h4, lut_vals[base], lut_vals[base + 16], 0);
     av1_mask_edges_inter(f, by4 & 31, bx4 & 31, w4, h4, skip, max_ytx, tm0, tm1, ay, ly);
     if !skip { av1_fill_noskip_mask(f, by4 & 31, bx4 & 31, w4, h4); }
     if !has_uv { return; }
     let cbx4 = bx4 >> ss_hor;
     let cby4 = by4 >> ss_ver;
-    let cw4 = av1_imin((bw4 + ss_hor) >> ss_hor, ((iw4 + ss_hor) >> ss_hor) - cbx4);
-    let ch4 = av1_imin((bh4 + ss_ver) >> ss_ver, ((ih4 + ss_ver) >> ss_ver) - cby4);
+    let cw4 = imin((bw4 + ss_hor) >> ss_hor, ((iw4 + ss_hor) >> ss_hor) - cbx4);
+    let ch4 = imin((bh4 + ss_ver) >> ss_ver, ((ih4 + ss_ver) >> ss_ver) - cby4);
     av1_fill_lf_lvl_plane(lf_lvl, b4_stride, cbx4, cby4, cw4, ch4, lut_vals[base + 32], lut_vals[base + 48], 2);
     av1_mask_edges_chroma(f, cby4 & (31 >> ss_ver), cbx4 & (31 >> ss_hor), cw4, ch4, skip, uvtx, auv, luv, ss_hor, ss_ver);
 }
@@ -587,7 +583,7 @@ fn av1_fix_tile_axis_y(f: Av1Filter&, hv: i32, cr: i32, p0: i32, p1: i32, tx_arr
         let t2:    i32 = if (f.filter_y[av1_fy_idx(hv, cr, 2, sidx)] & smask) != 0 { 2 } else { 0 };
         let t1:    i32 = if (f.filter_y[av1_fy_idx(hv, cr, 1, sidx)] & smask) != 0 { 1 } else { 0 };
         for t in 0..3 { f.filter_y[av1_fy_idx(hv, cr, t as! i32, sidx)] &= ~smask; }
-        let ntx = av1_imin(t2 + t1, tx_arr[tx_off + pos - p0]);
+        let ntx = imin(t2 + t1, tx_arr[tx_off + pos - p0]);
         f.filter_y[av1_fy_idx(hv, cr, ntx, sidx)] |= smask;
     }
 }
@@ -599,7 +595,7 @@ fn av1_fix_tile_axis_uv(f: Av1Filter&, hv: i32, cr: i32, p0: i32, p1: i32, lim: 
         let t1:    i32 = if (f.filter_uv[av1_fuv_idx(hv, cr, 1, sidx)] & smask) != 0 { 1 } else { 0 };
         f.filter_uv[av1_fuv_idx(hv, cr, 0, sidx)] &= ~smask;
         f.filter_uv[av1_fuv_idx(hv, cr, 1, sidx)] &= ~smask;
-        let ntx = av1_imin(t1, tx_arr[tx_off + pos - p0]);
+        let ntx = imin(t1, tx_arr[tx_off + pos - p0]);
         f.filter_uv[av1_fuv_idx(hv, cr, ntx, sidx)] |= smask;
     }
 }
@@ -721,18 +717,18 @@ fn av1_loopfilter_frame(
 ) {
     let lf_uv = has_uv && (hdr.lf.level_u != 0 || hdr.lf.level_v != 0);
     for sby in 0..sb128h {
-        let endy4 = av1_imin(32, ih4 - sby * 32);
+        let endy4 = imin(32, ih4 - sby * 32);
         for sbx in 0..sb128w {
-            let w4 = av1_imin(32, iw4 - sbx * 32);
+            let w4 = imin(32, iw4 - sbx * 32);
             let f = masks[sby * sb128w + sbx];
             av1_lf_filter_sb_cols_y(y, y_stride, lvl, b4_stride, f, lut, sbx, sby, w4, endy4);
             if lf_uv { av1_lf_filter_sb_uv(u, v, uv_stride, lvl, b4_stride, f, lut, sbx, sby, w4, endy4, ss_hor, ss_ver, false); }
         }
     }
     for sby in 0..sb128h {
-        let endy4 = av1_imin(32, ih4 - sby * 32);
+        let endy4 = imin(32, ih4 - sby * 32);
         for sbx in 0..sb128w {
-            let w4 = av1_imin(32, iw4 - sbx * 32);
+            let w4 = imin(32, iw4 - sbx * 32);
             let f = masks[sby * sb128w + sbx];
             av1_lf_filter_sb_rows_y(y, y_stride, lvl, b4_stride, f, lut, sbx, sby, endy4);
             if lf_uv { av1_lf_filter_sb_uv(u, v, uv_stride, lvl, b4_stride, f, lut, sbx, sby, w4, endy4, ss_hor, ss_ver, true); }
@@ -742,16 +738,9 @@ fn av1_loopfilter_frame(
 
 fn av1_cdef_constrain(diff: i32, threshold: i32, shift: i32) -> i32 {
     if threshold == 0 { return 0; }
-    let adiff = av1_iabs(diff);
-    let m = av1_imin(adiff, av1_imax(0, threshold - (adiff >> (shift as! u32))));
+    let adiff = iabs(diff);
+    let m = imin(adiff, imax(0, threshold - (adiff >> (shift as! u32))));
     return av1_apply_sign_i32(m, diff);
-}
-
-fn av1_cdef_ilog2(v_in: i32) -> i32 {
-    var v = v_in;
-    var r: i32 = 0;
-    while v > 1 { v >>= 1; r += 1; }
-    return r;
 }
 
 fn av1_cdef_padding(tmp: i16[:], src: const u8[:], stride: i64, x0: i32, y0: i32, bw: i32, bh: i32, pw: i32, ph: i32) {
@@ -775,8 +764,8 @@ fn av1_cdef_accum_tap(tmp: const i16[:], idx: i64, px: i32, tap: i32, thr: i32, 
     let p: i32 = tmp[idx];
     if p < 0 { return; }
     sum += tap * av1_cdef_constrain(p - px, thr, sh);
-    mn = av1_imin(mn, p);
-    mx = av1_imax(mx, p);
+    mn = imin(mn, p);
+    mx = imax(mx, p);
 }
 
 fn av1_cdef_filt_px_both(tmp: const i16[:], base: i64, px: i32, dir: i32, pri: i32, sec: i32, psh: i32, ssh: i32, ptap: i32) -> u8 {
@@ -798,7 +787,7 @@ fn av1_cdef_filt_px_both(tmp: const i16[:], base: i64, px: i32, dir: i32, pri: i
         av1_cdef_accum_tap(tmp, base - off3, px, sk, sec, ssh, sum, mn, mx);
     }
     let sign_fix: i32 = if sum < 0 { 1 } else { 0 };
-    return av1_iclip(px + ((sum - sign_fix + 8) >> 4), mn, mx) as! u8;
+    return iclip(px + ((sum - sign_fix + 8) >> 4), mn, mx) as! u8;
 }
 
 fn av1_cdef_filt_px_pri(tmp: const i16[:], base: i64, px: i32, dir: i32, pri: i32, psh: i32, ptap: i32) -> u8 {
@@ -851,11 +840,11 @@ fn av1_cdef_filter_block(
     if pri == 0 && sec == 0 { return; }
     var tmp: i16[144] = [0; 144];
     av1_cdef_padding(tmp[..], pre, stride, x0, y0, bw, bh, pw, ph);
-    let psh = if pri > 0 { av1_imax(0, damping - av1_cdef_ilog2(pri)) } else { 0 };
-    let ssh = if sec > 0 { av1_imax(0, damping - av1_cdef_ilog2(sec)) } else { 0 };
+    let psh = if pri > 0 { imax(0, damping - (floor_log2_u64(pri as! u64) as! i32)) } else { 0 };
+    let ssh = if sec > 0 { imax(0, damping - (floor_log2_u64(sec as! u64) as! i32)) } else { 0 };
     let ptap = 4 - (pri & 1);
-    let max_h = av1_imin(bh, ph - y0);
-    let max_w = av1_imin(bw, pw - x0);
+    let max_h = imin(bh, ph - y0);
+    let max_w = imin(bw, pw - x0);
     for row in 0..max_h {
         let doff = (y0 + row) * stride + x0;
         let toff: i64 = (row + 2) * 12 + 2;
@@ -932,7 +921,7 @@ fn av1_cdef_find_dir(src: const u8[:], off: i64, stride: i64, variance: i32&) ->
 fn av1_cdef_adjust_strength(strength: i32, variance: i32) -> i32 {
     if variance == 0 { return 0; }
     let v = variance >> 6;
-    let i = if v != 0 { av1_imin(av1_cdef_ilog2(v), 12) } else { 0 };
+    let i = if v > 0 { imin(floor_log2_u64(v as! u64) as! i32, 12) } else { 0 };
     return (strength * (4 + i) + 8) >> 4;
 }
 
@@ -1070,18 +1059,18 @@ fn av1_lr_pad_row(
 ) {
     let use_top = has_top && dy < 0;
     let use_bot = has_bot && dy >= stripe_h;
-    var ry: i32 = av1_iclip(y0 + dy, y0, y0 + stripe_h - 1);
+    var ry: i32 = iclip(y0 + dy, y0, y0 + stripe_h - 1);
     if use_top {
         ry = y0 + (if dy == -1 { -1 } else { -2 });
     } else if use_bot {
         let off: i32 = if dy == stripe_h { 0 } else { 1 };
-        ry = av1_imin(ph - 1, y0 + stripe_h + off);
+        ry = imin(ph - 1, y0 + stripe_h + off);
     }
     let use_lf = use_top || use_bot;
     let row_off = ry * stride;
     let xe = unit_w + 3;
     for dx in -3..xe {
-        let rx = av1_iclip(x0 + dx, 0, pw - 1);
+        let rx = iclip(x0 + dx, 0, pw - 1);
         tmp[toff + dx + 3] = if use_lf { post_lf[row_off + rx] } else { pre_lr[row_off + rx] };
     }
 }
@@ -1135,7 +1124,7 @@ fn av1_lr_wiener(sc: Av1LrScratch&, dst: u8[:], stride: i64, x0: i32, y0: i32, u
             for k in 0..7 {
                 s += (sc.tmp[off + i + k] as! i32) * p.fh[k];
             }
-            sc.hor[off + i] = av1_iclip((s + 4) >> 3, 0, 8191) as! u16;
+            sc.hor[off + i] = iclip((s + 4) >> 3, 0, 8191) as! u16;
         }
     }
     for j in 0..sh {
@@ -1271,9 +1260,9 @@ fn av1_lr_selfguided(sc: Av1LrScratch&, dst: i32[:], uw: i32, sh: i32, n: i32, s
         for i in -1..(uw + 1) {
             let a = sc.sumsq[roff + i];
             let b = sc.sum[roff + i];
-            let p: u64 = av1_imax(a * n - b * b, 0) as! u64;
+            let p: u64 = imax(a * n - b * b, 0) as! u64;
             let z: i32 = ((p * sp + 524288) >> 20) as! i32;
-            let x: u64 = AV1_SGR_X_BY_X[av1_imin(z, 255)];
+            let x: u64 = AV1_SGR_X_BY_X[imin(z, 255)];
             sc.sumsq[roff + i] = ((x * (b as! u64) * one_by_x + 2048) >> 12) as! i32;
             sc.sum[roff + i] = x as! i32;
         }
@@ -1349,7 +1338,7 @@ fn av1_lr_stripe(
     let p = av1_lr_build_params(lr_u);
     var cy = y0_in;
     let first_h: i32 = (if cy == 0 { 56 } else { 64 }) >> (ss_ver as! u32);
-    var sh = av1_imin(first_h, row_h - cy);
+    var sh = imin(first_h, row_h - cy);
     while sh > 0 && cy + sh <= row_h {
         let has_top = cy > 0;
         let has_bot = cy + sh < ph;
@@ -1361,7 +1350,7 @@ fn av1_lr_stripe(
         }
         cy += sh;
         let next_h: i32 = 64 >> (ss_ver as! u32);
-        sh = av1_imin(next_h, row_h - cy);
+        sh = imin(next_h, row_h - cy);
     }
 }
 
@@ -1430,7 +1419,7 @@ fn av1_lr_frame(
         let off_y:    i32 = (if sby > 0 { 8 } else { 0 }) >> (ss_ver as! u32);
         let not_last: i32 = if sby + 1 < sr_sbh { 1 } else { 0 };
         let next_y:   i32 = ((sby + 1) << sb_shift) >> (ss_ver as! u32);
-        let row_h = av1_imin(next_y - not_last * (8 >> (ss_ver as! u32)), ph);
+        let row_h = imin(next_y - not_last * (8 >> (ss_ver as! u32)), ph);
         let y_stripe: i32 = ((sby << sb_shift) >> (ss_ver as! u32)) - off_y;
         av1_lr_sbrow_plane(sc, dst_p, pre_p, post_lf_p, stride, y_stripe, pw, ph, row_h, plane, ss_hor, ss_ver, ulog2, sr_sb128w, lr_masks);
     }

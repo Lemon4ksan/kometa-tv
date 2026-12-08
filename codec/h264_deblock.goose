@@ -20,17 +20,10 @@ struct H264MbDeblockInfo {
     cbf_4x4_mask: u16  = 0, // Bit `(by * 4 + bx)` = 1 if 4x4 block has non-zero coded coeffs.
 }
 
-fn h264_clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
-    if v < lo { return lo; }
-    if v > hi { return hi; }
-    return v;
-}
-
 fn h264_abs_diff_u8(a: u8, b: u8) -> i32 {
     let ai: i32 = a;
     let bi: i32 = b;
-    let d = ai - bi;
-    return if d < 0 { -d } else { d };
+    return iabs(ai - bi);
 }
 
 // Filters one 1D tap perpendicular to an edge (`bS = 1..3`) using `step` (1=vertical, stride=horizontal).
@@ -65,12 +58,12 @@ fn h264_deblock_tap_normal(
     if is_luma {
         let p0q0_half = (p0 + q0 + 1) >> 1;
         if h264_abs_diff_u8(p2_u, p0_u) < beta {
-            let dp1 = h264_clamp_i32((p2 + p0q0_half - (p1 << 1)) >> 1, -tc0, tc0);
+            let dp1 = iclip((p2 + p0q0_half - (p1 << 1)) >> 1, -tc0, tc0);
             plane[edge - 2 * step] = clamp_u8(p1 + dp1);
             tc += 1;
         }
         if h264_abs_diff_u8(q2_u, q0_u) < beta {
-            let dq1 = h264_clamp_i32((q2 + p0q0_half - (q1 << 1)) >> 1, -tc0, tc0);
+            let dq1 = iclip((q2 + p0q0_half - (q1 << 1)) >> 1, -tc0, tc0);
             plane[edge + step] = clamp_u8(q1 + dq1);
             tc += 1;
         }
@@ -78,7 +71,7 @@ fn h264_deblock_tap_normal(
         tc += 1;
     }
 
-    let delta = h264_clamp_i32((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tc, tc);
+    let delta = iclip((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tc, tc);
     plane[edge - step] = clamp_u8(p0 + delta);
     plane[edge] = clamp_u8(q0 - delta);
 }
@@ -182,8 +175,8 @@ fn h264_deblock_edge_segments(
     is_luma: bool,
 ) {
     guard bs.len >= 4 else { return; }
-    let idx_a = h264_clamp_i32(qp_av + off_a, 0, 51);
-    let idx_b = h264_clamp_i32(qp_av + off_b, 0, 51);
+    let idx_a = iclip(qp_av + off_a, 0, 51);
+    let idx_b = iclip(qp_av + off_b, 0, 51);
     let alpha: i32 = H264_DEBLOCK_ALPHA[idx_a];
     let beta:  i32 = H264_DEBLOCK_BETA[idx_b];
     if alpha == 0 || beta == 0 { return; }

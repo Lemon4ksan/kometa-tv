@@ -131,8 +131,8 @@ fn av1_get_gmv_2d(gmv: const Av1WarpedParams&, bx4: i32, by4: i32, bw4: i32, bh4
     let shift: i32 = 16 - (3 - hp0);
     let rnd:   i32 = (1 << shift) >> 1;
     var res = Av1Mv {
-        x: (av1_apply_sign_i32(((av1_iabs(xc) + rnd) >> shift) << hp0, xc)) as! i16,
-        y: (av1_apply_sign_i32(((av1_iabs(yc) + rnd) >> shift) << hp0, yc)) as! i16,
+        x: (av1_apply_sign_i32(((iabs(xc) + rnd) >> shift) << hp0, xc)) as! i16,
+        y: (av1_apply_sign_i32(((iabs(yc) + rnd) >> shift) << hp0, yc)) as! i16,
     };
     if hdr.force_integer_mv { av1_fix_int_mv_precision(res); }
     return res;
@@ -188,8 +188,8 @@ fn av1_mv_projection(mv: Av1Mv, num: i32, den: i32) -> Av1Mv {
     let y = mv.y * frac;
     let x = mv.x * frac;
     return Av1Mv {
-        x: av1_iclip((x + 8192 + (x >> 31)) >> 14, -16383, 16383) as! i16,
-        y: av1_iclip((y + 8192 + (y >> 31)) >> 14, -16383, 16383) as! i16,
+        x: iclip((x + 8192 + (x >> 31)) >> 14, -16383, 16383) as! i16,
+        y: iclip((y + 8192 + (y >> 31)) >> 14, -16383, 16383) as! i16,
     };
 }
 
@@ -291,9 +291,9 @@ fn av1_scan_row(
     let first_bs = rf.r[row_off + bx4].bs as! i32;
     let cand_bw4 = AV1_BLOCK_DIMS[first_bs * 4] as! i32;
     let cand_bh4 = AV1_BLOCK_DIMS[first_bs * 4 + 1] as! i32;
-    var len = av1_imax(step, av1_imin(bw4, cand_bw4));
+    var len = imax(step, imin(bw4, cand_bw4));
     if bw4 <= cand_bw4 {
-        let weight = if bw4 == 1 { 2 } else { av1_imax(2, av1_imin(2 * max_rows, cand_bh4)) };
+        let weight = if bw4 == 1 { 2 } else { imax(2, imin(2 * max_rows, cand_bh4)) };
         av1_add_spatial_cand(mvstack, cnt, len * weight, rf.r[row_off + bx4], ref0, ref1, gmv0, gmv1, have_newmv, have_rows);
         return weight >> 1;
     }
@@ -304,7 +304,7 @@ fn av1_scan_row(
         x += len;
         if x >= w4 { return 1; }
         let bs = rf.r[row_off + (bx4 + x)].bs as! i32;
-        len = av1_imax(step, AV1_BLOCK_DIMS[bs * 4]);
+        len = imax(step, AV1_BLOCK_DIMS[bs * 4]);
     }
     return 1;
 }
@@ -331,9 +331,9 @@ fn av1_scan_col(
     let first_bs = first_b.bs as! i32;
     let cand_bw4 = AV1_BLOCK_DIMS[first_bs * 4] as! i32;
     let cand_bh4 = AV1_BLOCK_DIMS[first_bs * 4 + 1] as! i32;
-    var len = av1_imax(step, av1_imin(bh4, cand_bh4));
+    var len = imax(step, imin(bh4, cand_bh4));
     if bh4 <= cand_bh4 {
-        let weight = if bh4 == 1 { 2 } else { av1_imax(2, av1_imin(2 * max_cols, cand_bw4)) };
+        let weight = if bh4 == 1 { 2 } else { imax(2, imin(2 * max_cols, cand_bw4)) };
         av1_add_spatial_cand(mvstack, cnt, len * weight, first_b, ref0, ref1, gmv0, gmv1, have_newmv, have_cols);
         return weight >> 1;
     }
@@ -344,7 +344,7 @@ fn av1_scan_col(
         y += len;
         if y >= h4 { return 1; }
         let nxt_bs = rf.r[rt.r_off[base_y + y] + bx4].bs as! i32;
-        len = av1_imax(step, AV1_BLOCK_DIMS[nxt_bs * 4 + 1]);
+        len = imax(step, AV1_BLOCK_DIMS[nxt_bs * 4 + 1]);
     }
     return 1;
 }
@@ -366,8 +366,8 @@ fn av1_add_temporal_cand(
     av1_mv_fix_prec(rf.hp, rf.force_integer_mv, mv);
     if ref1 == -1 {
         if check_gmv {
-            let dx = av1_iabs(mv.x - tgmv0.x);
-            let dy = av1_iabs(mv.y - tgmv0.y);
+            let dx = iabs(mv.x - tgmv0.x);
+            let dy = iabs(mv.y - tgmv0.y);
             gmv_ctx = if (dx | dy) >= 16 { 1 } else { 0 };
         }
         av1_push_single_cand(mvstack, cnt, mv, weight);
@@ -499,11 +499,11 @@ fn av1_clamp_mvs(mvstack: Av1RefMvCand[:], cnt: i32, bx4: i32, by4: i32, bw4: i3
     let top = -(by4 + bh4 + 4) * 32;
     let bottom = (ih4 - by4 + 4) * 32;
     for n in 0..cnt {
-        mvstack[n].mv0.x = av1_iclip(mvstack[n].mv0.x, left, right) as! i16;
-        mvstack[n].mv0.y = av1_iclip(mvstack[n].mv0.y, top, bottom) as! i16;
+        mvstack[n].mv0.x = iclip(mvstack[n].mv0.x, left, right) as! i16;
+        mvstack[n].mv0.y = iclip(mvstack[n].mv0.y, top, bottom) as! i16;
         if is_comp {
-            mvstack[n].mv1.x = av1_iclip(mvstack[n].mv1.x, left, right) as! i16;
-            mvstack[n].mv1.y = av1_iclip(mvstack[n].mv1.y, top, bottom) as! i16;
+            mvstack[n].mv1.x = iclip(mvstack[n].mv1.x, left, right) as! i16;
+            mvstack[n].mv1.y = iclip(mvstack[n].mv1.y, top, bottom) as! i16;
         }
     }
 }
@@ -526,20 +526,20 @@ fn av1_find_temporal_corners(
     bh4:     i32,
     tgmv0:   Av1Mv,
 ) {
-    if av1_imin(bw4, bh4) < 2 || av1_imax(bw4, bh4) >= 16 { return; }
+    if imin(bw4, bh4) < 2 || imax(bw4, bh4) >= 16 { return; }
     let by8 = by4 >> 1;
     let bx8 = bx4 >> 1;
     let bh8 = bh4 >> 1;
     let bw8 = bw4 >> 1;
     let stride = rf.rp_stride;
     let row_off = ((by8 & 15) + bh8) * stride + bx8;
-    let max_y = av1_imin(rt.tile_row_end >> 1, (by8 & ~7) + 8);
+    let max_y = imin(rt.tile_row_end >> 1, (by8 & ~7) + 8);
     let has_bot = by8 + bh8 < max_y;
     var dummy: i32 = 0;
-    if has_bot && bx8 - 1 >= av1_imax(rt.tile_col_start >> 1, bx8 & ~7) {
+    if has_bot && bx8 - 1 >= imax(rt.tile_col_start >> 1, bx8 & ~7) {
         av1_add_temporal_cand(rf, mvstack, cnt, rf.rp_proj[row_off - 1], ref0, ref1, false, dummy, tgmv0, 2);
     }
-    if bx8 + bw8 < av1_imin(rt.tile_col_end >> 1, (bx8 & ~7) + 8) {
+    if bx8 + bw8 < imin(rt.tile_col_end >> 1, (bx8 & ~7) + 8) {
         if has_bot {
             av1_add_temporal_cand(rf, mvstack, cnt, rf.rp_proj[row_off + bw8], ref0, ref1, false, dummy, tgmv0, 2);
         }
@@ -602,8 +602,8 @@ fn av1_find_temporal_cands(
     let rbi_off = ((by4 >> 1) & 15) * stride + (bx4 >> 1);
     let step_h: i32 = if bw4 >= 16 { 2 } else { 1 };
     let step_v: i32 = if bh4 >= 16 { 2 } else { 1 };
-    let w8 = av1_imin((w4 + 1) >> 1, 8);
-    let h8 = av1_imin((h4 + 1) >> 1, 8);
+    let w8 = imin((w4 + 1) >> 1, 8);
+    let h8 = imin((h4 + 1) >> 1, 8);
     var run_rb = rf.rp_proj[rbi_off];
     var run_len: i32 = 1;
     var check_gmv = true;
@@ -620,10 +620,10 @@ fn av1_find_temporal_cands(
 
 fn av1_compute_mv_ctx(nearest_match: i32, ref_match_count: i32, have_newmv: i32) -> i32, i32 {
     if nearest_match == 0 {
-        return av1_imin(2, ref_match_count), if ref_match_count > 0 { 1 } else { 0 };
+        return imin(2, ref_match_count), if ref_match_count > 0 { 1 } else { 0 };
     }
     if nearest_match == 1 {
-        return av1_imin(ref_match_count * 3, 4), 3 - have_newmv;
+        return imin(ref_match_count * 3, 4), 3 - have_newmv;
     }
     return 5, 5 - have_newmv;
 }
@@ -781,7 +781,7 @@ fn av1_fill_extended_cands(
     has_top: bool,
     has_lft: bool,
 ) {
-    let sz4 = av1_imin(w4, h4);
+    let sz4 = imin(w4, h4);
     if ref1 > 0 {
         av1_fill_comp_ext(rf, rt, mvstack, cnt, ref0, ref1, tgmv0, tgmv1, bx4, by4, sz4, top_off, has_top, has_lft);
     } else {
@@ -794,9 +794,9 @@ fn av1_resolve_refmvs_ctx(is_comp: bool, refmv_ctx: i32, gmv_ctx: i32, newmv_ctx
         return (refmv_ctx << 4) | (gmv_ctx << 3) | newmv_ctx;
     }
     let k = refmv_ctx >> 1;
-    if k == 0 { return av1_imin(newmv_ctx, 1); }
-    if k == 1 { return 1 + av1_imin(newmv_ctx, 3); }
-    return av1_iclip(3 + newmv_ctx, 4, 7);
+    if k == 0 { return imin(newmv_ctx, 1); }
+    if k == 1 { return 1 + imin(newmv_ctx, 3); }
+    return iclip(3 + newmv_ctx, 4, 7);
 }
 
 fn av1_resolve_gmv_one(hdr: const Av1FrameHeader&, ref_i: i32, bx4: i32, by4: i32, bw4: i32, bh4: i32) -> Av1Mv, Av1Mv {
@@ -833,8 +833,8 @@ fn av1_scan_nearest_cands(
     have_row_mvs:  i32&,
     have_col_mvs:  i32&,
 ) {
-    max_rows = av1_imin((by4 - rt.tile_row_start + 1) >> 1, if bh4 > 1 { 3 } else { 2 });
-    max_cols = av1_imin((bx4 - rt.tile_col_start + 1) >> 1, if bw4 > 1 { 3 } else { 2 });
+    max_rows = imin((by4 - rt.tile_row_start + 1) >> 1, if bh4 > 1 { 3 } else { 2 });
+    max_cols = imin((bx4 - rt.tile_col_start + 1) >> 1, if bw4 > 1 { 3 } else { 2 });
     if by4 > rt.tile_row_start {
         top_off = rt.r_off[(by4 & 31) - 1 + 5];
         n_rows = av1_scan_row(rf, mvstack, cnt, ref0, ref1, gmv0, gmv1, top_off, bx4, bw4, w4, max_rows, if bw4 >= 16 { 4 } else { 1 }, have_newmv, have_row_mvs);
@@ -842,7 +842,7 @@ fn av1_scan_nearest_cands(
     if bx4 > rt.tile_col_start {
         n_cols = av1_scan_col(rf, rt, mvstack, cnt, ref0, ref1, gmv0, gmv1, (by4 & 31) + 5, bx4 - 1, bh4, h4, max_cols, if bh4 >= 16 { 4 } else { 1 }, have_newmv, have_col_mvs);
     }
-    let tr_ok = n_rows >= 0 && has_top_right && av1_imax(bw4, bh4) <= 16 && bw4 + bx4 < rt.tile_col_end;
+    let tr_ok = n_rows >= 0 && has_top_right && imax(bw4, bh4) <= 16 && bw4 + bx4 < rt.tile_col_end;
     if !tr_ok { return; }
     av1_add_spatial_cand(mvstack, cnt, 4, rf.r[top_off + (bx4 + bw4)], ref0, ref1, gmv0, gmv1, have_newmv, have_row_mvs);
 }
@@ -863,8 +863,8 @@ fn av1_refmvs_find(
 ) {
     let bw4 = AV1_BLOCK_DIMS[bs * 4] as! i32;
     let bh4 = AV1_BLOCK_DIMS[bs * 4 + 1] as! i32;
-    let w4 = av1_imin(av1_imin(bw4, 16), rt.tile_col_end - bx4);
-    let h4 = av1_imin(av1_imin(bh4, 16), rt.tile_row_end - by4);
+    let w4 = imin(imin(bw4, 16), rt.tile_col_end - bx4);
+    let h4 = imin(imin(bh4, 16), rt.tile_row_end - by4);
     let tgmv0, gmv0 = av1_resolve_gmv_one(hdr, ref0, bx4, by4, bw4, bh4);
     let tgmv1, gmv1 = av1_resolve_gmv_one(hdr, ref1, bx4, by4, bw4, bh4);
     cnt = 0;
@@ -898,7 +898,7 @@ fn av1_refmvs_tile_sbrow_init(
     let sbsz = rf.sbsz;
     let start_sby = row0 >> (if sbsz == 32 { 5 } else { 4 });
     if sby == start_sby {
-        for i in 0..32 { rt.r_off[5 + i] = (i as! i64) * rf.r_stride; }
+        for i in 0..32 { rt.r_off[5 + i] = i * rf.r_stride; }
         rt.r_off[0] = 32 * rf.r_stride; rt.r_off[1] = -1;
         rt.r_off[2] = 33 * rf.r_stride; rt.r_off[3] = -1;
         rt.r_off[4] = 34 * rf.r_stride;
@@ -908,9 +908,9 @@ fn av1_refmvs_tile_sbrow_init(
         let t4 = rt.r_off[4]; rt.r_off[4] = rt.r_off[36]; rt.r_off[36] = t4;
     }
     rt.tile_row_start = row0;
-    rt.tile_row_end = av1_imin(row1, rf.ih4);
+    rt.tile_row_end = imin(row1, rf.ih4);
     rt.tile_col_start = col0;
-    rt.tile_col_end = av1_imin(col1, rf.iw4);
+    rt.tile_col_end = imin(col1, rf.iw4);
 }
 
 fn av1_refmvs_splat_mv(rf: Av1RefMvFrame&, rt: const Av1RefMvTile&, rmv: const Av1RefMvBlock&, bx4: i32, by4: i32, bw4: i32, bh4: i32) {
@@ -924,8 +924,8 @@ fn av1_refmvs_splat_mv(rf: Av1RefMvFrame&, rt: const Av1RefMvTile&, rmv: const A
 }
 
 fn av1_refmvs_save_tmvs(rf: Av1RefMvFrame&, rt: const Av1RefMvTile&, col_start8: i32, col_end8_in: i32, row_start8: i32, row_end8_in: i32) {
-    let row_end8 = av1_imin(row_end8_in, rf.ih8);
-    let col_end8 = av1_imin(col_end8_in, rf.iw8);
+    let row_end8 = imin(row_end8_in, rf.ih8);
+    let col_end8 = imin(col_end8_in, rf.iw8);
     let stride = rf.rp_stride;
     let base = rf.cur_rp_slot * rf.rp_frame_len;
     let zero = Av1TempMvBlock { mv: av1_mv_zero(), ref_idx: 0 };
@@ -939,9 +939,9 @@ fn av1_refmvs_save_tmvs(rf: Av1RefMvFrame&, rt: const Av1RefMvTile&, col_start8:
             var tmv = zero;
             let r1 = cb.ref1 as! i32;
             let r0 = cb.ref0 as! i32;
-            if r1 > 0 && rf.mfmv_sign[r1 - 1] != 0 && (av1_iabs(cb.mv1.y) | av1_iabs(cb.mv1.x)) < 4096 {
+            if r1 > 0 && rf.mfmv_sign[r1 - 1] != 0 && (iabs(cb.mv1.y) | iabs(cb.mv1.x)) < 4096 {
                 tmv = Av1TempMvBlock { mv: cb.mv1, ref_idx: r1 as! u8 };
-            } else if r0 > 0 && rf.mfmv_sign[r0 - 1] != 0 && (av1_iabs(cb.mv0.y) | av1_iabs(cb.mv0.x)) < 4096 {
+            } else if r0 > 0 && rf.mfmv_sign[r0 - 1] != 0 && (iabs(cb.mv0.y) | iabs(cb.mv0.x)) < 4096 {
                 tmv = Av1TempMvBlock { mv: cb.mv0, ref_idx: r0 as! u8 };
             }
             for _ in 0..bw8 {
@@ -965,7 +965,7 @@ fn av1_skip_tmvs_run(rf: const Av1RefMvFrame&, r_row: i64, x_in: i32, col_end8i:
 
 fn av1_write_tmvs_cell(rf: Av1RefMvFrame&, pos: i64, x: i32, px: i32, col_start8: i32, col_end8: i32, b_mv: Av1Mv, ref2ref: i32) {
     let x_sb = x & ~7;
-    if px < av1_imax(x_sb - 8, col_start8) || px >= av1_imin(x_sb + 16, col_end8) { return; }
+    if px < imax(x_sb - 8, col_start8) || px >= imin(x_sb + 16, col_end8) { return; }
     rf.rp_proj[pos + px].mv = b_mv;
     rf.rp_proj[pos + px].ref_idx = ref2ref as! u8;
 }
@@ -1015,25 +1015,25 @@ fn av1_load_tmvs_row(
     row_end8:   i32,
 ) {
     let y_sb = y & ~7;
-    let y0 = av1_imax(y_sb, row_start8);
-    let y1 = av1_imin(y_sb + 8, row_end8);
-    let col_end8i = av1_imin(col_end8 + 8, rf.iw8);
+    let y0 = imax(y_sb, row_start8);
+    let y1 = imin(y_sb + 8, row_end8);
+    let col_end8i = imin(col_end8 + 8, rf.iw8);
     let r_row = ref_base + y * rf.rp_stride;
-    var x: i32 = av1_imax(col_start8 - 8, 0);
+    var x: i32 = imax(col_start8 - 8, 0);
     while x < col_end8i {
         let rb = rf.rp_pool[r_row + x];
         let b_ref = rb.ref_idx as! i32;
         let r2r = if b_ref > 0 { rf.mfmv_ref2ref[n * 7 + (b_ref - 1)] as! i32 } else { 0 };
         if b_ref == 0 || r2r == 0 { x += 1; continue; }
         let omv = av1_mv_projection(rb.mv, ref2cur, r2r);
-        let px = x + av1_apply_sign_i32(av1_iabs(omv.x) >> 6, omv.x ^ ref_sign);
-        let py = y + av1_apply_sign_i32(av1_iabs(omv.y) >> 6, omv.y ^ ref_sign);
+        let px = x + av1_apply_sign_i32(iabs(omv.x) >> 6, omv.x ^ ref_sign);
+        let py = y + av1_apply_sign_i32(iabs(omv.y) >> 6, omv.y ^ ref_sign);
         x = av1_load_tmvs_run(rf, r_row, x, px, py, y0, y1, col_start8, col_end8, col_end8i, b_ref, rb.mv, r2r);
     }
 }
 
 fn av1_refmvs_load_tmvs(rf: Av1RefMvFrame&, col_start8: i32, col_end8: i32, row_start8: i32, row_end8_in: i32) {
-    let row_end8 = av1_imin(row_end8_in, rf.ih8);
+    let row_end8 = imin(row_end8_in, rf.ih8);
     let stride = rf.rp_stride;
     let inv = Av1TempMvBlock { mv: av1_mv_invalid(), ref_idx: 0 };
     for y in row_start8..row_end8 {
@@ -1070,7 +1070,7 @@ fn av1_setup_ref_signs(
         let pdiff = av1_get_poc_diff(seq.order_hint_n_bits, rpoc, hdr.frame_offset);
         rf.sign_bias[i] = if pdiff > 0 { 1 } else { 0 };
         rf.mfmv_sign[i] = if pdiff < 0 { 1 } else { 0 };
-        rf.pocdiff[i] = av1_iclip(av1_get_poc_diff(seq.order_hint_n_bits, hdr.frame_offset, rpoc), -31, 31) as! i8;
+        rf.pocdiff[i] = iclip(av1_get_poc_diff(seq.order_hint_n_bits, hdr.frame_offset, rpoc), -31, 31) as! i8;
     }
 }
 
@@ -1107,7 +1107,7 @@ fn av1_setup_mfmv_proj(rf: Av1RefMvFrame&, seq: const Av1SequenceHeader&, hdr: c
     let slot = rf.ref_rp_slot[mi];
     let rpoc = refs[slot].frame_offset;
     let diff1 = av1_get_poc_diff(seq.order_hint_n_bits, rpoc, hdr.frame_offset);
-    if av1_iabs(diff1) > 31 {
+    if iabs(diff1) > 31 {
         rf.mfmv_ref2cur[n] = -32;
         return;
     }
@@ -1176,24 +1176,12 @@ fn av1_refmvs_init_frame(
 }
 
 fn av1_iclip_wmp(v: i32) -> i32 {
-    let cv = av1_iclip(v, -32768, 32767);
-    return av1_apply_sign_i32((av1_iabs(cv) + 32) >> 6, cv) << 6;
-}
-
-fn av1_ulog2_u64(v_in: u64) -> i32 {
-    var v = v_in;
-    var r: i32 = 0;
-    if v >= (1 << 32) { v >>= 32; r += 32; }
-    if v >= (1 << 16) { v >>= 16; r += 16; }
-    if v >= 256 { v >>= 8; r += 8; }
-    if v >= 16 { v >>= 4; r += 4; }
-    if v >= 4 { v >>= 2; r += 2; }
-    if v >= 2 { r += 1; }
-    return r;
+    let cv = iclip(v, -32768, 32767);
+    return av1_apply_sign_i32((iabs(cv) + 32) >> 6, cv) << 6;
 }
 
 fn av1_resolve_divisor(d: u64, shift: i32&) -> i32 {
-    let s = av1_ulog2_u64(d);
+    let s = floor_log2_u64(d) as! i32;
     let e = d - (1 << (s as! u32));
     let f = if s > 8 {
         (e + (1 << ((s - 9) as! u32))) >> ((s - 8) as! u32)
@@ -1204,40 +1192,36 @@ fn av1_resolve_divisor(d: u64, shift: i32&) -> i32 {
     return AV1_WARP_DIV_LUT[f as! i64];
 }
 
-fn av1_abs_i64(v: i64) -> i64 {
-    return if v < 0 { -v } else { v };
-}
-
 fn av1_get_shear_params(wm: Av1WarpedParams&) -> bool {
     if wm.matrix[2] <= 0 { return true; }
     wm.alpha = av1_iclip_wmp(wm.matrix[2] - 65536);
     wm.beta = av1_iclip_wmp(wm.matrix[3]);
     var shift: i32 = 0;
-    let d: u64 = av1_iabs(wm.matrix[2]) as! u64;
+    let d: u64 = iabs(wm.matrix[2]) as! u64;
     let y = av1_apply_sign_i32(av1_resolve_divisor(d, shift), wm.matrix[2]);
     let rnd: i64 = (1 << (shift as! u32)) >> 1;
     let v1:  i64 = (wm.matrix[4] as! i64) * 65536 * y;
-    let g_mag = ((av1_abs_i64(v1) + rnd) >> (shift as! u32)) as! i32;
+    let g_mag = ((iabs64(v1) + rnd) >> (shift as! u32)) as! i32;
     wm.gamma = av1_iclip_wmp(av1_apply_sign_i64(g_mag, v1));
     let v2: i64 = (wm.matrix[3] as! i64) * wm.matrix[4] * y;
-    let d_mag = ((av1_abs_i64(v2) + rnd) >> (shift as! u32)) as! i32;
+    let d_mag = ((iabs64(v2) + rnd) >> (shift as! u32)) as! i32;
     wm.delta = av1_iclip_wmp(wm.matrix[5] - av1_apply_sign_i64(d_mag, v2) - 65536);
-    return (4 * av1_iabs(wm.alpha) + 7 * av1_iabs(wm.beta) >= 65536) ||
-           (4 * av1_iabs(wm.gamma) + 4 * av1_iabs(wm.delta) >= 65536);
+    return (4 * iabs(wm.alpha) + 7 * iabs(wm.beta) >= 65536) ||
+           (4 * iabs(wm.gamma) + 4 * iabs(wm.delta) >= 65536);
 }
 
 fn av1_get_mult_shift(px: i64, idet: i32, shift: i32, mn: i32, mx: i32) -> i32 {
     let v1 = px * idet;
     let rnd: i64 = (1 << (shift as! u32)) >> 1;
-    let mag = ((av1_abs_i64(v1) + rnd) >> (shift as! u32)) as! i32;
-    return av1_iclip(av1_apply_sign_i64(mag, v1), mn, mx);
+    let mag = ((iabs64(v1) + rnd) >> (shift as! u32)) as! i32;
+    return iclip(av1_apply_sign_i64(mag, v1), mn, mx);
 }
 
 fn av1_set_affine_mv2d(bw4: i32, bh4: i32, mv: Av1Mv, wm: Av1WarpedParams&, bx4: i32, by4: i32) {
     let isuy = by4 * 4 + 2 * bh4 - 1;
     let isux = bx4 * 4 + 2 * bw4 - 1;
-    wm.matrix[0] = av1_iclip((mv.x as! i32) * 8192 - (isux * (wm.matrix[2] - 65536) + isuy * wm.matrix[3]), -8388608, 8388607);
-    wm.matrix[1] = av1_iclip((mv.y as! i32) * 8192 - (isux * wm.matrix[4] + isuy * (wm.matrix[5] - 65536)), -8388608, 8388607);
+    wm.matrix[0] = iclip((mv.x as! i32) * 8192 - (isux * (wm.matrix[2] - 65536) + isuy * wm.matrix[3]), -8388608, 8388607);
+    wm.matrix[1] = iclip((mv.y as! i32) * 8192 - (isux * wm.matrix[4] + isuy * (wm.matrix[5] - 65536)), -8388608, 8388607);
 }
 
 fn av1_find_affine_int(
@@ -1266,7 +1250,7 @@ fn av1_find_affine_int(
         let dy = out_y[i] - duy;
         let sx = in_x[i] - sux;
         let sy = in_y[i] - suy;
-        if av1_iabs(sx - dx) < 256 && av1_iabs(sy - dy) < 256 {
+        if iabs(sx - dx) < 256 && iabs(sy - dy) < 256 {
             a00 += ((sx * sx) >> 2) + sx * 2 + 8;
             a01 += ((sx * sy) >> 2) + sx + sy + 4;
             a11 += ((sy * sy) >> 2) + sy * 2 + 8;
@@ -1279,7 +1263,7 @@ fn av1_find_affine_int(
     let det: i64 = (a00 as! i64) * a11 - (a01 as! i64) * a01;
     if det == 0 { return true; }
     var shift: i32 = 0;
-    var idet = av1_apply_sign_i64(av1_resolve_divisor(av1_abs_i64(det) as! u64, shift), det);
+    var idet = av1_apply_sign_i64(av1_resolve_divisor(iabs64(det) as! u64, shift), det);
     shift -= 16;
     if shift < 0 { idet <<= (-shift) as! u32; shift = 0; }
     wm.matrix[2] = av1_get_mult_shift((a11 as! i64) * bx0 - (a01 as! i64) * bx1, idet, shift, 57345, 73727);

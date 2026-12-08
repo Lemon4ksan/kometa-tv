@@ -73,19 +73,9 @@ fn av1_br_read_uvlc(br: Av1BitReader&, src: const u8[:]) -> u64 {
     return val + ((1 as! u64) << (leading_zeros as! u64)) - 1;
 }
 
-fn av1_floor_log2_u64(v: u64) -> i64 {
-    var x = v;
-    var r: i64 = 0;
-    while x > 1 {
-        x >>= 1;
-        r += 1;
-    }
-    return r;
-}
-
 fn av1_br_read_ns(br: Av1BitReader&, src: const u8[:], n: u64) -> u64 {
     if n <= 1 { return 0; }
-    let w = av1_floor_log2_u64(n) + 1;
+    let w = floor_log2_u64(n) + 1;
     let m = ((1 as! u64) << (w as! u64)) - n;
     let v = av1_br_read_bits(br, src, w - 1);
     if v < m { return v; }
@@ -261,7 +251,7 @@ fn av1_msac_decode_bools(d: Av1MsacDecoder&, src: const u8[:], n: i64) -> i32 {
 
 fn av1_msac_decode_uniform(d: Av1MsacDecoder&, src: const u8[:], n: i32) -> i32 {
     if n <= 1 { return 0; }
-    let l = (av1_floor_log2_u64(n as! u64) + 1) as! i32;
+    let l = (floor_log2_u64(n as! u64) + 1) as! i32;
     let m = (1 << (l as! u32)) - n;
     let v = av1_msac_decode_bools(d, src, l - 1);
     if v < m { return v; }

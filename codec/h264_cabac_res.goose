@@ -5,14 +5,8 @@
 // Software implementation of ITU-T H.264; no patent licenses are implied or granted.
 namespace kometa_video;
 
-fn h264_clamp_i16(v: i32) -> i16 {
-    if v < -32768 { return -32768; }
-    if v > 32767 { return 32767; }
-    return v as! i16;
-}
-
 fn h264_levels_to_scan_i16(levels: const i32[:], scan: i16[:], n: i64) {
-    for k in n { scan[k] = h264_clamp_i16(levels[k]); }
+    for k in n { scan[k] = iclip(levels[k], -32768, 32767) as! i16; }
 }
 
 fn h264_cabac_res_luma_block(

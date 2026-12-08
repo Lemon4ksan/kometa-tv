@@ -453,7 +453,7 @@ fn av1_mc_scaled(
 }
 
 fn av1_warp_tap8_u8(src: const u8[:], off: i64, s: i64, tmx: i32) -> i32 {
-    let idx = av1_iclip(64 + ((tmx + 512) >> 10), 0, 192);
+    let idx = iclip(64 + ((tmx + 512) >> 10), 0, 192);
     let foff: i64 = idx * 8;
     return AV1_MC_WARP_FILTER[foff] * (src[off - 3 * s] as! i32) +
            AV1_MC_WARP_FILTER[foff + 1] * (src[off - 2 * s] as! i32) +
@@ -466,7 +466,7 @@ fn av1_warp_tap8_u8(src: const u8[:], off: i64, s: i64, tmx: i32) -> i32 {
 }
 
 fn av1_warp_tap8_i16(src: const i16[:], off: i64, s: i64, tmy: i32) -> i32 {
-    let idx = av1_iclip(64 + ((tmy + 512) >> 10), 0, 192);
+    let idx = iclip(64 + ((tmy + 512) >> 10), 0, 192);
     let foff: i64 = idx * 8;
     return AV1_MC_WARP_FILTER[foff] * (src[off - 3 * s] as! i32) +
            AV1_MC_WARP_FILTER[foff + 1] * (src[off - 2 * s] as! i32) +
@@ -592,8 +592,8 @@ fn av1_comp_w_mask_sub_row(
         let a1: i32 = t1[toff + x + 1];
         let b1: i32 = t2[toff + x + 1];
         let td1 = a1 - b1;
-        let m0 = av1_imin(38 + ((av1_iabs(td0) + 8) >> 8), 64);
-        let m1 = av1_imin(38 + ((av1_iabs(td1) + 8) >> 8), 64);
+        let m0 = imin(38 + ((iabs(td0) + 8) >> 8), 64);
+        let m1 = imin(38 + ((iabs(td1) + 8) >> 8), 64);
         dst[doff + x] = clamp_u8((td0 * m0 + b0 * 64 + 512) >> 10);
         dst[doff + x + 1] = clamp_u8((td1 * m1 + b1 * 64 + 512) >> 10);
         if !ss_ver {
@@ -632,7 +632,7 @@ fn av1_comp_w_mask(
                 let a: i32 = t1[toff + x];
                 let b: i32 = t2[toff + x];
                 let td = a - b;
-                let m0 = av1_imin(38 + ((av1_iabs(td) + 8) >> 8), 64);
+                let m0 = imin(38 + ((iabs(td) + 8) >> 8), 64);
                 dst[doff + x] = clamp_u8((td * m0 + b * 64 + 512) >> 10);
                 mask[moff + x] = m0 as! u8;
             }
@@ -705,13 +705,13 @@ fn av1_emu_edge(
     ref_off:    i64,
     ref_stride: i64,
 ) {
-    let ry = av1_iclip(y as! i32, 0, (ih - 1) as! i32);
-    let rx = av1_iclip(x as! i32, 0, (iw - 1) as! i32);
+    let ry = iclip64(y, 0, ih - 1);
+    let rx = iclip64(x, 0, iw - 1);
     var rbase: i64 = ref_off + ry * ref_stride + rx;
-    let left_ext:  i64 = av1_iclip((-x) as! i32, 0, (bw - 1) as! i32);
-    let right_ext: i64 = av1_iclip((x + bw - iw) as! i32, 0, (bw - 1) as! i32);
-    let top_ext:   i64 = av1_iclip((-y) as! i32, 0, (bh - 1) as! i32);
-    let bot_ext:   i64 = av1_iclip((y + bh - ih) as! i32, 0, (bh - 1) as! i32);
+    let left_ext:  i64 = iclip64(-x, 0, bw - 1);
+    let right_ext: i64 = iclip64(x + bw - iw, 0, bw - 1);
+    let top_ext:   i64 = iclip64(-y, 0, bh - 1);
+    let bot_ext:   i64 = iclip64(y + bh - ih, 0, bh - 1);
     let cw = bw - left_ext - right_ext;
     let ch = bh - top_ext - bot_ext;
     var blk = top_ext * dst_stride;
@@ -760,7 +760,7 @@ fn av1_superres_resize(
             let foff: i64 = (mx >> 8) * 8;
             var acc: i32 = 0;
             for k in 8 {
-                let cx = av1_iclip(sx - 3 + (k as! i32), 0, smax);
+                let cx = iclip(sx - 3 + (k as! i32), 0, smax);
                 acc += AV1_RESIZE_FILTER[foff + k] * (src[soff + cx] as! i32);
             }
             dst[doff + x] = clamp_u8((-acc + 64) >> 7);

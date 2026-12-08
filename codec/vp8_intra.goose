@@ -31,7 +31,7 @@ fn vp8_pred_tm(plane: u8[:], off: i64, stride: i64, n: i64) {
         let l: i32 = plane[ro - 1];
         for c in n {
             let a: i32 = plane[off - stride + c];
-            plane[ro + c] = vp8_clip_u8(l + a - tl);
+            plane[ro + c] = clamp_u8(l + a - tl);
         }
     }
 }
@@ -54,19 +54,6 @@ fn vp8_pred_dc(plane: u8[:], off: i64, stride: i64, n: i64) {
     }
 }
 
-fn avg2(a: u8, b: u8) -> u8 {
-    let ai: i32 = a;
-    let bi: i32 = b;
-    return ((ai + bi + 1) >> 1) as! u8;
-}
-
-fn avg3(a: u8, b: u8, c: u8) -> u8 {
-    let ai: i32 = a;
-    let bi: i32 = b;
-    let ci: i32 = c;
-    return ((ai + 2 * bi + ci + 2) >> 2) as! u8;
-}
-
 fn fill_4x4_cols(plane: u8[:], off: i64, stride: i64, v0: u8, v1: u8, v2: u8, v3: u8) {
     for r in 4 {
         let ro = off + r * stride;
@@ -87,10 +74,10 @@ fn write_4x4_row(plane: u8[:], ro: i64, v0: u8, v1: u8, v2: u8, v3: u8) {
 fn vp8_pred_b_ve(plane: u8[:], off: i64, stride: i64) {
     guard off >= stride + 1 && off + 3 * stride + 4 <= plane.len && off - stride + 4 < plane.len else { return; }
     let a = off - stride;
-    let p0 = avg3(plane[a - 1], plane[a], plane[a + 1]);
-    let p1 = avg3(plane[a], plane[a + 1], plane[a + 2]);
-    let p2 = avg3(plane[a + 1], plane[a + 2], plane[a + 3]);
-    let p3 = avg3(plane[a + 2], plane[a + 3], plane[a + 4]);
+    let p0 = avg3_u8(plane[a - 1], plane[a], plane[a + 1]);
+    let p1 = avg3_u8(plane[a], plane[a + 1], plane[a + 2]);
+    let p2 = avg3_u8(plane[a + 1], plane[a + 2], plane[a + 3]);
+    let p3 = avg3_u8(plane[a + 2], plane[a + 3], plane[a + 4]);
     fill_4x4_cols(plane, off, stride, p0, p1, p2, p3);
 }
 
@@ -101,10 +88,10 @@ fn vp8_pred_b_he(plane: u8[:], off: i64, stride: i64) {
     let l2 = plane[off + stride - 1];
     let l3 = plane[off + 2 * stride - 1];
     let l4 = plane[off + 3 * stride - 1];
-    let p0 = avg3(l0, l1, l2);
-    let p1 = avg3(l1, l2, l3);
-    let p2 = avg3(l2, l3, l4);
-    let p3 = avg3(l3, l4, l4);
+    let p0 = avg3_u8(l0, l1, l2);
+    let p1 = avg3_u8(l1, l2, l3);
+    let p2 = avg3_u8(l2, l3, l4);
+    let p3 = avg3_u8(l3, l4, l4);
     write_4x4_row(plane, off, p0, p0, p0, p0);
     write_4x4_row(plane, off + stride, p1, p1, p1, p1);
     write_4x4_row(plane, off + 2 * stride, p2, p2, p2, p2);
@@ -116,13 +103,13 @@ fn vp8_pred_b_ld(plane: u8[:], off: i64, stride: i64) {
         return;
     }
     let a = off - stride;
-    let p0 = avg3(plane[a], plane[a + 1], plane[a + 2]);
-    let p1 = avg3(plane[a + 1], plane[a + 2], plane[a + 3]);
-    let p2 = avg3(plane[a + 2], plane[a + 3], plane[a + 4]);
-    let p3 = avg3(plane[a + 3], plane[a + 4], plane[a + 5]);
-    let p4 = avg3(plane[a + 4], plane[a + 5], plane[a + 6]);
-    let p5 = avg3(plane[a + 5], plane[a + 6], plane[a + 7]);
-    let p6 = avg3(plane[a + 6], plane[a + 7], plane[a + 7]);
+    let p0 = avg3_u8(plane[a], plane[a + 1], plane[a + 2]);
+    let p1 = avg3_u8(plane[a + 1], plane[a + 2], plane[a + 3]);
+    let p2 = avg3_u8(plane[a + 2], plane[a + 3], plane[a + 4]);
+    let p3 = avg3_u8(plane[a + 3], plane[a + 4], plane[a + 5]);
+    let p4 = avg3_u8(plane[a + 4], plane[a + 5], plane[a + 6]);
+    let p5 = avg3_u8(plane[a + 5], plane[a + 6], plane[a + 7]);
+    let p6 = avg3_u8(plane[a + 6], plane[a + 7], plane[a + 7]);
     write_4x4_row(plane, off, p0, p1, p2, p3);
     write_4x4_row(plane, off + stride, p1, p2, p3, p4);
     write_4x4_row(plane, off + 2 * stride, p2, p3, p4, p5);
@@ -137,13 +124,13 @@ fn vp8_pred_b_rd(plane: u8[:], off: i64, stride: i64) {
     let l2 = plane[off + 2 * stride - 1];
     let l3 = plane[off + 3 * stride - 1];
     let tl = plane[a - 1];
-    let p0 = avg3(l0, tl, plane[a]);
-    let p1 = avg3(tl, plane[a], plane[a + 1]);
-    let p2 = avg3(plane[a], plane[a + 1], plane[a + 2]);
-    let p3 = avg3(plane[a + 1], plane[a + 2], plane[a + 3]);
-    let p4 = avg3(l1, l0, tl);
-    let p5 = avg3(l2, l1, l0);
-    let p6 = avg3(l3, l2, l1);
+    let p0 = avg3_u8(l0, tl, plane[a]);
+    let p1 = avg3_u8(tl, plane[a], plane[a + 1]);
+    let p2 = avg3_u8(plane[a], plane[a + 1], plane[a + 2]);
+    let p3 = avg3_u8(plane[a + 1], plane[a + 2], plane[a + 3]);
+    let p4 = avg3_u8(l1, l0, tl);
+    let p5 = avg3_u8(l2, l1, l0);
+    let p6 = avg3_u8(l3, l2, l1);
     write_4x4_row(plane, off, p0, p1, p2, p3);
     write_4x4_row(plane, off + stride, p4, p0, p1, p2);
     write_4x4_row(plane, off + 2 * stride, p5, p4, p0, p1);
@@ -157,16 +144,16 @@ fn vp8_pred_b_vr(plane: u8[:], off: i64, stride: i64) {
     let l0 = plane[off - 1];
     let l1 = plane[off + stride - 1];
     let l2 = plane[off + 2 * stride - 1];
-    let p0 = avg2(tl, plane[a]);
-    let p1 = avg2(plane[a], plane[a + 1]);
-    let p2 = avg2(plane[a + 1], plane[a + 2]);
-    let p3 = avg2(plane[a + 2], plane[a + 3]);
-    let p4 = avg3(l0, tl, plane[a]);
-    let p5 = avg3(tl, plane[a], plane[a + 1]);
-    let p6 = avg3(plane[a], plane[a + 1], plane[a + 2]);
-    let p7 = avg3(plane[a + 1], plane[a + 2], plane[a + 3]);
-    let p8 = avg3(l1, l0, tl);
-    let p9 = avg3(l2, l1, l0);
+    let p0 = avg2_u8(tl, plane[a]);
+    let p1 = avg2_u8(plane[a], plane[a + 1]);
+    let p2 = avg2_u8(plane[a + 1], plane[a + 2]);
+    let p3 = avg2_u8(plane[a + 2], plane[a + 3]);
+    let p4 = avg3_u8(l0, tl, plane[a]);
+    let p5 = avg3_u8(tl, plane[a], plane[a + 1]);
+    let p6 = avg3_u8(plane[a], plane[a + 1], plane[a + 2]);
+    let p7 = avg3_u8(plane[a + 1], plane[a + 2], plane[a + 3]);
+    let p8 = avg3_u8(l1, l0, tl);
+    let p9 = avg3_u8(l2, l1, l0);
     write_4x4_row(plane, off, p0, p1, p2, p3);
     write_4x4_row(plane, off + stride, p4, p5, p6, p7);
     write_4x4_row(plane, off + 2 * stride, p8, p0, p1, p2);
@@ -178,16 +165,16 @@ fn vp8_pred_b_vl(plane: u8[:], off: i64, stride: i64) {
         return;
     }
     let a = off - stride;
-    let p0 = avg2(plane[a], plane[a + 1]);
-    let p1 = avg2(plane[a + 1], plane[a + 2]);
-    let p2 = avg2(plane[a + 2], plane[a + 3]);
-    let p3 = avg2(plane[a + 3], plane[a + 4]);
-    let p4 = avg3(plane[a], plane[a + 1], plane[a + 2]);
-    let p5 = avg3(plane[a + 1], plane[a + 2], plane[a + 3]);
-    let p6 = avg3(plane[a + 2], plane[a + 3], plane[a + 4]);
-    let p7 = avg3(plane[a + 3], plane[a + 4], plane[a + 5]);
-    let p8 = avg3(plane[a + 4], plane[a + 5], plane[a + 6]);
-    let p9 = avg3(plane[a + 5], plane[a + 6], plane[a + 7]);
+    let p0 = avg2_u8(plane[a], plane[a + 1]);
+    let p1 = avg2_u8(plane[a + 1], plane[a + 2]);
+    let p2 = avg2_u8(plane[a + 2], plane[a + 3]);
+    let p3 = avg2_u8(plane[a + 3], plane[a + 4]);
+    let p4 = avg3_u8(plane[a], plane[a + 1], plane[a + 2]);
+    let p5 = avg3_u8(plane[a + 1], plane[a + 2], plane[a + 3]);
+    let p6 = avg3_u8(plane[a + 2], plane[a + 3], plane[a + 4]);
+    let p7 = avg3_u8(plane[a + 3], plane[a + 4], plane[a + 5]);
+    let p8 = avg3_u8(plane[a + 4], plane[a + 5], plane[a + 6]);
+    let p9 = avg3_u8(plane[a + 5], plane[a + 6], plane[a + 7]);
     write_4x4_row(plane, off, p0, p1, p2, p3);
     write_4x4_row(plane, off + stride, p4, p5, p6, p7);
     write_4x4_row(plane, off + 2 * stride, p1, p2, p3, p8);
@@ -202,16 +189,16 @@ fn vp8_pred_b_hd(plane: u8[:], off: i64, stride: i64) {
     let l1 = plane[off + stride - 1];
     let l2 = plane[off + 2 * stride - 1];
     let l3 = plane[off + 3 * stride - 1];
-    let p0 = avg2(l0, tl);
-    let p1 = avg3(l0, tl, plane[a]);
-    let p2 = avg3(tl, plane[a], plane[a + 1]);
-    let p3 = avg3(plane[a], plane[a + 1], plane[a + 2]);
-    let p4 = avg2(l1, l0);
-    let p5 = avg3(l1, l0, tl);
-    let p6 = avg2(l2, l1);
-    let p7 = avg3(l2, l1, l0);
-    let p8 = avg2(l3, l2);
-    let p9 = avg3(l3, l2, l1);
+    let p0 = avg2_u8(l0, tl);
+    let p1 = avg3_u8(l0, tl, plane[a]);
+    let p2 = avg3_u8(tl, plane[a], plane[a + 1]);
+    let p3 = avg3_u8(plane[a], plane[a + 1], plane[a + 2]);
+    let p4 = avg2_u8(l1, l0);
+    let p5 = avg3_u8(l1, l0, tl);
+    let p6 = avg2_u8(l2, l1);
+    let p7 = avg3_u8(l2, l1, l0);
+    let p8 = avg2_u8(l3, l2);
+    let p9 = avg3_u8(l3, l2, l1);
     write_4x4_row(plane, off, p0, p1, p2, p3);
     write_4x4_row(plane, off + stride, p4, p5, p0, p1);
     write_4x4_row(plane, off + 2 * stride, p6, p7, p4, p5);
@@ -224,12 +211,12 @@ fn vp8_pred_b_hu(plane: u8[:], off: i64, stride: i64) {
     let l1 = plane[off + stride - 1];
     let l2 = plane[off + 2 * stride - 1];
     let l3 = plane[off + 3 * stride - 1];
-    let p0 = avg2(l0, l1);
-    let p1 = avg3(l0, l1, l2);
-    let p2 = avg2(l1, l2);
-    let p3 = avg3(l1, l2, l3);
-    let p4 = avg2(l2, l3);
-    let p5 = avg3(l2, l3, l3);
+    let p0 = avg2_u8(l0, l1);
+    let p1 = avg3_u8(l0, l1, l2);
+    let p2 = avg2_u8(l1, l2);
+    let p3 = avg3_u8(l1, l2, l3);
+    let p4 = avg2_u8(l2, l3);
+    let p5 = avg3_u8(l2, l3, l3);
     write_4x4_row(plane, off, p0, p1, p2, p3);
     write_4x4_row(plane, off + stride, p2, p3, p4, p5);
     write_4x4_row(plane, off + 2 * stride, p4, p5, l3, l3);

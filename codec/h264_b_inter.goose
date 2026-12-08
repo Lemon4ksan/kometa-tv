@@ -13,16 +13,6 @@ struct H264BDirectBase {
     direct_zero: bool   = false,
 }
 
-fn h264_b_clip_i32(v: i32, lo: i32, hi: i32) -> i32 {
-    if v < lo { return lo; }
-    if v > hi { return hi; }
-    return v;
-}
-
-fn h264_b_abs_i32(v: i32) -> i32 {
-    return if v < 0 { -v } else { v };
-}
-
 fn h264_b_slot_uid(dpb: const H264Dpb&, slot: i32) -> i32 {
     let s: i64 = slot;
     guard s >= 0 && s < dpb.num_slots else { return -1; }
@@ -44,11 +34,11 @@ fn h264_b_implicit_weights(dpb: const H264Dpb&, cur_poc: i32, s0: i32, s1: i32) 
     }
     let poc0 = dpb.slots[s0].poc;
     let poc1 = dpb.slots[s1].poc;
-    let td = h264_b_clip_i32(poc1 - poc0, -128, 127);
+    let td = iclip(poc1 - poc0, -128, 127);
     if td == 0 { return 32, 32; }
-    let tb = h264_b_clip_i32(cur_poc - poc0, -128, 127);
-    let tx: i32 = (16384 + (h264_b_abs_i32(td) / 2)) / td;
-    let dist_scale = h264_b_clip_i32((tb * tx + 32) >> 6, -1024, 1023);
+    let tb = iclip(cur_poc - poc0, -128, 127);
+    let tx: i32 = (16384 + (iabs(td) / 2)) / td;
+    let dist_scale = iclip((tb * tx + 32) >> 6, -1024, 1023);
     let w1 = dist_scale >> 2;
     if w1 < -64 || w1 > 128 { return 32, 32; }
     return 64 - w1, w1;
@@ -526,13 +516,13 @@ fn h264_b_temporal_block(
         return H264Mv { x: cm.x, y: cm.y, ref_idx: r0, ref_id: -1 }, H264Mv { x: 0, y: 0, ref_idx: 0, ref_id: -1 };
     }
 
-    let tb = h264_b_clip_i32(cur_poc - poc_0, -128, 127);
-    let td = h264_b_clip_i32(poc_col - poc_0, -128, 127);
+    let tb = iclip(cur_poc - poc_0, -128, 127);
+    let td = iclip(poc_col - poc_0, -128, 127);
     if td == 0 {
         return H264Mv { x: cm.x, y: cm.y, ref_idx: r0, ref_id: -1 }, H264Mv { x: 0, y: 0, ref_idx: 0, ref_id: -1 };
     }
-    let tx: i32 = (16384 + (h264_b_abs_i32(td) / 2)) / td;
-    let dist_scale = h264_b_clip_i32((tb * tx + 32) >> 6, -1024, 1023);
+    let tx: i32 = (16384 + (iabs(td) / 2)) / td;
+    let dist_scale = iclip((tb * tx + 32) >> 6, -1024, 1023);
     let cx: i32 = cm.x;
     let cy: i32 = cm.y;
     let m0x = ((dist_scale * cx + 128) >> 8) as! i16;

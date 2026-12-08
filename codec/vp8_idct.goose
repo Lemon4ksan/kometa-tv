@@ -6,12 +6,6 @@ namespace kometa_video;
 const VP8_COSPI8SQRT2MINUS1: i32 = 20091;
 const VP8_SINPI8SQRT2:       i32 = 35468;
 
-fn vp8_clip_u8(v: i32) -> u8 {
-    if v <= 0 { return 0; }
-    if v >= 255 { return 255; }
-    return v as! u8;
-}
-
 // RFC 6386 Section 14.3 4x4 Walsh-Hadamard inverse transform on Y2 DC coefficients.
 fn vp8_walsh4x4(input: const i16[:], out: i16[:]) {
     guard input.len >= 16 && out.len >= 16 else { return; }
@@ -102,10 +96,10 @@ fn vp8_idct_add(
         let p1: i32 = pred[po + 1];
         let p2: i32 = pred[po + 2];
         let p3: i32 = pred[po + 3];
-        recon[ro] = vp8_clip_u8(p0 + ((a1 + d1 + 4) >> 3));
-        recon[ro + 1] = vp8_clip_u8(p1 + ((b1 + c1 + 4) >> 3));
-        recon[ro + 2] = vp8_clip_u8(p2 + ((b1 - c1 + 4) >> 3));
-        recon[ro + 3] = vp8_clip_u8(p3 + ((a1 - d1 + 4) >> 3));
+        recon[ro] = clamp_u8(p0 + ((a1 + d1 + 4) >> 3));
+        recon[ro + 1] = clamp_u8(p1 + ((b1 + c1 + 4) >> 3));
+        recon[ro + 2] = clamp_u8(p2 + ((b1 - c1 + 4) >> 3));
+        recon[ro + 3] = clamp_u8(p3 + ((a1 - d1 + 4) >> 3));
     }
 }
 
@@ -129,7 +123,7 @@ fn vp8_dc_only_add(
         let po = pred_off + row * stride;
         for col in 4 {
             let p: i32 = pred[po + col];
-            recon[ro + col] = vp8_clip_u8(p + diff);
+            recon[ro + col] = clamp_u8(p + diff);
         }
     }
 }

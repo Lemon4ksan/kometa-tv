@@ -96,7 +96,7 @@ fn vp8_sixtap_horiz_rows(
             let p = soff + c;
             let sum = (src[p - 2] * f0) + (src[p - 1] * f1) + (src[p] * f2) +
                 (src[p + 1] * f3) + (src[p + 2] * f4) + (src[p + 3] * f5) + 64;
-            dst[doff + c] = vp8_clip_u8(sum >> 7);
+            dst[doff + c] = clamp_u8(sum >> 7);
         }
     }
 }
@@ -130,7 +130,7 @@ fn vp8_sixtap_vert_4x4(
             let p = soff + c;
             let sum = (src[p - s2] * f0) + (src[p - src_stride] * f1) + (src[p] * f2) +
                 (src[p + src_stride] * f3) + (src[p + s2] * f4) + (src[p + s3] * f5) + 64;
-            dst[doff + c] = vp8_clip_u8(sum >> 7);
+            dst[doff + c] = clamp_u8(sum >> 7);
         }
     }
 }
@@ -169,12 +169,6 @@ fn vp8_filter_block_4x4(
     vp8_sixtap_vert_4x4(dst, dst_off, dst_stride, tmp[..], 8, 4, fy, filters);
 }
 
-fn vp8_clamp_coord(v: i64, hi: i64) -> i64 {
-    if v < 0 { return 0; }
-    if v > hi { return hi; }
-    return v;
-}
-
 // Replicate frame edge pixels into a 9x9 scratch patch for out-of-frame motion vectors.
 fn vp8_build_mc_border_9x9(
     emul:      u8[:],
@@ -190,11 +184,11 @@ fn vp8_build_mc_border_9x9(
         return;
     }
     for r in 9 {
-        let cy = vp8_clamp_coord(ry - 2 + r, max_y);
+        let cy = iclip64(ry - 2 + r, 0, max_y);
         let row_off = view.origin + cy * view.stride;
         let erow = r * 9;
         for c in 9 {
-            let cx = vp8_clamp_coord(rx - 2 + c, max_x);
+            let cx = iclip64(rx - 2 + c, 0, max_x);
             emul[erow + c] = ref_plane[row_off + cx];
         }
     }

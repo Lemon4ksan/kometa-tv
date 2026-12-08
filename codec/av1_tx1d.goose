@@ -9,12 +9,6 @@ const AV1_TX1D_ADST:     i32 = 1;
 const AV1_TX1D_FLIPADST: i32 = 2;
 const AV1_TX1D_IDENTITY: i32 = 3;
 
-fn av1_iclip(v: i32, mn: i32, mx: i32) -> i32 {
-    if v < mn { return mn; }
-    if v > mx { return mx; }
-    return v;
-}
-
 fn av1_dct4_1d_core(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, tx64: bool) {
     let in0 = c[off];
     let in1 = c[off + s];
@@ -35,10 +29,10 @@ fn av1_dct4_1d_core(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, tx64: bool) {
         t2 = ((in1 * 1567 - in3 * (3784 - 4096) + 2048) >> 12) - in3;
         t3 = ((in1 * (3784 - 4096) + in3 * 1567 + 2048) >> 12) + in1;
     }
-    c[off] = av1_iclip(t0 + t3, mn, mx);
-    c[off + s] = av1_iclip(t1 + t2, mn, mx);
-    c[off + 2 * s] = av1_iclip(t1 - t2, mn, mx);
-    c[off + 3 * s] = av1_iclip(t0 - t3, mn, mx);
+    c[off] = iclip(t0 + t3, mn, mx);
+    c[off + s] = iclip(t1 + t2, mn, mx);
+    c[off + 2 * s] = iclip(t1 - t2, mn, mx);
+    c[off + 3 * s] = iclip(t0 - t3, mn, mx);
 }
 
 fn av1_dct8_1d_core(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, tx64: bool) {
@@ -62,24 +56,24 @@ fn av1_dct8_1d_core(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, tx64: bool) {
         t6a = (in5 * 1138 + in3 * 1703 + 1024) >> 11;
         t7a = ((in1 * (4017 - 4096) + in7 * 799 + 2048) >> 12) + in1;
     }
-    let t4 = av1_iclip(t4a + t5a, mn, mx);
-    let t5d = av1_iclip(t4a - t5a, mn, mx);
-    let t7 = av1_iclip(t7a + t6a, mn, mx);
-    let t6d = av1_iclip(t7a - t6a, mn, mx);
+    let t4 = iclip(t4a + t5a, mn, mx);
+    let t5d = iclip(t4a - t5a, mn, mx);
+    let t7 = iclip(t7a + t6a, mn, mx);
+    let t6d = iclip(t7a - t6a, mn, mx);
     let t5 = ((t6d - t5d) * 181 + 128) >> 8;
     let t6 = ((t6d + t5d) * 181 + 128) >> 8;
     let t0 = c[off];
     let t1 = c[off + 2 * s];
     let t2 = c[off + 4 * s];
     let t3 = c[off + 6 * s];
-    c[off] = av1_iclip(t0 + t7, mn, mx);
-    c[off + s] = av1_iclip(t1 + t6, mn, mx);
-    c[off + 2 * s] = av1_iclip(t2 + t5, mn, mx);
-    c[off + 3 * s] = av1_iclip(t3 + t4, mn, mx);
-    c[off + 4 * s] = av1_iclip(t3 - t4, mn, mx);
-    c[off + 5 * s] = av1_iclip(t2 - t5, mn, mx);
-    c[off + 6 * s] = av1_iclip(t1 - t6, mn, mx);
-    c[off + 7 * s] = av1_iclip(t0 - t7, mn, mx);
+    c[off] = iclip(t0 + t7, mn, mx);
+    c[off + s] = iclip(t1 + t6, mn, mx);
+    c[off + 2 * s] = iclip(t2 + t5, mn, mx);
+    c[off + 3 * s] = iclip(t3 + t4, mn, mx);
+    c[off + 4 * s] = iclip(t3 - t4, mn, mx);
+    c[off + 5 * s] = iclip(t2 - t5, mn, mx);
+    c[off + 6 * s] = iclip(t1 - t6, mn, mx);
+    c[off + 7 * s] = iclip(t0 - t7, mn, mx);
 }
 
 fn av1_dct16_1d_core(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, tx64: bool) {
@@ -119,26 +113,26 @@ fn av1_dct16_1d_core(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, tx64: bool) 
         t14a = (in9 * 1299 + in7 * 1583 + 1024) >> 11;
         t15a = ((in1 * (4076 - 4096) + in15 * 401 + 2048) >> 12) + in1;
     }
-    var t8 = av1_iclip(t8a + t9a, mn, mx);
-    var t9 = av1_iclip(t8a - t9a, mn, mx);
-    var t10 = av1_iclip(t11a - t10a, mn, mx);
-    var t11 = av1_iclip(t11a + t10a, mn, mx);
-    var t12 = av1_iclip(t12a + t13a, mn, mx);
-    var t13 = av1_iclip(t12a - t13a, mn, mx);
-    var t14 = av1_iclip(t15a - t14a, mn, mx);
-    var t15 = av1_iclip(t15a + t14a, mn, mx);
+    var t8 = iclip(t8a + t9a, mn, mx);
+    var t9 = iclip(t8a - t9a, mn, mx);
+    var t10 = iclip(t11a - t10a, mn, mx);
+    var t11 = iclip(t11a + t10a, mn, mx);
+    var t12 = iclip(t12a + t13a, mn, mx);
+    var t13 = iclip(t12a - t13a, mn, mx);
+    var t14 = iclip(t15a - t14a, mn, mx);
+    var t15 = iclip(t15a + t14a, mn, mx);
     t9a = ((t14 * 1567 - t9 * (3784 - 4096) + 2048) >> 12) - t9;
     t14a = ((t14 * (3784 - 4096) + t9 * 1567 + 2048) >> 12) + t14;
     t10a = ((-(t13 * (3784 - 4096) + t10 * 1567) + 2048) >> 12) - t13;
     t13a = ((t13 * 1567 - t10 * (3784 - 4096) + 2048) >> 12) - t10;
-    t8a = av1_iclip(t8 + t11, mn, mx);
-    t9 = av1_iclip(t9a + t10a, mn, mx);
-    t10 = av1_iclip(t9a - t10a, mn, mx);
-    t11a = av1_iclip(t8 - t11, mn, mx);
-    t12a = av1_iclip(t15 - t12, mn, mx);
-    t13 = av1_iclip(t14a - t13a, mn, mx);
-    t14 = av1_iclip(t14a + t13a, mn, mx);
-    t15a = av1_iclip(t15 + t12, mn, mx);
+    t8a = iclip(t8 + t11, mn, mx);
+    t9 = iclip(t9a + t10a, mn, mx);
+    t10 = iclip(t9a - t10a, mn, mx);
+    t11a = iclip(t8 - t11, mn, mx);
+    t12a = iclip(t15 - t12, mn, mx);
+    t13 = iclip(t14a - t13a, mn, mx);
+    t14 = iclip(t14a + t13a, mn, mx);
+    t15a = iclip(t15 + t12, mn, mx);
     t10a = ((t13 - t10) * 181 + 128) >> 8;
     t13a = ((t13 + t10) * 181 + 128) >> 8;
     t11 = ((t12a - t11a) * 181 + 128) >> 8;
@@ -151,22 +145,22 @@ fn av1_dct16_1d_core(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, tx64: bool) 
     let t5 = c[off + 10 * s];
     let t6 = c[off + 12 * s];
     let t7 = c[off + 14 * s];
-    c[off] = av1_iclip(t0 + t15a, mn, mx);
-    c[off + s] = av1_iclip(t1 + t14, mn, mx);
-    c[off + 2 * s] = av1_iclip(t2 + t13a, mn, mx);
-    c[off + 3 * s] = av1_iclip(t3 + t12, mn, mx);
-    c[off + 4 * s] = av1_iclip(t4 + t11, mn, mx);
-    c[off + 5 * s] = av1_iclip(t5 + t10a, mn, mx);
-    c[off + 6 * s] = av1_iclip(t6 + t9, mn, mx);
-    c[off + 7 * s] = av1_iclip(t7 + t8a, mn, mx);
-    c[off + 8 * s] = av1_iclip(t7 - t8a, mn, mx);
-    c[off + 9 * s] = av1_iclip(t6 - t9, mn, mx);
-    c[off + 10 * s] = av1_iclip(t5 - t10a, mn, mx);
-    c[off + 11 * s] = av1_iclip(t4 - t11, mn, mx);
-    c[off + 12 * s] = av1_iclip(t3 - t12, mn, mx);
-    c[off + 13 * s] = av1_iclip(t2 - t13a, mn, mx);
-    c[off + 14 * s] = av1_iclip(t1 - t14, mn, mx);
-    c[off + 15 * s] = av1_iclip(t0 - t15a, mn, mx);
+    c[off] = iclip(t0 + t15a, mn, mx);
+    c[off + s] = iclip(t1 + t14, mn, mx);
+    c[off + 2 * s] = iclip(t2 + t13a, mn, mx);
+    c[off + 3 * s] = iclip(t3 + t12, mn, mx);
+    c[off + 4 * s] = iclip(t4 + t11, mn, mx);
+    c[off + 5 * s] = iclip(t5 + t10a, mn, mx);
+    c[off + 6 * s] = iclip(t6 + t9, mn, mx);
+    c[off + 7 * s] = iclip(t7 + t8a, mn, mx);
+    c[off + 8 * s] = iclip(t7 - t8a, mn, mx);
+    c[off + 9 * s] = iclip(t6 - t9, mn, mx);
+    c[off + 10 * s] = iclip(t5 - t10a, mn, mx);
+    c[off + 11 * s] = iclip(t4 - t11, mn, mx);
+    c[off + 12 * s] = iclip(t3 - t12, mn, mx);
+    c[off + 13 * s] = iclip(t2 - t13a, mn, mx);
+    c[off + 14 * s] = iclip(t1 - t14, mn, mx);
+    c[off + 15 * s] = iclip(t0 - t15a, mn, mx);
 }
 
 fn av1_dct32_stage0(c: i32[:], off: i64, s: i64, tx64: bool, w: i32[16]&) {
@@ -229,12 +223,12 @@ fn av1_dct32_stage1(mn: i32, mx: i32, w: i32[16]&) {
         let b = a + 2;
         let x0 = w[a];
         let x1 = w[a + 1];
-        w[a] = av1_iclip(x0 + x1, mn, mx);
-        w[a + 1] = av1_iclip(x0 - x1, mn, mx);
+        w[a] = iclip(x0 + x1, mn, mx);
+        w[a + 1] = iclip(x0 - x1, mn, mx);
         let y0 = w[b];
         let y1 = w[b + 1];
-        w[b] = av1_iclip(y1 - y0, mn, mx);
-        w[b + 1] = av1_iclip(y1 + y0, mn, mx);
+        w[b] = iclip(y1 - y0, mn, mx);
+        w[b + 1] = iclip(y1 + y0, mn, mx);
     }
     let n1 = ((w[14] * 799 - w[1] * (4017 - 4096) + 2048) >> 12) - w[1];
     let n14 = ((w[14] * (4017 - 4096) + w[1] * 799 + 2048) >> 12) + w[14];
@@ -258,8 +252,8 @@ fn av1_dct32_stage1(mn: i32, mx: i32, w: i32[16]&) {
         for i in 2 {
             let a = w[base + i];
             let b = w[base + 3 - i];
-            w[base + i] = av1_iclip(if rev { b - a } else { a + b }, mn, mx);
-            w[base + 3 - i] = av1_iclip(if rev { b + a } else { a - b }, mn, mx);
+            w[base + i] = iclip(if rev { b - a } else { a + b }, mn, mx);
+            w[base + 3 - i] = iclip(if rev { b + a } else { a - b }, mn, mx);
         }
     }
 }
@@ -284,12 +278,12 @@ fn av1_dct32_stage2(mn: i32, mx: i32, w: i32[16]&) {
     for i in 4 {
         let a = w[i];
         let b = w[7 - i];
-        w[i] = av1_iclip(a + b, mn, mx);
-        w[7 - i] = av1_iclip(a - b, mn, mx);
+        w[i] = iclip(a + b, mn, mx);
+        w[7 - i] = iclip(a - b, mn, mx);
         let c0 = w[8 + i];
         let c1 = w[15 - i];
-        w[8 + i] = av1_iclip(c1 - c0, mn, mx);
-        w[15 - i] = av1_iclip(c1 + c0, mn, mx);
+        w[8 + i] = iclip(c1 - c0, mn, mx);
+        w[15 - i] = iclip(c1 + c0, mn, mx);
     }
     for i in 4 {
         let idx = 4 + i;
@@ -309,8 +303,8 @@ fn av1_dct32_1d_core(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, tx64: bool) 
     var even: i32[16] = [0; 16];
     for k in 16 { even[k] = c[off + 2 * k * s]; }
     for k in 16 {
-        c[off + k * s] = av1_iclip(even[k] + w[15 - k], mn, mx);
-        c[off + (31 - k) * s] = av1_iclip(even[k] - w[15 - k], mn, mx);
+        c[off + k * s] = iclip(even[k] + w[15 - k], mn, mx);
+        c[off + (31 - k) * s] = iclip(even[k] - w[15 - k], mn, mx);
     }
 }
 
@@ -371,12 +365,12 @@ fn av1_dct64_stage1(mn: i32, mx: i32, w: i32[32]&) {
         let b = a + 2;
         let x0 = w[a];
         let x1 = w[a + 1];
-        w[a] = av1_iclip(x0 + x1, mn, mx);
-        w[a + 1] = av1_iclip(x0 - x1, mn, mx);
+        w[a] = iclip(x0 + x1, mn, mx);
+        w[a + 1] = iclip(x0 - x1, mn, mx);
         let y0 = w[b];
         let y1 = w[b + 1];
-        w[b] = av1_iclip(y1 - y0, mn, mx);
-        w[b + 1] = av1_iclip(y1 + y0, mn, mx);
+        w[b] = iclip(y1 - y0, mn, mx);
+        w[b + 1] = iclip(y1 + y0, mn, mx);
     }
     let n1 = ((w[1] * (4096 - 4076) + w[30] * 401 + 2048) >> 12) - w[1];
     let n30 = ((w[1] * 401 + w[30] * (4076 - 4096) + 2048) >> 12) + w[30];
@@ -416,8 +410,8 @@ fn av1_dct64_stage1(mn: i32, mx: i32, w: i32[32]&) {
         for i in 2 {
             let a = w[base + i];
             let b = w[base + 3 - i];
-            w[base + i] = av1_iclip(if rev { b - a } else { a + b }, mn, mx);
-            w[base + 3 - i] = av1_iclip(if rev { b + a } else { a - b }, mn, mx);
+            w[base + i] = iclip(if rev { b - a } else { a + b }, mn, mx);
+            w[base + 3 - i] = iclip(if rev { b + a } else { a - b }, mn, mx);
         }
     }
 }
@@ -461,8 +455,8 @@ fn av1_dct64_stage2(mn: i32, mx: i32, w: i32[32]&) {
         for i in 4 {
             let a = w[base + i];
             let b = w[base + 7 - i];
-            w[base + i] = av1_iclip(if rev { b - a } else { a + b }, mn, mx);
-            w[base + 7 - i] = av1_iclip(if rev { b + a } else { a - b }, mn, mx);
+            w[base + i] = iclip(if rev { b - a } else { a + b }, mn, mx);
+            w[base + 7 - i] = iclip(if rev { b + a } else { a - b }, mn, mx);
         }
     }
 }
@@ -487,12 +481,12 @@ fn av1_dct64_stage3(mn: i32, mx: i32, w: i32[32]&) {
     for i in 8 {
         let a = w[i];
         let b = w[15 - i];
-        w[i] = av1_iclip(a + b, mn, mx);
-        w[15 - i] = av1_iclip(a - b, mn, mx);
+        w[i] = iclip(a + b, mn, mx);
+        w[15 - i] = iclip(a - b, mn, mx);
         let c0 = w[16 + i];
         let c1 = w[31 - i];
-        w[16 + i] = av1_iclip(c1 - c0, mn, mx);
-        w[31 - i] = av1_iclip(c1 + c0, mn, mx);
+        w[16 + i] = iclip(c1 - c0, mn, mx);
+        w[31 - i] = iclip(c1 + c0, mn, mx);
     }
     for k in 8 {
         let i = 8 + k;
@@ -513,8 +507,8 @@ fn av1_dct64_1d(c: i32[:], off: i64, s: i64, mn: i32, mx: i32) {
     var even: i32[32] = [0; 32];
     for k in 32 { even[k] = c[off + 2 * k * s]; }
     for k in 32 {
-        c[off + k * s] = av1_iclip(even[k] + w[31 - k], mn, mx);
-        c[off + (63 - k) * s] = av1_iclip(even[k] - w[31 - k], mn, mx);
+        c[off + k * s] = iclip(even[k] + w[31 - k], mn, mx);
+        c[off + (63 - k) * s] = iclip(even[k] - w[31 - k], mn, mx);
     }
 }
 
@@ -546,26 +540,26 @@ fn av1_adst8_1d(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, out_off: i64, os:
     var t5a = (1583 * in3 - 1299 * in4 + 1024) >> 11;
     var t6a = ((1189 * in1 + (3920 - 4096) * in6 + 2048) >> 12) + in6;
     var t7a = (((3920 - 4096) * in1 - 1189 * in6 + 2048) >> 12) + in1;
-    let t0 = av1_iclip(t0a + t4a, mn, mx);
-    let t1 = av1_iclip(t1a + t5a, mn, mx);
-    var t2 = av1_iclip(t2a + t6a, mn, mx);
-    var t3 = av1_iclip(t3a + t7a, mn, mx);
-    let t4 = av1_iclip(t0a - t4a, mn, mx);
-    let t5 = av1_iclip(t1a - t5a, mn, mx);
-    let t6 = av1_iclip(t2a - t6a, mn, mx);
-    let t7 = av1_iclip(t3a - t7a, mn, mx);
+    let t0 = iclip(t0a + t4a, mn, mx);
+    let t1 = iclip(t1a + t5a, mn, mx);
+    var t2 = iclip(t2a + t6a, mn, mx);
+    var t3 = iclip(t3a + t7a, mn, mx);
+    let t4 = iclip(t0a - t4a, mn, mx);
+    let t5 = iclip(t1a - t5a, mn, mx);
+    let t6 = iclip(t2a - t6a, mn, mx);
+    let t7 = iclip(t3a - t7a, mn, mx);
     t4a = (((3784 - 4096) * t4 + 1567 * t5 + 2048) >> 12) + t4;
     t5a = ((1567 * t4 - (3784 - 4096) * t5 + 2048) >> 12) - t5;
     t6a = (((3784 - 4096) * t7 - 1567 * t6 + 2048) >> 12) + t7;
     t7a = ((1567 * t7 + (3784 - 4096) * t6 + 2048) >> 12) + t6;
-    c[out_off] = av1_iclip(t0 + t2, mn, mx);
-    c[out_off + 7 * os] = -av1_iclip(t1 + t3, mn, mx);
-    t2 = av1_iclip(t0 - t2, mn, mx);
-    t3 = av1_iclip(t1 - t3, mn, mx);
-    c[out_off + os] = -av1_iclip(t4a + t6a, mn, mx);
-    c[out_off + 6 * os] = av1_iclip(t5a + t7a, mn, mx);
-    let t6o = av1_iclip(t4a - t6a, mn, mx);
-    let t7o = av1_iclip(t5a - t7a, mn, mx);
+    c[out_off] = iclip(t0 + t2, mn, mx);
+    c[out_off + 7 * os] = -iclip(t1 + t3, mn, mx);
+    t2 = iclip(t0 - t2, mn, mx);
+    t3 = iclip(t1 - t3, mn, mx);
+    c[out_off + os] = -iclip(t4a + t6a, mn, mx);
+    c[out_off + 6 * os] = iclip(t5a + t7a, mn, mx);
+    let t6o = iclip(t4a - t6a, mn, mx);
+    let t7o = iclip(t5a - t7a, mn, mx);
     c[out_off + 3 * os] = -(((t2 + t3) * 181 + 128) >> 8);
     c[out_off + 4 * os] = ((t2 - t3) * 181 + 128) >> 8;
     c[out_off + 2 * os] = ((t6o + t7o) * 181 + 128) >> 8;
@@ -613,8 +607,8 @@ fn av1_adst16_1d(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, out_off: i64, os
     for k in 8 {
         let a = w[k];
         let b = w[8 + k];
-        w[k] = av1_iclip(a + b, mn, mx);
-        w[8 + k] = av1_iclip(a - b, mn, mx);
+        w[k] = iclip(a + b, mn, mx);
+        w[8 + k] = iclip(a - b, mn, mx);
     }
     let t8 = ((w[8] * (4017 - 4096) + w[9] * 799 + 2048) >> 12) + w[8];
     let t9 = ((w[8] * 799 - w[9] * (4017 - 4096) + 2048) >> 12) - w[9];
@@ -635,12 +629,12 @@ fn av1_adst16_1d(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, out_off: i64, os
     for k in 4 {
         let a = w[k];
         let b = w[4 + k];
-        w[k] = av1_iclip(a + b, mn, mx);
-        w[4 + k] = av1_iclip(a - b, mn, mx);
+        w[k] = iclip(a + b, mn, mx);
+        w[4 + k] = iclip(a - b, mn, mx);
         let c0 = w[8 + k];
         let c1 = w[12 + k];
-        w[8 + k] = av1_iclip(c0 + c1, mn, mx);
-        w[12 + k] = av1_iclip(c0 - c1, mn, mx);
+        w[8 + k] = iclip(c0 + c1, mn, mx);
+        w[12 + k] = iclip(c0 - c1, mn, mx);
     }
     let u4 = ((w[4] * (3784 - 4096) + w[5] * 1567 + 2048) >> 12) + w[4];
     let u5 = ((w[4] * 1567 - w[5] * (3784 - 4096) + 2048) >> 12) - w[5];
@@ -650,22 +644,22 @@ fn av1_adst16_1d(c: i32[:], off: i64, s: i64, mn: i32, mx: i32, out_off: i64, os
     let u13 = ((w[12] * 1567 - w[13] * (3784 - 4096) + 2048) >> 12) - w[13];
     let u14 = ((w[15] * (3784 - 4096) - w[14] * 1567 + 2048) >> 12) + w[15];
     let u15 = ((w[15] * 1567 + w[14] * (3784 - 4096) + 2048) >> 12) + w[14];
-    c[out_off] = av1_iclip(w[0] + w[2], mn, mx);
-    c[out_off + 15 * os] = -av1_iclip(w[1] + w[3], mn, mx);
-    let t2a = av1_iclip(w[0] - w[2], mn, mx);
-    let t3a = av1_iclip(w[1] - w[3], mn, mx);
-    c[out_off + 3 * os] = -av1_iclip(u4 + u6, mn, mx);
-    c[out_off + 12 * os] = av1_iclip(u5 + u7, mn, mx);
-    let t6 = av1_iclip(u4 - u6, mn, mx);
-    let t7 = av1_iclip(u5 - u7, mn, mx);
-    c[out_off + os] = -av1_iclip(w[8] + w[10], mn, mx);
-    c[out_off + 14 * os] = av1_iclip(w[9] + w[11], mn, mx);
-    let t10o = av1_iclip(w[8] - w[10], mn, mx);
-    let t11o = av1_iclip(w[9] - w[11], mn, mx);
-    c[out_off + 2 * os] = av1_iclip(u12 + u14, mn, mx);
-    c[out_off + 13 * os] = -av1_iclip(u13 + u15, mn, mx);
-    let t14a = av1_iclip(u12 - u14, mn, mx);
-    let t15a = av1_iclip(u13 - u15, mn, mx);
+    c[out_off] = iclip(w[0] + w[2], mn, mx);
+    c[out_off + 15 * os] = -iclip(w[1] + w[3], mn, mx);
+    let t2a = iclip(w[0] - w[2], mn, mx);
+    let t3a = iclip(w[1] - w[3], mn, mx);
+    c[out_off + 3 * os] = -iclip(u4 + u6, mn, mx);
+    c[out_off + 12 * os] = iclip(u5 + u7, mn, mx);
+    let t6 = iclip(u4 - u6, mn, mx);
+    let t7 = iclip(u5 - u7, mn, mx);
+    c[out_off + os] = -iclip(w[8] + w[10], mn, mx);
+    c[out_off + 14 * os] = iclip(w[9] + w[11], mn, mx);
+    let t10o = iclip(w[8] - w[10], mn, mx);
+    let t11o = iclip(w[9] - w[11], mn, mx);
+    c[out_off + 2 * os] = iclip(u12 + u14, mn, mx);
+    c[out_off + 13 * os] = -iclip(u13 + u15, mn, mx);
+    let t14a = iclip(u12 - u14, mn, mx);
+    let t15a = iclip(u13 - u15, mn, mx);
     c[out_off + 7 * os] = -(((t2a + t3a) * 181 + 128) >> 8);
     c[out_off + 8 * os] = ((t2a - t3a) * 181 + 128) >> 8;
     c[out_off + 4 * os] = ((t6 + t7) * 181 + 128) >> 8;

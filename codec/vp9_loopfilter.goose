@@ -94,20 +94,20 @@ fn vp9_lf_init_seg(lfi: Vp9LfInfo&, hdr: const Vp9FrameHeader&, seg_id: i64, sca
     var lvl_seg = default_lvl;
     if vp9_seg_feature_active(hdr.seg, seg_id as! i32, VP9_SEG_LVL_ALT_LF) {
         let d = vp9_seg_data(hdr.seg, seg_id as! i32, VP9_SEG_LVL_ALT_LF);
-        lvl_seg = vp9_clamp_i32(if hdr.seg.abs_delta { d } else { default_lvl + d }, 0, 63);
+        lvl_seg = iclip(if hdr.seg.abs_delta { d } else { default_lvl + d }, 0, 63);
     }
     let sb: i64 = seg_id * 8;
     if !lf.mode_ref_delta_enabled {
         for k in 8 { lfi.lvl[sb + k] = lvl_seg; }
         return;
     }
-    let intra_v = vp9_clamp_i32(lvl_seg + lf.ref_deltas[0] * scale, 0, 63);
+    let intra_v = iclip(lvl_seg + lf.ref_deltas[0] * scale, 0, 63);
     lfi.lvl[sb] = intra_v;
     lfi.lvl[sb + 1] = intra_v;
     for rf in 1..4 {
         let base_r = lvl_seg + lf.ref_deltas[rf] * scale;
-        lfi.lvl[sb + rf * 2] = vp9_clamp_i32(base_r + lf.mode_deltas[0] * scale, 0, 63);
-        lfi.lvl[sb + rf * 2 + 1] = vp9_clamp_i32(base_r + lf.mode_deltas[1] * scale, 0, 63);
+        lfi.lvl[sb + rf * 2] = iclip(base_r + lf.mode_deltas[0] * scale, 0, 63);
+        lfi.lvl[sb + rf * 2 + 1] = iclip(base_r + lf.mode_deltas[1] * scale, 0, 63);
     }
 }
 
@@ -121,10 +121,6 @@ fn vp9_get_lf_level(lfi: const Vp9LfInfo&, mi: const Vp9ModeInfo&) -> i32 {
     return lfi.lvl[(mi.segment_id * 4 + mi.ref0) * 2 + VP9_MODE_LF_LUT[mi.mode]];
 }
 
-fn vp9_lf_clamp_i8(t: i32) -> i32 {
-    return vp9_clamp_i32(t, -128, 127);
-}
-
 fn vp9_lf_mask_ok(buf: const u8[:], off: i64, step: i64, lim: i32, blim: i32) -> bool {
     let p3: i32 = buf[off - 4 * step];
     let p2: i32 = buf[off - 3 * step];
@@ -134,15 +130,15 @@ fn vp9_lf_mask_ok(buf: const u8[:], off: i64, step: i64, lim: i32, blim: i32) ->
     let q1: i32 = buf[off + step];
     let q2: i32 = buf[off + 2 * step];
     let q3: i32 = buf[off + 3 * step];
-    if vp9_abs_i32(p3 - p2) > lim || vp9_abs_i32(p2 - p1) > lim || vp9_abs_i32(p1 - p0) > lim { return false; }
-    if vp9_abs_i32(q1 - q0) > lim || vp9_abs_i32(q2 - q1) > lim || vp9_abs_i32(q3 - q2) > lim { return false; }
-    return vp9_abs_i32(p0 - q0) * 2 + (vp9_abs_i32(p1 - q1) >> 1) <= blim;
+    if iabs(p3 - p2) > lim || iabs(p2 - p1) > lim || iabs(p1 - p0) > lim { return false; }
+    if iabs(q1 - q0) > lim || iabs(q2 - q1) > lim || iabs(q3 - q2) > lim { return false; }
+    return iabs(p0 - q0) * 2 + (iabs(p1 - q1) >> 1) <= blim;
 }
 
 fn vp9_lf_pair_diff_gt1(buf: const u8[:], o1: i64, ref1: i32, o2: i64, ref2: i32) -> bool {
     let a: i32 = buf[o1];
     let b: i32 = buf[o2];
-    return vp9_abs_i32(a - ref1) > 1 || vp9_abs_i32(b - ref2) > 1;
+    return iabs(a - ref1) > 1 || iabs(b - ref2) > 1;
 }
 
 fn vp9_lf_flat4(buf: const u8[:], off: i64, step: i64) -> bool {
@@ -171,17 +167,17 @@ fn vp9_lf_filter4_tap(buf: u8[:], off: i64, step: i64, hev_thr: i32) {
     let ps0 = op0 - 128;
     let qs0 = oq0 - 128;
     let qs1 = oq1 - 128;
-    let hev = vp9_abs_i32(op1 - op0) > hev_thr || vp9_abs_i32(oq1 - oq0) > hev_thr;
-    var flt = if hev { vp9_lf_clamp_i8(ps1 - qs1) } else { 0 };
-    flt = vp9_lf_clamp_i8(flt + 3 * (qs0 - ps0));
-    let f1 = vp9_lf_clamp_i8(flt + 4) >> 3;
-    let f2 = vp9_lf_clamp_i8(flt + 3) >> 3;
-    buf[off] = (vp9_lf_clamp_i8(qs0 - f1) + 128) as! u8;
-    buf[off - step] = (vp9_lf_clamp_i8(ps0 + f2) + 128) as! u8;
+    let hev = iabs(op1 - op0) > hev_thr || iabs(oq1 - oq0) > hev_thr;
+    var flt = if hev { iclip(ps1 - qs1, -128, 127) } else { 0 };
+    flt = iclip(flt + 3 * (qs0 - ps0), -128, 127);
+    let f1 = iclip(flt + 4, -128, 127) >> 3;
+    let f2 = iclip(flt + 3, -128, 127) >> 3;
+    buf[off] = (iclip(qs0 - f1, -128, 127) + 128) as! u8;
+    buf[off - step] = (iclip(ps0 + f2, -128, 127) + 128) as! u8;
     if !hev {
         let f_out = (f1 + 1) >> 1;
-        buf[off + step] = (vp9_lf_clamp_i8(qs1 - f_out) + 128) as! u8;
-        buf[off - 2 * step] = (vp9_lf_clamp_i8(ps1 + f_out) + 128) as! u8;
+        buf[off + step] = (iclip(qs1 - f_out, -128, 127) + 128) as! u8;
+        buf[off - 2 * step] = (iclip(ps1 + f_out, -128, 127) + 128) as! u8;
     }
 }
 
@@ -208,7 +204,7 @@ fn vp9_lf_filter16_wide(buf: u8[:], off: i64, step: i64) {
     for o in 1..15 {
         var s: i32 = 8 + win[o];
         for k in 0..15 {
-            let idx = vp9_clamp_i32((o + k - 7) as! i32, 0, 15);
+            let idx = iclip((o + k - 7) as! i32, 0, 15);
             s += win[idx];
         }
         buf[off + (o - 8) * step] = (s >> 4) as! u8;

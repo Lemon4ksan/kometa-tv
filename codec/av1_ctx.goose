@@ -154,7 +154,7 @@ fn av1_reset_block_ctx(ctx: Av1BlockCtx&, keyframe: bool) {
 
 fn av1_ctx_intra(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32, has_t: bool, has_l: bool) -> i64 {
     if has_l && has_t {
-        let c: i64 = (l.intra[by4] as! i64) + (a.intra[bx4] as! i64);
+        let c: i64 = (l.intra[by4] as! i64) + a.intra[bx4];
         return c + (if c == 2 { 1 } else { 0 });
     }
     if has_l { return (l.intra[by4] as! i64) * 2; }
@@ -169,23 +169,23 @@ fn av1_ctx_tx(a: const Av1BlockCtx&, l: const Av1BlockCtx&, lw: i32, lh: i32, by
 
 fn av1_ctx_partition(a: const Av1BlockCtx&, l: const Av1BlockCtx&, bl: i32, by8: i32, bx8: i32) -> i64 {
     let sh: u32 = (4 - bl) as! u32;
-    return (((a.partition[bx8] >> sh) & 1) + (((l.partition[by8] >> sh) & 1) << 1)) as! i64;
+    return ((a.partition[bx8] >> sh) & 1) + (((l.partition[by8] >> sh) & 1) << 1);
 }
 
 fn av1_gather_left_part_prob(pc: const u16[:], off: i64, bl: i32) -> u32 {
-    var out: i32 = (pc[off + AV1_PARTITION_H - 1] as! i32) - (pc[off + AV1_PARTITION_H] as! i32);
-    out += (pc[off + AV1_PARTITION_SPLIT - 1] as! i32) - (pc[off + AV1_PARTITION_T_LEFT_SPLIT] as! i32);
+    var out: i32 = (pc[off + AV1_PARTITION_H - 1] as! i32) - pc[off + AV1_PARTITION_H];
+    out += (pc[off + AV1_PARTITION_SPLIT - 1] as! i32) - pc[off + AV1_PARTITION_T_LEFT_SPLIT];
     if bl != AV1_BL_128X128 {
-        out += (pc[off + AV1_PARTITION_H4 - 1] as! i32) - (pc[off + AV1_PARTITION_H4] as! i32);
+        out += (pc[off + AV1_PARTITION_H4 - 1] as! i32) - pc[off + AV1_PARTITION_H4];
     }
     return out as! u32;
 }
 
 fn av1_gather_top_part_prob(pc: const u16[:], off: i64, bl: i32) -> u32 {
-    var out: i32 = (pc[off + AV1_PARTITION_V - 1] as! i32) - (pc[off + AV1_PARTITION_T_TOP_SPLIT] as! i32);
-    out += pc[off + AV1_PARTITION_T_LEFT_SPLIT - 1] as! i32;
+    var out: i32 = (pc[off + AV1_PARTITION_V - 1] as! i32) - pc[off + AV1_PARTITION_T_TOP_SPLIT];
+    out += pc[off + AV1_PARTITION_T_LEFT_SPLIT - 1];
     if bl != AV1_BL_128X128 {
-        out += (pc[off + AV1_PARTITION_V4 - 1] as! i32) - (pc[off + AV1_PARTITION_T_RIGHT_SPLIT] as! i32);
+        out += (pc[off + AV1_PARTITION_V4 - 1] as! i32) - pc[off + AV1_PARTITION_T_RIGHT_SPLIT];
     }
     return out as! u32;
 }
@@ -203,10 +203,10 @@ fn av1_uv_inter_txtp(max_tx: i32, min_tx: i32, ytxtp: i32) -> i32 {
 
 fn av1_ctx_filter(a: const Av1BlockCtx&, l: const Av1BlockCtx&, comp: i32, dir: i32, r0: i32, by4: i32, bx4: i32) -> i64 {
     let ref_i = r0 as! i8;
-    let af:  i32 = if a.ref_i[bx4] == ref_i || a.ref_i[32 + bx4] == ref_i { a.filter[dir * 32 + bx4] as! i32 } else { 3 };
-    let lf:  i32 = if l.ref_i[by4] == ref_i || l.ref_i[32 + by4] == ref_i { l.filter[dir * 32 + by4] as! i32 } else { 3 };
+    let af:  i32 = if a.ref_i[bx4] == ref_i || a.ref_i[32 + bx4] == ref_i { a.filter[dir * 32 + bx4] } else { 3 };
+    let lf:  i32 = if l.ref_i[by4] == ref_i || l.ref_i[32 + by4] == ref_i { l.filter[dir * 32 + by4] } else { 3 };
     let res: i32 = if af == lf || lf == 3 { af } else if af == 3 { lf } else { 3 };
-    return (comp * 4 + res) as! i64;
+    return comp * 4 + res;
 }
 
 fn av1_comp_single_ctx(intra: u8, bwd: i64) -> i64 {
@@ -290,18 +290,18 @@ fn av1_ctx_jnt_comp(
     by4:     i32,
     bx4:     i32,
 ) -> i64 {
-    let d0 = av1_iabs(av1_get_poc_diff(oh_bits, r0poc, poc));
-    let d1 = av1_iabs(av1_get_poc_diff(oh_bits, poc, r1poc));
+    let d0 = iabs(av1_get_poc_diff(oh_bits, r0poc, poc));
+    let d1 = iabs(av1_get_poc_diff(oh_bits, poc, r1poc));
     let off = if d0 == d1 { 3 } else { 0 };
     let ac = if a.comp_type[bx4] >= (AV1_COMP_INTER_AVG as! u8) || a.ref_i[bx4] == 6 { 1 } else { 0 };
     let lc = if l.comp_type[by4] >= (AV1_COMP_INTER_AVG as! u8) || l.ref_i[by4] == 6 { 1 } else { 0 };
-    return (off + ac + lc) as! i64;
+    return off + ac + lc;
 }
 
 fn av1_ctx_mask_comp(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32) -> i64 {
     let ac: i32 = if a.comp_type[bx4] >= (AV1_COMP_INTER_SEG as! u8) { 1 } else if a.ref_i[bx4] == 6 { 3 } else { 0 };
     let lc: i32 = if l.comp_type[by4] >= (AV1_COMP_INTER_SEG as! u8) { 1 } else if l.ref_i[by4] == 6 { 3 } else { 0 };
-    return av1_imin(ac + lc, 5) as! i64;
+    return imin(ac + lc, 5);
 }
 
 fn av1_count_ref_in(r: i8, lo0: i8, hi0: i8, lo1: i8, hi1: i8, c0: i32&, c1: i32&) {
@@ -357,9 +357,9 @@ fn av1_neg_deinterleave(diff: i32, ref_v: i32, max_v: i32) -> i32 {
 
 fn av1_get_prev_segid(by4: i32, bx4: i32, w4: i32, h4: i32, segmap: const u8[:], stride: i64) -> i32 {
     var seg_id:  i32 = 8;
-    var row_off: i64 = (by4 as! i64) * stride + bx4;
+    var row_off: i64 = by4 * stride + bx4;
     for _ in h4 {
-        for x in w4 { seg_id = av1_imin(seg_id, segmap[row_off + x]); }
+        for x in w4 { seg_id = imin(seg_id, segmap[row_off + x]); }
         if seg_id == 0 { break; }
         row_off += stride;
     }
@@ -376,8 +376,8 @@ fn av1_get_cur_segid(by4: i32, bx4: i32, has_t: bool, has_l: bool, segmap: const
         if p1 == p2 { return p1, 1; }
         return p1, 0;
     }
-    if has_t { return segmap[(by4 - 1) * stride + bx4] as! i32, 0; }
-    if has_l { return segmap[by4 * stride + bx4 - 1] as! i32, 0; }
+    if has_t { return segmap[(by4 - 1) * stride + bx4], 0; }
+    if has_l { return segmap[by4 * stride + bx4 - 1], 0; }
     return 0, 0;
 }
 
@@ -429,12 +429,12 @@ fn av1_ctx_skip(
     var ll: i32 = 0;
     for i in tw4 { la |= a[a_off + i]; }
     for j in th4 { ll |= l[l_off + j]; }
-    return AV1_SKIP_CTX[av1_imin(la & 0x3f, 4) * 5 + av1_imin(ll & 0x3f, 4)];
+    return AV1_SKIP_CTX[imin(la & 0x3f, 4) * 5 + imin(ll & 0x3f, 4)];
 }
 
 fn av1_ctx_dc_sign(tx: i32, a: const u8[:], a_off: i64, l: const u8[:], l_off: i64) -> i64 {
-    let tw4: i64 = 1 << (AV1_TXFM_DIMS[tx * 8 + 2] as! u32);
-    let th4: i64 = 1 << (AV1_TXFM_DIMS[tx * 8 + 3] as! u32);
+    let tw4: i64 = 1 << AV1_TXFM_DIMS[tx * 8 + 2];
+    let th4: i64 = 1 << AV1_TXFM_DIMS[tx * 8 + 3];
     var s: i32 = 0;
     for i in tw4 { s += ((a[a_off + i] >> 6) as! i32) - 1; }
     for j in th4 { s += ((l[l_off + j] >> 6) as! i32) - 1; }
@@ -442,19 +442,19 @@ fn av1_ctx_dc_sign(tx: i32, a: const u8[:], a_off: i64, l: const u8[:], l_off: i
 }
 
 fn av1_ctx_lo(levels: const u8[:], off: i64, tx_class: i32, hi_mag: i32&, lo_off: i64, x: i64, y: i64, stride: i64) -> i64 {
-    var mag:    i32 = (levels[off + 1] as! i32) + (levels[off + stride] as! i32);
+    var mag:    i32 = (levels[off + 1] as! i32) + levels[off + stride];
     var offset: i64 = 0;
     if tx_class == AV1_TX_CLASS_2D {
-        mag += levels[off + stride + 1] as! i32;
+        mag += levels[off + stride + 1];
         hi_mag = mag;
-        mag += (levels[off + 2] as! i32) + (levels[off + 2 * stride] as! i32);
+        mag += (levels[off + 2] as! i32) + levels[off + 2 * stride];
         let cx = if x < 4 { x } else { 4 };
         let cy = if y < 4 { y } else { 4 };
         offset = AV1_LO_CTX_OFFSETS[lo_off + cy * 5 + cx];
     } else {
-        mag += levels[off + 2] as! i32;
+        mag += levels[off + 2];
         hi_mag = mag;
-        mag += (levels[off + 3] as! i32) + (levels[off + 4] as! i32);
+        mag += (levels[off + 3] as! i32) + levels[off + 4];
         offset = if y > 1 { 10 } else { y * 5 };
     }
     return offset + (if mag > 512 { 4 } else { (mag + 64) >> 7 });
@@ -463,12 +463,12 @@ fn av1_ctx_lo(levels: const u8[:], off: i64, tx_class: i32, hi_mag: i32&, lo_off
 fn av1_init_quant_tables(hdr: const Av1FrameHeader&, qidx: i32, dq: u16[:]) {
     let n_seg: i64 = if hdr.seg.enabled { 8 } else { 1 };
     for i in n_seg {
-        let yac = if hdr.seg.enabled { av1_clamp_u8_val(qidx + hdr.seg.seg_data.d[i].delta_q) } else { qidx };
-        let ydc = av1_clamp_u8_val(yac + hdr.quant.ydc_delta);
-        let udc = av1_clamp_u8_val(yac + hdr.quant.udc_delta);
-        let uac = av1_clamp_u8_val(yac + hdr.quant.uac_delta);
-        let vdc = av1_clamp_u8_val(yac + hdr.quant.vdc_delta);
-        let vac = av1_clamp_u8_val(yac + hdr.quant.vac_delta);
+        let yac = if hdr.seg.enabled { iclip(qidx + hdr.seg.seg_data.d[i].delta_q, 0, 255) } else { qidx };
+        let ydc = iclip(yac + hdr.quant.ydc_delta, 0, 255);
+        let udc = iclip(yac + hdr.quant.udc_delta, 0, 255);
+        let uac = iclip(yac + hdr.quant.uac_delta, 0, 255);
+        let vdc = iclip(yac + hdr.quant.vdc_delta, 0, 255);
+        let vac = iclip(yac + hdr.quant.vac_delta, 0, 255);
         dq[i * 6 + 0] = AV1_DQ_TBL_8[ydc * 2];
         dq[i * 6 + 1] = AV1_DQ_TBL_8[yac * 2 + 1];
         dq[i * 6 + 2] = AV1_DQ_TBL_8[udc * 2];
