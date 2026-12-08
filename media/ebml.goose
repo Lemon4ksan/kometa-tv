@@ -3,10 +3,14 @@
 
 namespace kometa_tv;
 
-const EBML_MAX_ID_BYTES:   i64 = 4;
-const EBML_MAX_SIZE_BYTES: i64 = 8;
-const EBML_MAX_I64_U64:    u64 = 9_223_372_036_854_775_807;
-const EBML_ALL_ONES_U64:   u64 = 0xFFFF_FFFF_FFFF_FFFF;
+const EBML_MAX_ID_BYTES:   i64    = 4;
+const EBML_MAX_SIZE_BYTES: i64    = 8;
+const EBML_MAX_I64_U64:    u64    = 9_223_372_036_854_775_807;
+const EBML_ALL_ONES_U64:   u64    = 0xFFFF_FFFF_FFFF_FFFF;
+const EBML_POW2_POS:       f64[6] = [2.0, 4.0, 16.0, 256.0, 65536.0, 4294967296.0];
+const EBML_POW2_NEG:       f64[6] = [0.5, 0.25, 0.0625, 1.0 / 256.0, 1.0 / 65536.0, 1.0 / 4294967296.0];
+const EBML_POW2_P64:       f64    = 4294967296.0 * 4294967296.0;
+const EBML_POW2_N64:       f64    = 1.0 / (4294967296.0 * 4294967296.0);
 
 // Decoded EBML element header spanning `[payload_start, payload_end)` in source bytes.
 struct EbmlElement {
@@ -112,6 +116,56 @@ fn ebml_read_sint(buf: const u8[:], start: i64, end: i64) -> i64, bool {
         val = (val << 8) | bv;
     }
     return val as! i64, true;
+}
+
+fn ebml_scale_pow2_f64(x: f64, exp: i32) -> f64 {
+    if exp == 0 { return x; }
+    let pos = exp > 0;
+    let step64 = if pos { EBML_POW2_P64 } else { EBML_POW2_N64 };
+    var e = if pos { exp } else { -exp };
+    var val = x;
+    while e >= 64 {
+        val *= step64;
+        e -= 64;
+    }
+    for bit in 6 {
+        if (e & 1) != 0 {
+            val *= if pos { EBML_POW2_POS[bit] } else { EBML_POW2_NEG[bit] };
+        }
+        e >>= 1;
+    }
+    return val;
+}
+
+fn ebml_decode_ieee(raw: u64, frac_bits: u32, exp_bits: u32, exp_bias: i32) -> f64, bool {
+    let exp_mask_u: u64 = ((1 as u64) << exp_bits) - 1;
+    let exp_mask:   i32 = exp_mask_u as! i32;
+    let sign = (raw >> (frac_bits + exp_bits)) & 1;
+    let exp_raw: i32 = ((raw >> frac_bits) & exp_mask_u) as! i32;
+    let frac = raw & (((1 as u64) << frac_bits) - 1);
+    guard exp_raw != exp_mask else { return 0.0, false; }
+
+    let fb_i = frac_bits as! i32;
+    var mag: f64 = 0.0;
+    if exp_raw == 0 {
+        if frac == 0 { return 0.0, true; }
+        mag = ebml_scale_pow2_f64(frac, 1 - exp_bias - fb_i);
+    } else {
+        let mant: u64 = ((1 as u64) << frac_bits) | frac;
+        mag = ebml_scale_pow2_f64(mant, exp_raw - exp_bias - fb_i);
+    }
+    return if sign != 0 { -mag } else { mag }, true;
+}
+
+// Reads a big-endian IEEE-754 float (0, 4, or 8 bytes) from `[start, end)`, rejecting NaN/Inf.
+fn ebml_read_float(buf: const u8[:], start: i64, end: i64) -> f64, bool {
+    let raw, ok = ebml_read_uint(buf, start, end);
+    guard ok else { return 0.0, false; }
+    let n = end - start;
+    if n == 0 { return 0.0, true; }
+    if n == 4 { return ebml_decode_ieee(raw, 23, 8, 127); }
+    if n == 8 { return ebml_decode_ieee(raw, 52, 11, 1023); }
+    return 0.0, false;
 }
 
 // Strips trailing NUL padding bytes from an EBML ASCII string slice.

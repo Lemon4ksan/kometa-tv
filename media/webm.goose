@@ -18,6 +18,7 @@ const ID_CUES:            u32 = 0x1C53BB6B;
 const ID_TAGS:            u32 = 0x1254C367;
 const ID_ATTACHMENTS:     u32 = 0x1941A469;
 const ID_TIMECODE_SCALE:  u32 = 0x2AD7B1;
+const ID_DURATION:        u32 = 0x4489;
 const ID_TRACK_ENTRY:     u32 = 0xAE;
 const ID_TRACK_NUMBER:    u32 = 0xD7;
 const ID_TRACK_TYPE:      u32 = 0x83;
@@ -56,6 +57,7 @@ struct WebmInfo {
     segment_end:          i64            = -1,
     segment_unknown:      bool           = false,
     timecode_scale_ns:    u64            = WEBM_DEFAULT_TC_NS,
+    duration_us:          i64            = 0,
     video:                WebmVideoTrack = WebmVideoTrack { .. },
     first_cluster_offset: i64            = -1,
     scan_pos:             i64            = -1,
@@ -112,6 +114,8 @@ fn webm_parse_ebml_hdr(src: const u8[:], ebml: EbmlElement, info: WebmInfo&) -> 
 }
 
 fn webm_parse_info(src: const u8[:], seg_info: EbmlElement, info: WebmInfo&) -> bool {
+    var dur_ticks: f64  = 0.0;
+    var has_dur:   bool = false;
     var pos = seg_info.payload_start;
     while pos < seg_info.payload_end {
         let el, st = ebml_next_element(src, pos, seg_info.payload_end, false);
@@ -120,8 +124,17 @@ fn webm_parse_info(src: const u8[:], seg_info: EbmlElement, info: WebmInfo&) -> 
             let v, ok = ebml_read_uint(src, el.payload_start, el.payload_end);
             guard ok && v > 0 else { return false; }
             info.timecode_scale_ns = v;
+        } else if el.id == ID_DURATION {
+            let d, ok = ebml_read_float(src, el.payload_start, el.payload_end);
+            guard ok else { return false; }
+            dur_ticks = d;
+            has_dur = true;
         }
         pos = el.payload_end;
+    }
+    if has_dur {
+        let dur_us = (dur_ticks * info.timecode_scale_ns) / 1000.0;
+        info.duration_us = if dur_us >= 0.0 && dur_us < 9.22e18 { dur_us as! i64 } else { 0 };
     }
     return true;
 }
@@ -342,6 +355,26 @@ fn rebase(cur: WebmVideoCursor&, drop: i64) {
     webm_shift_off(cur.cluster_pos, drop);
     webm_shift_off(cur.cluster_end, drop);
     webm_shift_off(cur.elem_pos, drop);
+}
+
+// Resets cursor cluster scan state to a buffer window starting at `win_start` while preserving track info.
+fn webm_reset_at_window(
+    cur:            WebmVideoCursor&,
+    win_start:      i64,
+    seg_data_start: i64,
+    seg_end:        i64,
+    seg_unknown:    bool,
+) {
+    cur.cluster_pos = 0;
+    cur.elem_pos = -1;
+    cur.cluster_end = -1;
+    cur.in_cluster = false;
+    cur.saw_cluster = false;
+    cur.cluster_unknown = false;
+    cur.cluster_tc_ticks = 0;
+    cur.info.segment_unknown = seg_unknown;
+    cur.info.segment_end = if !seg_unknown && seg_end >= 0 { seg_end - win_start } else { -1 };
+    cur.info.first_cluster_offset = if seg_data_start >= win_start { seg_data_start - win_start } else { 0 };
 }
 
 fn webm_compute_pts_us(cluster_tc: u64, rel_tc: i16, scale_ns: u64) -> i64 {

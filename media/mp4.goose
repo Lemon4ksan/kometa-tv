@@ -779,8 +779,7 @@ fn mp4_parse_moov_traks(cur: Mp4VideoCursor&, src: const u8[:], moov: const Mp4B
     return cur.info.found;
 }
 
-// Opens an MP4 / fMP4 byte buffer on its primary video track, skipping non-video tracks.
-fn mp4_open_video(cur: Mp4VideoCursor&, src: const u8[:]) -> DemuxStatus {
+fn mp4_reset_cursor(cur: Mp4VideoCursor&) {
     cur.info = mp4_empty_track();
     cur.samples.clear();
     cur.pos = 0;
@@ -788,19 +787,63 @@ fn mp4_open_video(cur: Mp4VideoCursor&, src: const u8[:]) -> DemuxStatus {
     cur.moof_scan_pos = 0;
     cur.moof_count = 0;
     cur.dropped_bytes = 0;
+}
 
-    let moov, st_m = mp4_find_moov(src);
-    guard st_m.ok() else { return st_m; }
+fn mp4_open_moov_box(
+    cur:           Mp4VideoCursor&,
+    src:           const u8[:],
+    moov:          const Mp4Box&,
+    moov_file_off: i64,
+) -> DemuxStatus {
+    guard moov_file_off >= 0 && moov.end <= 0x7FFF_FFFF_FFFF_FFFF - moov_file_off else {
+        return DemuxStatus.Corrupted;
+    }
     guard mp4_parse_moov_traks(cur, src, moov) else { return DemuxStatus.InvalidHeader; }
 
     cur.info.trex = mp4_parse_trex(src, moov, cur.info.track_id);
     cur.is_fragmented = cur.samples.len == 0 || cur.info.trex.found;
-    cur.moof_scan_pos = moov.end;
+    cur.moof_scan_pos = moov_file_off + moov.end;
+    return DemuxStatus.Ok;
+}
+
+// Opens an MP4 / fMP4 byte buffer on its primary video track, skipping non-video tracks.
+fn mp4_open_video(cur: Mp4VideoCursor&, src: const u8[:]) -> DemuxStatus {
+    mp4_reset_cursor(cur);
+    let moov, st_m = mp4_find_moov(src);
+    guard st_m.ok() else { return st_m; }
+    let st = mp4_open_moov_box(cur, src, moov, 0);
+    guard st.ok() else { return st; }
     if cur.is_fragmented {
         let fst = mp4_scan_fragments(cur, src);
         if fst == DemuxStatus.Corrupted || fst == DemuxStatus.InvalidHeader { return fst; }
     }
     return DemuxStatus.Ok;
+}
+
+// Opens a `moov` box loaded cleanly from `moov_file_off`, keeping file-absolute sample offsets.
+fn mp4_open_video_moov_at(
+    cur:           Mp4VideoCursor&,
+    moov_src:      const u8[:],
+    moov_file_off: i64,
+) -> DemuxStatus {
+    mp4_reset_cursor(cur);
+    guard moov_file_off >= 0 else { return DemuxStatus.Corrupted; }
+    if moov_src.len == 0 { return DemuxStatus.NeedMoreInput; }
+    let moov, st_b = mp4_read_box(moov_src, 0, moov_src.len);
+    if st_b == DemuxStatus.NeedMoreInput { return DemuxStatus.NeedMoreInput; }
+    guard st_b.ok() && moov.box_type == MP4_BOX_MOOV else { return DemuxStatus.InvalidHeader; }
+    return mp4_open_moov_box(cur, moov_src, moov, moov_file_off);
+}
+
+// Returns the latest keyframe sample index with `pts_us <= target_us`, `0` if none match, or `-1` if empty.
+fn mp4_find_seek_sample(cur: const Mp4VideoCursor&, target_us: i64) -> i64 {
+    if cur.samples.len == 0 { return -1; }
+    var best: i64 = 0;
+    for i in cur.samples.len {
+        let s = cur.samples[i];
+        if s.keyframe && s.pts_us <= target_us { best = i; }
+    }
+    return best;
 }
 
 // Returns the maximum leading byte count that can safely be dropped without invalidating pending samples or `moof` headers.

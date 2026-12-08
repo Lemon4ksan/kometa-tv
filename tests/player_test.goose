@@ -826,6 +826,238 @@ fn test_pipeline_mp4_h264_and_errors() {
     assert(p.decode_step(g_frm) == kometa_tv::PipelineStatus.Unsupported);
 }
 
+fn build_test_moov_box(moov_out: u8[>..]&, mdat_data_off: u32, fragmented: bool) {
+    moov_out.clear();
+    const MIN_AVCC: u8[17] = [1, 66, 0xC0, 30, 0xFF, 0xE1, 0, 4, 0x67, 0x42, 0xC0, 0x1E, 1, 0, 2, 0x68, 0xCE];
+    var entry: u8[>..] = [];
+    push_visual_entry_prefix(entry, 32, 24);
+    push_box(entry, "avcC", MIN_AVCC[..]);
+    var avc1: u8[>..] = [];
+    push_box(avc1, "avc1", entry[..]);
+    var stsd: u8[>..] = [];
+    push_be32(stsd, 0);
+    push_be32(stsd, 1);
+    stsd.append(avc1[..]);
+
+    var stbl: u8[>..] = [];
+    push_box(stbl, "stsd", stsd[..]);
+    if !fragmented {
+        var stts: u8[>..] = [];
+        push_be32(stts, 0);
+        push_be32(stts, 1);
+        push_be32(stts, 5);
+        push_be32(stts, 100);
+        push_box(stbl, "stts", stts[..]);
+
+        var stsc: u8[>..] = [];
+        push_be32(stsc, 0);
+        push_be32(stsc, 1);
+        push_be32(stsc, 1);
+        push_be32(stsc, 5);
+        push_be32(stsc, 1);
+        push_box(stbl, "stsc", stsc[..]);
+
+        var stsz: u8[>..] = [];
+        push_be32(stsz, 0);
+        push_be32(stsz, 0);
+        push_be32(stsz, 5);
+        for i in 5 { push_be32(stsz, ((i + 1) * 10) as! u32); }
+        push_box(stbl, "stsz", stsz[..]);
+
+        var stco: u8[>..] = [];
+        push_be32(stco, 0);
+        push_be32(stco, 1);
+        push_be32(stco, mdat_data_off);
+        push_box(stbl, "stco", stco[..]);
+
+        var stss: u8[>..] = [];
+        push_be32(stss, 0);
+        push_be32(stss, 2);
+        push_be32(stss, 1);
+        push_be32(stss, 4);
+        push_box(stbl, "stss", stss[..]);
+    }
+    var minf: u8[>..] = [];
+    push_box(minf, "stbl", stbl[..]);
+    var mdhd: u8[>..] = [];
+    for _ in 3 { push_be32(mdhd, 0); }
+    push_be32(mdhd, 1000);
+    push_be32(mdhd, 500);
+    var hdlr: u8[>..] = [];
+    push_be32(hdlr, 0);
+    push_be32(hdlr, 0);
+    hdlr.append("vide");
+    var mdia: u8[>..] = [];
+    push_box(mdia, "mdhd", mdhd[..]);
+    push_box(mdia, "hdlr", hdlr[..]);
+    push_box(mdia, "minf", minf[..]);
+    var tkhd: u8[>..] = [];
+    for _ in 12 { tkhd.push(0); }
+    push_be32(tkhd, 1);
+    var trak: u8[>..] = [];
+    push_box(trak, "tkhd", tkhd[..]);
+    push_box(trak, "mdia", mdia[..]);
+
+    var moov: u8[>..] = [];
+    push_box(moov, "trak", trak[..]);
+    if fragmented {
+        var trex: u8[>..] = [];
+        push_be32(trex, 0);
+        push_be32(trex, 1);
+        push_be32(trex, 1);
+        push_be32(trex, 40);
+        push_be32(trex, 0);
+        push_be32(trex, 0x00010000);
+        var mvex: u8[>..] = [];
+        push_box(mvex, "trex", trex[..]);
+        push_box(moov, "mvex", mvex[..]);
+    }
+    push_box(moov_out, "moov", moov[..]);
+}
+
+fn check_ebml_float_cases() {
+    const EMPTY: u8[1] = [0];
+    let z0, ok_z0 = kometa_tv::ebml_read_float(EMPTY[..], 0, 0);
+    assert(ok_z0 && z0 == 0.0);
+
+    const F32_POS:  u8[4] = [0x44, 0x7A, 0x00, 0x00];
+    const F32_NEG:  u8[4] = [0xC4, 0x7A, 0x00, 0x00];
+    const F32_SUB:  u8[4] = [0x00, 0x40, 0x00, 0x00];
+    const F32_ZNEG: u8[4] = [0x80, 0x00, 0x00, 0x00];
+    const F32_INF:  u8[4] = [0x7F, 0x80, 0x00, 0x00];
+    const F32_NAN:  u8[4] = [0x7F, 0xC0, 0x00, 0x00];
+    let v4p, ok4p = kometa_tv::ebml_read_float(F32_POS[..], 0, 4);
+    let v4n, ok4n = kometa_tv::ebml_read_float(F32_NEG[..], 0, 4);
+    let v4s, ok4s = kometa_tv::ebml_read_float(F32_SUB[..], 0, 4);
+    let v4z, ok4z = kometa_tv::ebml_read_float(F32_ZNEG[..], 0, 4);
+    let _, ok4i = kometa_tv::ebml_read_float(F32_INF[..], 0, 4);
+    let _, ok4q = kometa_tv::ebml_read_float(F32_NAN[..], 0, 4);
+    assert(ok4p && v4p == 1000.0 && ok4n && v4n == -1000.0);
+    assert(ok4s && v4s > 0.0 && v4s < 1.0e-37 && ok4z && v4z == 0.0 && !ok4i && !ok4q);
+
+    const F64_POS:  u8[8] = [0x40, 0x8F, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00];
+    const F64_NEG:  u8[8] = [0xC0, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    const F64_SUB:  u8[8] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01];
+    const F64_NINF: u8[8] = [0xFF, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    const F64_NAN:  u8[8] = [0x7F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let v8p, ok8p = kometa_tv::ebml_read_float(F64_POS[..], 0, 8);
+    let v8n, ok8n = kometa_tv::ebml_read_float(F64_NEG[..], 0, 8);
+    let v8s, ok8s = kometa_tv::ebml_read_float(F64_SUB[..], 0, 8);
+    let _, ok8i = kometa_tv::ebml_read_float(F64_NINF[..], 0, 8);
+    let _, ok8q = kometa_tv::ebml_read_float(F64_NAN[..], 0, 8);
+    assert(ok8p && v8p == 1000.0 && ok8n && v8n == -2.5);
+    assert(ok8s && v8s > 0.0 && v8s < 1.0e-308 && !ok8i && !ok8q);
+
+    const BAD9: u8[9] = [0; 9];
+    let _, ok_len2 = kometa_tv::ebml_read_float(F32_POS[..], 0, 2);
+    let _, ok_len9 = kometa_tv::ebml_read_float(BAD9[..], 0, 9);
+    let _, ok_oob = kometa_tv::ebml_read_float(F32_POS[..], 2, 5);
+    assert(!ok_len2 && !ok_len9 && !ok_oob);
+}
+
+fn check_webm_duration_and_window() {
+    var webm:      u8[>..] = [];
+    var ebml_body: u8[>..] = [];
+    ebml_write_elem(ebml_body, 0x4282, "webm");
+    ebml_write_elem(webm, 0x1A45DFA3, ebml_body[..]);
+
+    var info_body: u8[>..] = [];
+    const DUR_1000:   u8[8] = [0x40, 0x8F, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00];
+    const SCALE_500K: u8[3] = [0x07, 0xA1, 0x20];
+    ebml_write_elem(info_body, 0x4489, DUR_1000[..]);
+    ebml_write_elem(info_body, 0x2AD7B1, SCALE_500K[..]);
+
+    var vid_box: u8[>..] = [];
+    ebml_write_u16_be(vid_box, 0xB0, 32);
+    ebml_write_u16_be(vid_box, 0xBA, 32);
+    var t1: u8[>..] = [];
+    ebml_write_u8(t1, 0xD7, 1);
+    ebml_write_u8(t1, 0x83, 1);
+    ebml_write_elem(t1, 0x86, "V_AV1");
+    ebml_write_elem(t1, 0xE0, vid_box[..]);
+    var tracks: u8[>..] = [];
+    ebml_write_elem(tracks, 0xAE, t1[..]);
+
+    var seg: u8[>..] = [];
+    ebml_write_elem(seg, 0x1549A966, info_body[..]);
+    ebml_write_elem(seg, 0x1654AE6B, tracks[..]);
+    var c1: u8[>..] = [];
+    ebml_write_u8(c1, 0xE7, 0);
+    const PAY0: u8[2] = [0xAA, 0xBB];
+    ebml_write_simple_block(c1, 1, 0, true, PAY0[..]);
+    ebml_write_elem(seg, 0x1F43B675, c1[..]);
+
+    let c2_in_seg = seg.len;
+    var c2: u8[>..] = [];
+    ebml_write_u8(c2, 0xE7, 160);
+    const PAY1: u8[2] = [0xCC, 0xDD];
+    ebml_write_simple_block(c2, 1, 0, true, PAY1[..]);
+    ebml_write_elem(seg, 0x1F43B675, c2[..]);
+    ebml_write_elem(webm, 0x18538067, seg[..]);
+
+    let seg_data_start = webm.len - seg.len;
+    let c2_off = seg_data_start + c2_in_seg;
+    let seg_end = webm.len;
+
+    var cur, st = kometa_tv::webm_open_video(webm[..]);
+    assert(st.ok() && cur.info.duration_us == 500_000 && cur.info.timecode_scale_ns == 500_000);
+
+    cur.webm_reset_at_window(c2_off, seg_data_start, seg_end, false);
+    assert(cur.cluster_pos == 0 && cur.elem_pos == -1 && cur.cluster_end == -1);
+    assert(!cur.in_cluster && !cur.saw_cluster && !cur.cluster_unknown && cur.cluster_tc_ticks == 0);
+    assert(!cur.info.segment_unknown && cur.info.segment_end == seg_end - c2_off);
+    assert(cur.info.first_cluster_offset == 0 && cur.info.video.found && cur.info.timecode_scale_ns == 500_000);
+
+    let win = webm[c2_off..webm.len];
+    let pkt, st2 = cur.next(win);
+    assert(st2.ok() && pkt.pts_us == 80_000 && pkt.slice(win) == PAY1[..]);
+    let _, st_end = cur.next(win);
+    assert(st_end == kometa_tv::DemuxStatus.End);
+
+    cur.webm_reset_at_window(seg_data_start - 12, seg_data_start, -1, true);
+    assert(cur.info.segment_unknown && cur.info.segment_end == -1 && cur.info.first_cluster_offset == 12);
+}
+
+fn check_mp4_moov_at_and_seek() {
+    var cur = kometa_tv::Mp4VideoCursor { .. };
+    assert(kometa_tv::mp4_find_seek_sample(cur, 100_000) == -1);
+
+    var moov_box: u8[>..] = [];
+    build_test_moov_box(moov_box, 1000, false);
+    assert(kometa_tv::mp4_open_video_moov_at(cur, moov_box[0..0], 1_000_000) == kometa_tv::DemuxStatus.NeedMoreInput);
+    assert(kometa_tv::mp4_open_video_moov_at(cur, moov_box[0..12], 1_000_000) == kometa_tv::DemuxStatus.NeedMoreInput);
+
+    var bad_box: u8[>..] = [];
+    push_box(bad_box, "mdat", "abcd");
+    assert(kometa_tv::mp4_open_video_moov_at(cur, bad_box[..], 1_000_000) == kometa_tv::DemuxStatus.InvalidHeader);
+
+    assert(kometa_tv::mp4_open_video_moov_at(cur, moov_box[..], 1_000_000) == kometa_tv::DemuxStatus.Ok);
+    assert(!cur.is_fragmented && cur.dropped_bytes == 0 && cur.samples.len == 5);
+    assert(cur.samples[0].data_off == 1000 && cur.samples[0].data_len == 10 && cur.samples[0].keyframe);
+    assert(cur.samples[3].data_off == 1060 && cur.samples[3].data_len == 40 && cur.samples[3].keyframe);
+    assert(!cur.samples[1].keyframe && !cur.samples[2].keyframe && !cur.samples[4].keyframe);
+    assert(kometa_tv::mp4_extra_slice(cur.info, moov_box[..]).len > 0);
+    assert(kometa_tv::mp4_find_seek_sample(cur, -1000) == 0);
+    assert(kometa_tv::mp4_find_seek_sample(cur, 0) == 0);
+    assert(kometa_tv::mp4_find_seek_sample(cur, 299_999) == 0);
+    assert(kometa_tv::mp4_find_seek_sample(cur, 300_000) == 3);
+    assert(kometa_tv::mp4_find_seek_sample(cur, 900_000) == 3);
+
+    var fmoov_box: u8[>..] = [];
+    var fcur = kometa_tv::Mp4VideoCursor { .. };
+    build_test_moov_box(fmoov_box, 0, true);
+    assert(kometa_tv::mp4_open_video_moov_at(fcur, fmoov_box[..], 1_000_000) == kometa_tv::DemuxStatus.Ok);
+    assert(fcur.is_fragmented && fcur.dropped_bytes == 0 && fcur.samples.len == 0);
+    assert(fcur.moof_scan_pos == 1_000_000 + fmoov_box.len);
+    assert(kometa_tv::mp4_find_seek_sample(fcur, 0) == -1);
+}
+
+fn check_ebml_and_pull_seek() {
+    check_ebml_float_cases();
+    check_webm_duration_and_window();
+    check_mp4_moov_at_and_seek();
+}
+
 fn main() {
     test_decoder_vp8_vp9();
     test_decoder_av1_and_errors();
@@ -833,5 +1065,6 @@ fn main() {
     test_pipeline_ivf_and_annexb();
     test_pipeline_webm_and_fmp4_av1();
     test_pipeline_mp4_h264_and_errors();
+    check_ebml_and_pull_seek();
     print("player tests ok\n");
 }
