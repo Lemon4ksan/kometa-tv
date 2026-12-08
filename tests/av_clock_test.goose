@@ -6,6 +6,9 @@
 // CHECK: av clock tests ok
 
 import std;
+import kometa_tv from "..";
+import kometa from "../vendor/kometa-fm";
+import etch from "../vendor/goose-etch";
 import av from "../av";
 
 fn test_audio_math_and_under_base_clamp() {

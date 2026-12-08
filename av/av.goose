@@ -5,5 +5,9 @@
 namespace kometa_av;
 
 import std;
+import kometa_tv from "..";
+import kometa from "../vendor/kometa-fm";
+import etch from "../vendor/goose-etch";
 
 import .av_clock;
+import .av_session;
