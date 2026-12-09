@@ -109,6 +109,7 @@ root struct AvSession {
     audio_eos:              bool                       = true,
     seek_preroll_us:        i64                        = -1,
     has_preroll_last:       bool                       = false,
+    ckpt_skip_all:          bool                       = false,
     cur_gop_kidx:           i64                        = -1,
     last_video_pts_us:      i64                        = -1,
     mp4_moov_off:           i64                        = 0,
@@ -247,6 +248,7 @@ fn av_reset_session_fields(
     s.audio_eos = true;
     s.seek_preroll_us = -1;
     s.has_preroll_last = false;
+    s.ckpt_skip_all = false;
     s.cur_gop_kidx = -1;
     s.last_video_pts_us = -1;
     av_clock_init(s.clock, false, 0);
@@ -759,6 +761,47 @@ fn av_next_streaming_pkt(s: AvSession&) -> kometa_tv::VideoPacket, kometa_tv::De
     return pkt, st;
 }
 
+fn av_mp4_max_pts_us(s: const AvSession&) -> i64 {
+    let samples = s.mp4.samples[..];
+    let n = samples.len;
+    guard n > 0 else { return -1; }
+    let start = if n > 64 { n - 64 } else { 0 };
+    var max_pts = samples[start].pts_us;
+    for i in (start + 1)..n {
+        let p = samples[i].pts_us;
+        if p > max_pts { max_pts = p; }
+    }
+    return max_pts;
+}
+
+fn av_sync_skip_export_before_us(s: AvSession&) {
+    guard s.info.container == AvContainer.Mp4 && !s.mp4.is_fragmented else {
+        s.dec.skip_export_before_us = -1;
+        return;
+    }
+    if s.ckpt_skip_all {
+        s.dec.skip_export_before_us = AV_CLOCK_MAX_I64;
+        return;
+    }
+    guard s.seek_preroll_us >= 0 else {
+        s.dec.skip_export_before_us = -1;
+        return;
+    }
+    let max_pts = av_mp4_max_pts_us(s);
+    let cap = if max_pts > 200_000 { max_pts - 200_000 } else { -1 };
+    if cap < 0 {
+        s.dec.skip_export_before_us = -1;
+    } else {
+        s.dec.skip_export_before_us = if s.seek_preroll_us < cap { s.seek_preroll_us } else { cap };
+    }
+}
+
+// Enables or disables checkpoint-capture output skipping (skips all exported frames, even near EOF).
+fn av_set_ckpt_skip_all(s: AvSession&, enabled: bool) {
+    s.ckpt_skip_all = enabled;
+    av_sync_skip_export_before_us(s);
+}
+
 fn av_handle_decoded_frame(s: AvSession&, frm: const kometa_video::VideoFrame&) -> bool, AvStatus {
     if s.seek_preroll_us >= 0 && frm.pts_us < s.seek_preroll_us {
         s.has_preroll_last = true;
@@ -766,6 +809,8 @@ fn av_handle_decoded_frame(s: AvSession&, frm: const kometa_video::VideoFrame&) 
     }
     s.seek_preroll_us = -1;
     s.has_preroll_last = false;
+    s.ckpt_skip_all = false;
+    s.dec.skip_export_before_us = -1;
     s.last_video_pts_us = frm.pts_us;
     return true, AvStatus.VideoFrame;
 }
@@ -775,10 +820,48 @@ fn av_finish_flush_eos(s: AvSession&, frm: const kometa_video::VideoFrame&) -> b
     if s.has_preroll_last {
         s.seek_preroll_us = -1;
         s.has_preroll_last = false;
+        s.ckpt_skip_all = false;
+        s.dec.skip_export_before_us = -1;
         if frm.width > 0 { s.last_video_pts_us = frm.pts_us; }
         return true, AvStatus.VideoFrame;
     }
+    s.ckpt_skip_all = false;
+    s.dec.skip_export_before_us = -1;
     return true, AvStatus.Eos;
+}
+
+fn av_has_ready_h264_output(s: const AvSession&, vid: const kometa_tv::VideoCodecWork&) -> bool {
+    guard !s.video_flushing && s.dec.codec == kometa_tv::VideoCodec.H264 else { return false; }
+    return kometa_video::h264_dpb_pick_output(vid.h264_dpb, vid.h264.reorder_limit, false) >= 0;
+}
+
+fn av_has_buffered_h264_output(s: const AvSession&, vid: const kometa_tv::VideoCodecWork&) -> bool {
+    guard s.dec.codec == kometa_tv::VideoCodec.H264 && !s.video_eos && !s.video_error else {
+        return false;
+    }
+    return kometa_video::h264_dpb_pick_output(vid.h264_dpb, 0, true) >= 0;
+}
+
+fn av_drain_ready_h264_step(
+    s:   AvSession&,
+    vid: kometa_tv::VideoCodecWork&,
+    frm: kometa_video::VideoFrame&,
+) -> bool, AvStatus {
+    for _ in 17 {
+        var got = false;
+        let err = s.dec.drain_frame(vid, frm, got);
+        guard kometa_video::ok(err) else { return true, av_fail_video(s, err); }
+        if got {
+            s.video_draining = av_has_ready_h264_output(s, vid);
+            return av_handle_decoded_frame(s, frm);
+        }
+        if !av_has_ready_h264_output(s, vid) {
+            s.video_draining = false;
+            return false, AvStatus.Ok;
+        }
+    }
+    s.video_draining = av_has_ready_h264_output(s, vid);
+    return false, AvStatus.Ok;
 }
 
 fn av_drain_or_flush_step(
@@ -786,20 +869,11 @@ fn av_drain_or_flush_step(
     vid: kometa_tv::VideoCodecWork&,
     frm: kometa_video::VideoFrame&,
 ) -> bool, AvStatus {
-    if s.video_draining {
-        var got = false;
-        let err = if s.video_flushing {
-            s.dec.flush_frame(vid, frm, got)
-        } else {
-            s.dec.drain_frame(vid, frm, got)
-        };
-        guard kometa_video::ok(err) else { return true, av_fail_video(s, err); }
-        if got { return av_handle_decoded_frame(s, frm); }
-        s.video_draining = false;
-        if s.video_flushing { return av_finish_flush_eos(s, frm); }
-        return false, AvStatus.Ok;
+    if s.video_draining && !s.video_flushing {
+        return av_drain_ready_h264_step(s, vid, frm);
     }
     if s.video_flushing {
+        s.video_draining = false;
         var got = false;
         let err = s.dec.flush_frame(vid, frm, got);
         guard kometa_video::ok(err) else { return true, av_fail_video(s, err); }
@@ -819,8 +893,15 @@ fn av_request_mp4_pkt_io(s: AvSession&, pkt: kometa_tv::VideoPacket, win_end: i6
     return av_set_need(s, AvNeedOwner.VideoIo, pkt.data_off, pkt.data_len, want);
 }
 
-fn av_after_video_decode(s: AvSession&, frm: const kometa_video::VideoFrame&, got: bool) -> bool, AvStatus {
-    if s.dec.codec == kometa_tv::VideoCodec.H264 { s.video_draining = true; }
+fn av_after_video_decode(
+    s:   AvSession&,
+    vid: const kometa_tv::VideoCodecWork&,
+    frm: const kometa_video::VideoFrame&,
+    got: bool,
+) -> bool, AvStatus {
+    if s.dec.codec == kometa_tv::VideoCodec.H264 {
+        s.video_draining = av_has_ready_h264_output(s, vid);
+    }
     if got { return av_handle_decoded_frame(s, frm); }
     return false, AvStatus.Ok;
 }
@@ -899,7 +980,7 @@ fn av_step_mp4_nonfrag(
     );
     guard kometa_video::ok(derr) else { return true, av_fail_video(s, derr); }
     if pkt.keyframe { s.cur_gop_kidx = sample_idx; }
-    return av_after_video_decode(s, frm, got);
+    return av_after_video_decode(s, vid, frm, got);
 }
 
 fn av_step_streaming_video(
@@ -930,7 +1011,7 @@ fn av_step_streaming_video(
         pkt.duration_us,
     );
     guard kometa_video::ok(derr) else { return true, av_fail_video(s, derr); }
-    let h, dst = av_after_video_decode(s, frm, got);
+    let h, dst = av_after_video_decode(s, vid, frm, got);
     av_compact_streaming(s, AV_COMPACT_THRESH);
     return h, dst;
 }
@@ -969,7 +1050,7 @@ fn av_step_video_slice_iter(
 ) -> bool, AvStatus {
     let done, st = av_step_video_once(s, vid, out);
     if done { return true, st; }
-    if flush_if_draining && s.video_draining {
+    if flush_if_draining && (s.video_draining || av_has_buffered_h264_output(s, vid)) {
         let fdone, fst = av_flush_draining_frame(s, vid, out);
         if fdone { return true, fst; }
     }
@@ -1064,6 +1145,7 @@ fn av_reset_video_decode_flags(s: AvSession&, vid: kometa_tv::VideoCodecWork&, k
     s.video_err = kometa_video::VideoError.Ok;
     s.has_preroll_last = false;
     s.seek_preroll_us = -1;
+    s.ckpt_skip_all = false;
     s.cur_gop_kidx = -1;
     s.last_video_pts_us = -1;
     if !keep_io {
@@ -1089,6 +1171,7 @@ fn av_seek_mp4_to_kidx(
     s.mp4.pos = kidx;
     s.seek_preroll_us = preroll_us;
     s.cur_gop_kidx = kidx;
+    av_sync_skip_export_before_us(s);
 }
 
 fn av_can_fast_fwd_mp4(s: const AvSession&, kidx: i64, tgt: i64) -> bool {
@@ -1099,12 +1182,49 @@ fn av_can_fast_fwd_mp4(s: const AvSession&, kidx: i64, tgt: i64) -> bool {
     return !s.video_error && !s.video_eos && !s.video_flushing;
 }
 
+// Scans up to 24 packets in `[start..end)` and returns the minimum `pts_us`, or `AV_CLOCK_MAX_I64` if empty.
+fn mp4_suffix_min_pts(samples: const kometa_tv::VideoPacket[:], start: i64, end: i64) -> i64 {
+    let lim = if end < samples.len { end } else { samples.len };
+    let s0 = if start > 0 { start } else { 0 };
+    guard s0 >= 0 && s0 < lim && lim <= samples.len else { return AV_CLOCK_MAX_I64; }
+    let hi = if s0 + 24 < lim { s0 + 24 } else { lim };
+    var min_pts = samples[s0].pts_us;
+    for i in (s0 + 1)..hi {
+        let p = samples[i].pts_us;
+        if p < min_pts { min_pts = p; }
+    }
+    return min_pts;
+}
+
+// Applies `ck` for a non-fragmented MP4 H.264 seek to `target_us` unless forward progress is already closer.
+fn av_seek_mp4_with_ckpt(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    ck:        const SeekCkpt&,
+    target_us: i64,
+) -> bool {
+    guard ckpt_session_ready_h264(s) && ck.valid && ck.kidx >= 0 else { return false; }
+    let tgt = if target_us > 0 { target_us } else { 0 };
+    let kidx = kometa_tv::mp4_find_seek_sample(s.mp4, tgt);
+    guard kidx == ck.kidx && ck.max_coded_pts_us < tgt && ck.min_future_pts_us >= ck.max_coded_pts_us else {
+        return false;
+    }
+    if av_can_fast_fwd_mp4(s, kidx, tgt) && ck.mp4_pos <= s.mp4.pos {
+        return false;
+    }
+    guard ckpt_restore_h264(s, vid, ck, tgt) else { return false; }
+    av_clock_on_audio_seek(s.clock, tgt, 0);
+    return true;
+}
+
 fn av_seek_video(s: AvSession&, vid: kometa_tv::VideoCodecWork&, tgt: i64) {
     if s.info.container == AvContainer.Mp4 && !s.mp4.is_fragmented {
         let kidx = kometa_tv::mp4_find_seek_sample(s.mp4, tgt);
         if av_can_fast_fwd_mp4(s, kidx, tgt) {
             s.seek_preroll_us = tgt;
             s.has_preroll_last = false;
+            s.ckpt_skip_all = false;
+            av_sync_skip_export_before_us(s);
             return;
         }
         av_seek_mp4_to_kidx(s, vid, kidx, tgt);

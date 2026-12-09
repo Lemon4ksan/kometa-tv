@@ -10,6 +10,8 @@ const KEY_CACHE_MAX_DIM:         i64 = 8192;
 const KEY_CACHE_MAX_FRAME_BYTES: i64 = KEY_CACHE_MAX_DIM * KEY_CACHE_MAX_DIM * 4;
 const WEBM_SCRUB_INTERVAL_US:    i64 = 120_000;
 const WEBM_SCRUB_MAX_WAIT_MS:    i64 = 120;
+const SCRUB_CLICK_HOLD_US:       i64 = 110_000;
+const SCRUB_DRAG_PX_THRESH:      f32 = 3.0;
 
 // Control commands dispatched from UI/clock thread to the async video decode worker.
 enum VideoCmdKind {
@@ -419,4 +421,11 @@ fn worker_record_decoded_state(
     if s.video_eos {
         ctrl.eos = true;
     }
+}
+
+// Returns true when pointer drag distance or hold time crosses click-vs-drag threshold for first activation.
+fn should_activate_scrub_drag(already_sent: bool, press_x: f32, cur_x: f32, elapsed_us: i64) -> bool {
+    guard !already_sent else { return false; }
+    let dx = abs(cur_x - press_x);
+    return dx >= SCRUB_DRAG_PX_THRESH || elapsed_us >= SCRUB_CLICK_HOLD_US;
 }

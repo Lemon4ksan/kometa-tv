@@ -12,3 +12,4 @@ import etch from "../vendor/goose-etch";
 import .av_clock;
 import .av_session;
 import .av_ctrl;
+import .av_ckpt;

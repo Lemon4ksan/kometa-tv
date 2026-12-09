@@ -27,18 +27,19 @@ struct VideoH264Ts {
 // Plain stateful unified video decoder wrapping VP8, VP9, H.264, and AV1.
 // Strictly video-only; `extradata` is the final field so `VideoDecoder` can live inside `VideoStreamPipeline`.
 struct VideoDecoder {
-    codec:             VideoCodec               = VideoCodec.Unknown,
-    initialized:       bool                     = false,
-    extradata_applied: bool                     = false,
-    width:             i64                      = 0,
-    height:            i64                      = 0,
-    frame_cnt:         i64                      = 0,
-    last_shown:        bool                     = false,
-    nal_len_size:      i32                      = 4,
-    vp9:               kometa_video::Vp9Decoder = kometa_video::Vp9Decoder { .. },
-    av1:               kometa_video::Av1Decoder = kometa_video::Av1Decoder {},
-    h264_ts:           VideoH264Ts[32]          = [VideoH264Ts {}; 32],
-    extradata:         u8[>..]                  = [],
+    codec:                 VideoCodec               = VideoCodec.Unknown,
+    initialized:           bool                     = false,
+    extradata_applied:     bool                     = false,
+    width:                 i64                      = 0,
+    height:                i64                      = 0,
+    frame_cnt:             i64                      = 0,
+    last_shown:            bool                     = false,
+    nal_len_size:          i32                      = 4,
+    vp9:                   kometa_video::Vp9Decoder = kometa_video::Vp9Decoder { .. },
+    av1:                   kometa_video::Av1Decoder = kometa_video::Av1Decoder {},
+    h264_ts:               VideoH264Ts[32]          = [VideoH264Ts {}; 32],
+    skip_export_before_us: i64                      = -1,
+    extradata:             u8[>..]                  = [],
 }
 
 fn h264_ts_clear(dec: VideoDecoder&) {
@@ -123,6 +124,7 @@ fn video_decoder_init(dec: VideoDecoder&, work: VideoCodecWork&, codec: VideoCod
     dec.frame_cnt = 0;
     dec.last_shown = false;
     dec.nal_len_size = 4;
+    dec.skip_export_before_us = -1;
     h264_ts_clear(dec);
     dec.extradata.clear();
     guard codec != VideoCodec.Unknown else { return kometa_video::VideoError.UnsupportedFormat; }
@@ -137,6 +139,7 @@ fn reset(dec: VideoDecoder&, work: VideoCodecWork&) {
     dec.height = 0;
     dec.frame_cnt = 0;
     dec.last_shown = false;
+    dec.skip_export_before_us = -1;
     h264_ts_clear(dec);
     guard dec.initialized && dec.codec != VideoCodec.Unknown else { return; }
     if dec.codec == VideoCodec.Av1 {
@@ -170,6 +173,7 @@ fn clear(dec: VideoDecoder&, work: VideoCodecWork&) {
     dec.codec = VideoCodec.Unknown;
     dec.initialized = false;
     dec.extradata_applied = false;
+    dec.skip_export_before_us = -1;
     dec.extradata.clear();
 }
 
@@ -268,18 +272,24 @@ fn decode_h264_pkt(
     pts_us:      i64,
     duration_us: i64,
 ) -> kometa_video::VideoError {
+    let skip_export = dec.skip_export_before_us >= 0;
     var pre_need: bool[17] = [false; 17];
     var pre_uid:  i32[17]  = [0; 17];
-    h264_snapshot_dpb(work.h264_dpb, pre_need, pre_uid);
+    if !skip_export { h264_snapshot_dpb(work.h264_dpb, pre_need, pre_uid); }
     let uid_before = work.h264_dpb.next_uid;
 
+    if skip_export { work.h264.defer_export = true; }
     let err = kometa_video::h264_decode_packet(work.h264, work.h264_dpb, work.h264_ctx, pkt, out, got_frame);
+    if skip_export { work.h264.defer_export = false; }
     if !kometa_video::ok(err) { return err; }
 
     var fallback_uid = uid_before;
     if work.h264_dpb.next_uid > uid_before {
         fallback_uid = work.h264_dpb.next_uid - 1;
         h264_ts_push(dec, fallback_uid, pts_us, duration_us);
+    }
+    if skip_export {
+        return pop_h264_queued(dec, work, out, got_frame, false);
     }
     if got_frame {
         let uid = h264_find_popped_uid(work.h264_dpb, pre_need, pre_uid, fallback_uid);
@@ -320,23 +330,23 @@ fn pop_h264_queued(
     got_frame: bool&,
     force_all: bool,
 ) -> kometa_video::VideoError {
+    got_frame = false;
     let lim = if force_all { 0 } else { work.h264.reorder_limit };
     let slot = kometa_video::h264_dpb_pick_output(work.h264_dpb, lim, force_all);
-    var uid: i32 = 0;
-    if slot >= 0 && slot < 17 { uid = work.h264_dpb.slots[slot].uid; }
-
-    let err = if force_all {
-        kometa_video::h264_flush_frame(work.h264_dpb, out, got_frame)
-    } else {
-        kometa_video::h264_pop_output_frame(work.h264, work.h264_dpb, out, got_frame, false)
-    };
-    if !kometa_video::ok(err) { return err; }
-    if got_frame {
-        let f_pts, f_dur, has_ts = h264_ts_take(dec, uid);
-        let out_pts = if has_ts { f_pts } else { 0 };
-        let out_dur = if has_ts { f_dur } else { 0 };
-        record_shown_frame(dec, out, out_pts, out_dur);
+    let slot64: i64 = slot;
+    guard slot64 >= 0 && slot64 < 17 else { return kometa_video::VideoError.Ok; }
+    let uid = work.h264_dpb.slots[slot64].uid;
+    let f_pts, f_dur, has_ts = h264_ts_take(dec, uid);
+    if !force_all && dec.skip_export_before_us >= 0 && has_ts && f_pts < dec.skip_export_before_us {
+        kometa_video::h264_dpb_mark_output_done(work.h264_dpb, slot64);
+        return kometa_video::VideoError.Ok;
     }
+    let err = kometa_video::h264_export_dpb_slot(work.h264_dpb, slot, out);
+    if !kometa_video::ok(err) { return err; }
+    got_frame = true;
+    let out_pts = if has_ts { f_pts } else { 0 };
+    let out_dur = if has_ts { f_dur } else { 0 };
+    record_shown_frame(dec, out, out_pts, out_dur);
     return kometa_video::VideoError.Ok;
 }
 
