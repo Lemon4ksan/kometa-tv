@@ -220,6 +220,36 @@ fn test_decoded_state_and_seq_helpers() {
     assert(ctrl.shown_kidx == 7 && ctrl.eos);
 }
 
+fn test_scrub_drag_threshold() {
+    assert(kometa_av::SCRUB_CLICK_HOLD_US == 110_000);
+    assert(kometa_av::SCRUB_DRAG_PX_THRESH == 3.0);
+
+    // Quick click (< 3.0 px in either direction and < 110_000 us) stays false.
+    assert(!kometa_av::should_activate_scrub_drag(false, 100.0, 100.0, 0));
+    assert(!kometa_av::should_activate_scrub_drag(false, 100.0, 102.9, 109_999));
+    assert(!kometa_av::should_activate_scrub_drag(false, 100.0, 97.1, 50_000));
+    assert(!kometa_av::should_activate_scrub_drag(false, 100.0, 100.0, -500));
+
+    // Movement >= 3.0 px in either direction activates immediately.
+    assert(kometa_av::should_activate_scrub_drag(false, 100.0, 103.0, 0));
+    assert(kometa_av::should_activate_scrub_drag(false, 100.0, 97.0, 0));
+    assert(kometa_av::should_activate_scrub_drag(false, 100.0, 120.5, 15_000));
+
+    // Hold >= 110_000 us activates even without pointer movement.
+    assert(kometa_av::should_activate_scrub_drag(false, 100.0, 100.0, 110_000));
+    assert(kometa_av::should_activate_scrub_drag(false, 100.0, 101.5, 250_000));
+
+    // Already sent suppresses duplicate activation while caller's sent flag stays true.
+    var sent = false;
+    sent = sent || kometa_av::should_activate_scrub_drag(sent, 100.0, 100.0, 50_000);
+    assert(!sent);
+    sent = sent || kometa_av::should_activate_scrub_drag(sent, 100.0, 103.0, 50_000);
+    assert(sent);
+    assert(!kometa_av::should_activate_scrub_drag(sent, 100.0, 100.0, 0));
+    assert(!kometa_av::should_activate_scrub_drag(sent, 100.0, 150.0, 500_000));
+    assert(sent);
+}
+
 fn main() {
     test_key_cache_lru_and_budget();
     test_key_cache_resolution_change_reinit();
@@ -227,5 +257,6 @@ fn main() {
     test_scrub_plan_shown_kidx_and_exact_seek();
     test_webm_wait_throttle_and_preemption();
     test_decoded_state_and_seq_helpers();
+    test_scrub_drag_threshold();
     print("av ctrl tests ok\n");
 }
