@@ -679,11 +679,199 @@ fn test_fmp4_streaming_av1_and_rebase() {
     assert(cur_sa.samples.len == 2);
 }
 
+fn build_seek_test_stbl(
+    stbl:         u8[>..]&,
+    mdat_off:     u32,
+    num_samples:  i64,
+    sample_delta: u32,
+    kf_1based:    const u32[:],
+) {
+    make_visual_stsd(stbl, 320, 240);
+
+    var stts: u8[>..] = [];
+    push_be32(stts, 0);
+    push_be32(stts, 1);
+    push_be32(stts, num_samples as! u32);
+    push_be32(stts, sample_delta);
+    push_box(stbl, "stts", stts[..]);
+
+    var stsc: u8[>..] = [];
+    push_be32(stsc, 0);
+    push_be32(stsc, 1);
+    push_be32(stsc, 1);
+    push_be32(stsc, num_samples as! u32);
+    push_be32(stsc, 1);
+    push_box(stbl, "stsc", stsc[..]);
+
+    var stsz: u8[>..] = [];
+    push_be32(stsz, 0);
+    push_be32(stsz, 4);
+    push_be32(stsz, num_samples as! u32);
+    push_box(stbl, "stsz", stsz[..]);
+
+    var stco: u8[>..] = [];
+    push_be32(stco, 0);
+    push_be32(stco, 1);
+    push_be32(stco, mdat_off);
+    push_box(stbl, "stco", stco[..]);
+
+    if kf_1based.len > 0 {
+        var stss: u8[>..] = [];
+        push_be32(stss, 0);
+        push_be32(stss, kf_1based.len as! u32);
+        for &kf in kf_1based { push_be32(stss, kf); }
+        push_box(stbl, "stss", stss[..]);
+    }
+}
+
+fn build_seek_test_mp4(
+    out:          u8[>..]&,
+    num_samples:  i64,
+    sample_delta: u32,
+    kf_1based:    const u32[:],
+) {
+    out.clear();
+    var ftyp: u8[>..] = [];
+    ftyp.append("isom");
+    push_be32(ftyp, 0);
+    push_box(out, "ftyp", ftyp[..]);
+
+    let mdat_data_off: u32 = (out.len + 8) as! u32;
+    var mdat_body: u8[>..] = [];
+    mdat_body.resize(num_samples * 4, 0x11);
+    push_box(out, "mdat", mdat_body[..]);
+
+    var stbl: u8[>..] = [];
+    build_seek_test_stbl(stbl, mdat_data_off, num_samples, sample_delta, kf_1based);
+    var minf: u8[>..] = [];
+    push_box(minf, "stbl", stbl[..]);
+
+    var mdhd: u8[>..] = [];
+    for _ in 3 { push_be32(mdhd, 0); }
+    push_be32(mdhd, 1000);
+    push_be32(mdhd, (num_samples as! u32) * sample_delta);
+
+    var hdlr: u8[>..] = [];
+    for _ in 2 { push_be32(hdlr, 0); }
+    hdlr.append("vide");
+
+    var mdia: u8[>..] = [];
+    push_box(mdia, "mdhd", mdhd[..]);
+    push_box(mdia, "hdlr", hdlr[..]);
+    push_box(mdia, "minf", minf[..]);
+
+    var tkhd: u8[>..] = [];
+    for _ in 12 { tkhd.push(0); }
+    push_be32(tkhd, 1);
+
+    var trak: u8[>..] = [];
+    push_box(trak, "tkhd", tkhd[..]);
+    push_box(trak, "mdia", mdia[..]);
+
+    var moov: u8[>..] = [];
+    push_box(moov, "trak", trak[..]);
+    push_box(out, "moov", moov[..]);
+}
+
+fn check_seek_pairs(
+    cur:     const kometa_tv::Mp4VideoCursor&,
+    targets: const i64[:],
+    expect:  const i64[:],
+) {
+    guard targets.len == expect.len else {
+        assert(false);
+        return;
+    }
+    for i in targets.len {
+        assert(kometa_tv::mp4_find_seek_sample(cur, targets[i]) == expect[i]);
+    }
+}
+
+fn test_mp4_find_seek_sample_boundaries() {
+    // 0-sample / empty cursor returns -1 across negative, zero, and positive targets.
+    var empty_cur = kometa_tv::Mp4VideoCursor { .. };
+    assert(kometa_tv::mp4_find_seek_sample(empty_cur, -1_000) == -1);
+    assert(kometa_tv::mp4_find_seek_sample(empty_cur, 0) == -1);
+    assert(kometa_tv::mp4_find_seek_sample(empty_cur, 1_000_000) == -1);
+
+    // Multiple sync keyframes starting after sample 0: 1-based [2, 5, 8, 11] => 0-based [1, 4, 7, 10]
+    // at pts_us [100_000, 400_000, 700_000, 1_000_000].
+    const SYNC_KFS: u32[4] = [2, 5, 8, 11];
+    var mp4: u8[>..] = [];
+    build_seek_test_mp4(mp4, 12, 100, SYNC_KFS[..]);
+
+    var cur = kometa_tv::Mp4VideoCursor { .. };
+    assert(kometa_tv::mp4_open_video(cur, mp4[..]) == kometa_tv::DemuxStatus.Ok);
+    assert(cur.samples.len == 12);
+    assert(cur.kf_stride == 1);
+    guard cur.keyframes.len == 4 else {
+        assert(false);
+        return;
+    }
+    assert(cur.keyframes[0] == 1);
+    assert(cur.keyframes[1] == 4);
+    assert(cur.keyframes[2] == 7);
+    assert(cur.keyframes[3] == 10);
+
+    const TARGETS: i64[13] = [
+        -100, 0, 99_999, 100_000, 100_001, 399_999, 400_000, 699_999, 700_000, 999_999, 1_000_000, 1_000_001, 9_999_999,
+    ];
+    const EXPECT: i64[13] = [0, 0, 0, 1, 1, 1, 4, 4, 7, 7, 10, 10, 10];
+    check_seek_pairs(cur, TARGETS[..], EXPECT[..]);
+
+    // Linear fallback path (cur.keyframes.len == 0) must match binary-search path identically.
+    cur.keyframes.clear();
+    check_seek_pairs(cur, TARGETS[..], EXPECT[..]);
+
+    // Progressive B-frame CTTS out-of-order PTS check (sample 0 kf @33333, sample 1 !kf @0, sample 2 kf @99999).
+    var prog_mp4: u8[>..] = [];
+    build_progressive_mp4(prog_mp4);
+    var pcur = kometa_tv::Mp4VideoCursor { .. };
+    assert(kometa_tv::mp4_open_video(pcur, prog_mp4[..]) == kometa_tv::DemuxStatus.Ok);
+    const P_TARGETS: i64[7] = [-1, 0, 33_332, 33_333, 99_998, 99_999, 500_000];
+    const P_EXPECT:  i64[7] = [0, 0, 0, 0, 0, 2, 2];
+    check_seek_pairs(pcur, P_TARGETS[..], P_EXPECT[..]);
+}
+
+fn test_mp4_find_seek_sample_synthetic_and_stride() {
+    // Single keyframe sample and zero-keyframe fallback cases on synthetic samples.
+    var syn = kometa_tv::Mp4VideoCursor { .. };
+    syn.samples.push(kometa_tv::VideoPacket {
+        data_off: 0, data_len: 4, pts_us: 42_000, dts_us: 42_000, duration_us: 10_000, keyframe: true,
+    });
+    assert(kometa_tv::mp4_find_seek_sample(syn, 0) == 0);
+    assert(kometa_tv::mp4_find_seek_sample(syn, 42_000) == 0);
+    assert(kometa_tv::mp4_find_seek_sample(syn, 99_000) == 0);
+
+    syn.samples.clear();
+    for i in 4 {
+        syn.samples.push(kometa_tv::VideoPacket {
+            data_off:    i * 4, data_len: 4, pts_us: (i + 1) * 50_000, dts_us: (i + 1) * 50_000,
+            duration_us: 50_000, keyframe: false,
+        });
+    }
+    assert(kometa_tv::mp4_find_seek_sample(syn, 0) == 0);
+    assert(kometa_tv::mp4_find_seek_sample(syn, 250_000) == 0);
+
+    // > MP4_KEYFRAME_CAP (4096) all-keyframe stream exercises kf_stride == 2 window scan.
+    var empty_kfs: u32[>..] = [];
+    var big_mp4:   u8[>..]  = [];
+    build_seek_test_mp4(big_mp4, 4200, 1, empty_kfs[..]);
+    var bcur = kometa_tv::Mp4VideoCursor { .. };
+    assert(kometa_tv::mp4_open_video(bcur, big_mp4[..]) == kometa_tv::DemuxStatus.Ok);
+    assert(bcur.samples.len == 4200 && bcur.kf_stride == 2 && bcur.keyframes.len == 2100);
+    const B_TARGETS: i64[8] = [-10, 0, 1_000, 1_999, 2_000, 4_198_999, 4_199_000, 9_000_000];
+    const B_EXPECT:  i64[8] = [0, 0, 1, 1, 2, 4198, 4199, 4199];
+    check_seek_pairs(bcur, B_TARGETS[..], B_EXPECT[..]);
+}
+
 fn main() {
     test_progressive_mp4_video();
     test_fragmented_mp4_video();
     test_mp4_cursor_plain_struct();
     test_progressive_mp4_streaming_partial_moov_and_mdat();
     test_fmp4_streaming_av1_and_rebase();
+    test_mp4_find_seek_sample_boundaries();
+    test_mp4_find_seek_sample_synthetic_and_stride();
     print("media mp4 tests ok\n");
 }
