@@ -27,6 +27,80 @@ fn h264_abs_diff_u8(a: u8, b: u8) -> i32 {
     return iabs(ai - bi);
 }
 
+fn h264_deblock_read6(plane: const u8[:], edge: i64, step: i64) -> bool, u8, u8, u8, u8, u8, u8 {
+    let n = plane.len;
+    let em3 = edge - 3 * step;
+    guard step > 0 && em3 >= 0 else { return false, 0, 0, 0, 0, 0, 0; }
+    let em2 = em3 + step;
+    let em1 = em2 + step;
+    let e0 = em1 + step;
+    let ep1 = e0 + step;
+    let ep2 = ep1 + step;
+    guard em3 < n && em2 < n && em1 < n && e0 < n && ep1 < n && ep2 < n else {
+        return false, 0, 0, 0, 0, 0, 0;
+    }
+    return true, plane[em3], plane[em2], plane[em1], plane[e0], plane[ep1], plane[ep2];
+}
+
+fn h264_deblock_write4(plane: u8[:], edge: i64, step: i64, np1: u8, np0: u8, nq0: u8, nq1: u8) {
+    let n = plane.len;
+    let em2 = edge - 2 * step;
+    guard step > 0 && em2 >= 0 else { return; }
+    let em1 = em2 + step;
+    let e0 = em1 + step;
+    let ep1 = e0 + step;
+    guard em2 < n && em1 < n && e0 < n && ep1 < n else { return; }
+    plane[em2] = np1;
+    plane[em1] = np0;
+    plane[e0] = nq0;
+    plane[ep1] = nq1;
+}
+
+fn h264_deblock_write2(plane: u8[:], idx0: i64, idx1: i64, v0: u8, v1: u8) {
+    guard idx0 >= 0 && idx0 < plane.len && idx1 >= 0 && idx1 < plane.len else { return; }
+    plane[idx0] = v0;
+    plane[idx1] = v1;
+}
+
+fn h264_deblock_normal_apply(
+    p2_u:    u8,
+    p1_u:    u8,
+    p0_u:    u8,
+    q0_u:    u8,
+    q1_u:    u8,
+    q2_u:    u8,
+    beta:    i32,
+    tc0:     i32,
+    is_luma: bool,
+) -> u8, u8, u8, u8 {
+    let p2: i32 = p2_u;
+    let p1: i32 = p1_u;
+    let p0: i32 = p0_u;
+    let q0: i32 = q0_u;
+    let q1: i32 = q1_u;
+    let q2: i32 = q2_u;
+    var np1 = p1_u;
+    var nq1 = q1_u;
+    var tc: i32 = tc0;
+    if is_luma {
+        let p0q0_half = (p0 + q0 + 1) >> 1;
+        if h264_abs_diff_u8(p2_u, p0_u) < beta {
+            let dp1 = iclip((p2 + p0q0_half - (p1 << 1)) >> 1, -tc0, tc0);
+            np1 = clamp_u8(p1 + dp1);
+            tc += 1;
+        }
+        if h264_abs_diff_u8(q2_u, q0_u) < beta {
+            let dq1 = iclip((q2 + p0q0_half - (q1 << 1)) >> 1, -tc0, tc0);
+            nq1 = clamp_u8(q1 + dq1);
+            tc += 1;
+        }
+    } else {
+        tc += 1;
+    }
+    let delta = iclip((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tc, tc);
+    return np1, clamp_u8(p0 + delta), clamp_u8(q0 - delta), nq1;
+}
+
 // Filters one 1D tap perpendicular to an edge (`bS = 1..3`) using `step` (1=vertical, stride=horizontal).
 fn h264_deblock_tap_normal(
     plane:   u8[:],
@@ -37,44 +111,13 @@ fn h264_deblock_tap_normal(
     tc0:     i32,
     is_luma: bool,
 ) {
-    guard step > 0 && edge >= 3 * step && edge + 2 * step < plane.len else { return; }
-    let p2_u = plane[edge - 3 * step];
-    let p1_u = plane[edge - 2 * step];
-    let p0_u = plane[edge - step];
-    let q0_u = plane[edge];
-    let q1_u = plane[edge + step];
-    let q2_u = plane[edge + 2 * step];
-
+    let ok, p2_u, p1_u, p0_u, q0_u, q1_u, q2_u = h264_deblock_read6(plane, edge, step);
+    if !ok { return; }
     if h264_abs_diff_u8(p0_u, q0_u) >= alpha { return; }
     if h264_abs_diff_u8(p1_u, p0_u) >= beta || h264_abs_diff_u8(q1_u, q0_u) >= beta { return; }
 
-    let p2: i32 = p2_u;
-    let p1: i32 = p1_u;
-    let p0: i32 = p0_u;
-    let q0: i32 = q0_u;
-    let q1: i32 = q1_u;
-    let q2: i32 = q2_u;
-
-    var tc: i32 = tc0;
-    if is_luma {
-        let p0q0_half = (p0 + q0 + 1) >> 1;
-        if h264_abs_diff_u8(p2_u, p0_u) < beta {
-            let dp1 = iclip((p2 + p0q0_half - (p1 << 1)) >> 1, -tc0, tc0);
-            plane[edge - 2 * step] = clamp_u8(p1 + dp1);
-            tc += 1;
-        }
-        if h264_abs_diff_u8(q2_u, q0_u) < beta {
-            let dq1 = iclip((q2 + p0q0_half - (q1 << 1)) >> 1, -tc0, tc0);
-            plane[edge + step] = clamp_u8(q1 + dq1);
-            tc += 1;
-        }
-    } else {
-        tc += 1;
-    }
-
-    let delta = iclip((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tc, tc);
-    plane[edge - step] = clamp_u8(p0 + delta);
-    plane[edge] = clamp_u8(q0 - delta);
+    let np1, np0, nq0, nq1 = h264_deblock_normal_apply(p2_u, p1_u, p0_u, q0_u, q1_u, q2_u, beta, tc0, is_luma);
+    h264_deblock_write4(plane, edge, step, np1, np0, nq0, nq1);
 }
 
 fn h264_deblock_strong_side(
@@ -88,7 +131,7 @@ fn h264_deblock_strong_side(
     beta:      i32,
     is_luma:   bool,
 ) -> u8, u8, u8 {
-    let diff2 = if v2 > v0 { v2 - v0 } else { v0 - v2 };
+    let diff2 = iabs(v2 - v0);
     if is_luma && small_gap && diff2 < beta {
         let n0 = (v2 + 2 * v1 + 2 * v0 + 2 * o0 + o1 + 4) >> 3;
         let n1 = (v2 + v1 + v0 + o0 + 2) >> 2;
@@ -108,34 +151,29 @@ fn h264_deblock_tap_strong(
     beta:    i32,
     is_luma: bool,
 ) {
-    guard step > 0 && edge >= 4 * step && edge + 3 * step < plane.len else { return; }
-    let p0_u = plane[edge - step];
-    let q0_u = plane[edge];
-    let p1_u = plane[edge - 2 * step];
-    let q1_u = plane[edge + step];
-
+    let em4 = edge - 4 * step;
+    let ep3 = edge + 3 * step;
+    guard step > 0 && em4 >= 0 && em4 < plane.len && ep3 >= 0 && ep3 < plane.len else { return; }
+    let ok, p2_u, p1_u, p0_u, q0_u, q1_u, q2_u = h264_deblock_read6(plane, edge, step);
+    if !ok { return; }
     if h264_abs_diff_u8(p0_u, q0_u) >= alpha { return; }
     if h264_abs_diff_u8(p1_u, p0_u) >= beta || h264_abs_diff_u8(q1_u, q0_u) >= beta { return; }
 
     let small_gap = h264_abs_diff_u8(p0_u, q0_u) < ((alpha >> 2) + 2);
-    let p3: i32 = plane[edge - 4 * step];
-    let p2: i32 = plane[edge - 3 * step];
+    let p3: i32 = plane[em4];
+    let p2: i32 = p2_u;
     let p1: i32 = p1_u;
     let p0: i32 = p0_u;
     let q0: i32 = q0_u;
     let q1: i32 = q1_u;
-    let q2: i32 = plane[edge + 2 * step];
-    let q3: i32 = plane[edge + 3 * step];
+    let q2: i32 = q2_u;
+    let q3: i32 = plane[ep3];
 
     let np0, np1, np2 = h264_deblock_strong_side(p0, p1, p2, p3, q0, q1, small_gap, beta, is_luma);
     let nq0, nq1, nq2 = h264_deblock_strong_side(q0, q1, q2, q3, p0, p1, small_gap, beta, is_luma);
 
-    plane[edge - step] = np0;
-    plane[edge - 2 * step] = np1;
-    plane[edge - 3 * step] = np2;
-    plane[edge] = nq0;
-    plane[edge + step] = nq1;
-    plane[edge + 2 * step] = nq2;
+    h264_deblock_write4(plane, edge, step, np1, np0, nq0, nq1);
+    h264_deblock_write2(plane, edge - 3 * step, edge + 2 * step, np2, nq2);
 }
 
 fn h264_deblock_segment(
@@ -151,7 +189,9 @@ fn h264_deblock_segment(
     is_luma:  bool,
 ) {
     if bsk <= 0 { return; }
-    let tc0: i32 = if bsk <= 3 { H264_DEBLOCK_TC0[idx_a * 3 + (bsk - 1)] } else { 0 };
+    guard idx_a >= 0 && idx_a < 52 else { return; }
+    let tc_idx = idx_a * 3 + (bsk - 1);
+    let tc0: i32 = if bsk >= 1 && bsk <= 3 && tc_idx >= 0 && tc_idx < 156 { H264_DEBLOCK_TC0[tc_idx] } else { 0 };
     for i in seg_len {
         let pos = seg_base + i * along;
         if bsk == 4 {
@@ -160,6 +200,15 @@ fn h264_deblock_segment(
             h264_deblock_tap_normal(plane, pos, step, alpha, beta, tc0, is_luma);
         }
     }
+}
+
+fn h264_deblock_ab(qp_av: i32, off_a: i32, off_b: i32) -> i32, i32, i32 {
+    let idx_a = iclip(qp_av + off_a, 0, 51);
+    let idx_b = iclip(qp_av + off_b, 0, 51);
+    guard idx_a >= 0 && idx_a < 52 && idx_b >= 0 && idx_b < 52 else { return 0, 0, 0; }
+    let alpha: i32 = H264_DEBLOCK_ALPHA[idx_a];
+    let beta:  i32 = H264_DEBLOCK_BETA[idx_b];
+    return idx_a, alpha, beta;
 }
 
 // Applies normal or strong deblocking across 4 segments of a 16-sample luma edge or 8-sample chroma edge.
@@ -176,10 +225,7 @@ fn h264_deblock_edge_segments(
     is_luma: bool,
 ) {
     guard bs.len >= 4 else { return; }
-    let idx_a = iclip(qp_av + off_a, 0, 51);
-    let idx_b = iclip(qp_av + off_b, 0, 51);
-    let alpha: i32 = H264_DEBLOCK_ALPHA[idx_a];
-    let beta:  i32 = H264_DEBLOCK_BETA[idx_b];
+    let idx_a, alpha, beta = h264_deblock_ab(qp_av, off_a, off_b);
     if alpha == 0 || beta == 0 { return; }
 
     for k in 4 {
@@ -188,18 +234,18 @@ fn h264_deblock_edge_segments(
     }
 }
 
+fn h264_mv_delta_ge4(mva: H264Mv, mvb: H264Mv) -> bool {
+    return iabs(mva.x - mvb.x) >= 4 || iabs(mva.y - mvb.y) >= 4;
+}
+
 fn h264_mv_differs(mva: H264Mv, mvb: H264Mv) -> bool {
     if mva.ref_id != mvb.ref_id { return true; }
     if mva.ref_id < 0 && mvb.ref_id < 0 && mva.ref_idx != mvb.ref_idx { return true; }
-    let dx = if mva.x > mvb.x { mva.x - mvb.x } else { mvb.x - mva.x };
-    let dy = if mva.y > mvb.y { mva.y - mvb.y } else { mvb.y - mva.y };
-    return dx >= 4 || dy >= 4;
+    return h264_mv_delta_ge4(mva, mvb);
 }
 
-fn h264_mv_delta_ge4(mva: H264Mv, mvb: H264Mv) -> bool {
-    let dx = if mva.x > mvb.x { mva.x - mvb.x } else { mvb.x - mva.x };
-    let dy = if mva.y > mvb.y { mva.y - mvb.y } else { mvb.y - mva.y };
-    return dx >= 4 || dy >= 4;
+fn h264_mv_matched_differs(p0: H264Mv, p1: H264Mv, r0: H264Mv, r1: H264Mv) -> bool {
+    return (p0.ref_id >= 0 && h264_mv_delta_ge4(p0, r0)) || (p1.ref_id >= 0 && h264_mv_delta_ge4(p1, r1));
 }
 
 fn h264_mv_pair_differs(p0: H264Mv, p1: H264Mv, q0: H264Mv, q1: H264Mv) -> bool {
@@ -209,12 +255,10 @@ fn h264_mv_pair_differs(p0: H264Mv, p1: H264Mv, q0: H264Mv, q1: H264Mv) -> bool 
             let d_swap = h264_mv_delta_ge4(p0, q1) || h264_mv_delta_ge4(p1, q0);
             return d_same && d_swap;
         }
-        return (p0.ref_id >= 0 && h264_mv_delta_ge4(p0, q0)) ||
-            (p1.ref_id >= 0 && h264_mv_delta_ge4(p1, q1));
+        return h264_mv_matched_differs(p0, p1, q0, q1);
     }
     if p0.ref_id == q1.ref_id && p1.ref_id == q0.ref_id {
-        return (p0.ref_id >= 0 && h264_mv_delta_ge4(p0, q1)) ||
-            (p1.ref_id >= 0 && h264_mv_delta_ge4(p1, q0));
+        return h264_mv_matched_differs(p0, p1, q1, q0);
     }
     return true;
 }
@@ -281,8 +325,8 @@ fn h264_edge_bs_ex(
     let p_mb_idx = (p_gy >> 2) * mb_w + (p_gx >> 2);
     guard q_mb_idx >= 0 && q_mb_idx < mb_info.len && p_mb_idx >= 0 && p_mb_idx < mb_info.len else { return 0; }
 
-    let qm = mb_info[q_mb_idx];
-    let pm = mb_info[p_mb_idx];
+    let qm .= mb_info[q_mb_idx];
+    let pm .= mb_info[p_mb_idx];
     if qm.is_intra || pm.is_intra { return h264_edge_intra_bs(edge_idx); }
     return h264_edge_inter_bs(pm, qm, q_gx, q_gy, p_gx, p_gy, mb_w, mv_grid, mv_l1, use_l1);
 }
@@ -338,8 +382,7 @@ fn h264_edge_bs_pair(
 ) {
     guard bs_out.len >= 4 else { return; }
     if qm.is_intra || pm.is_intra {
-        let iv = h264_edge_intra_bs(edge_idx);
-        for seg in 4 { bs_out[seg] = iv; }
+        fill(bs_out[0..4], h264_edge_intra_bs(edge_idx));
         return;
     }
     if is_vert {
@@ -365,13 +408,13 @@ fn h264_edge_bs_array(
     let p_gx0 = mb_x * 4 + (if is_vert { edge_idx - 1 } else { 0 });
     let p_gy0 = mb_y * 4 + (if is_vert { 0 } else { edge_idx - 1 });
     if p_gx0 < 0 || p_gy0 < 0 {
-        for seg in 4 { bs_out[seg] = 0; }
+        fill(bs_out[0..4], 0);
         return;
     }
     let q_idx = mb_y * mb_w + mb_x;
     let p_idx = (p_gy0 >> 2) * mb_w + (p_gx0 >> 2);
     guard q_idx >= 0 && q_idx < mb_info.len && p_idx >= 0 && p_idx < mb_info.len else {
-        for seg in 4 { bs_out[seg] = 0; }
+        fill(bs_out[0..4], 0);
         return;
     }
     h264_edge_bs_pair(mb_info[p_idx], mb_info[q_idx], mb_x, mb_y, edge_idx, is_vert, mb_w, mv_grid, mv_l1, use_l1, bs_out);
@@ -387,13 +430,15 @@ fn h264_edge_enabled(
 ) -> bool {
     let q_idx = mb_y * mb_w + mb_x;
     guard q_idx >= 0 && q_idx < mb_info.len else { return false; }
-    let qm = mb_info[q_idx];
+    let qm .= mb_info[q_idx];
     if qm.disable_idc == 1 { return false; }
     if edge_idx > 0 { return !((edge_idx & 1) != 0 && qm.transform_8x8); }
-    if (is_vert && mb_x == 0) || (!is_vert && mb_y == 0) { return false; }
+    let edge_coord = if is_vert { mb_x } else { mb_y };
+    if edge_coord == 0 { return false; }
     let p_idx = if is_vert { q_idx - 1 } else { q_idx - mb_w };
     guard p_idx >= 0 && p_idx < mb_info.len else { return false; }
-    if qm.disable_idc == 2 && qm.slice_id != mb_info[p_idx].slice_id { return false; }
+    let pm .= mb_info[p_idx];
+    if qm.disable_idc == 2 && qm.slice_id != pm.slice_id { return false; }
     return true;
 }
 
@@ -451,8 +496,8 @@ fn h264_deblock_mb_edge(
     let p_idx = if edge > 0 { q_idx } else if is_vert { q_idx - 1 } else { q_idx - mb_w };
     guard q_idx >= 0 && q_idx < mb_info.len && p_idx >= 0 && p_idx < mb_info.len else { return; }
 
-    let qm = mb_info[q_idx];
-    let pm = mb_info[p_idx];
+    let qm .= mb_info[q_idx];
+    let pm .= mb_info[p_idx];
     var bs: i32[4] = [0; 4];
     h264_edge_bs_pair(pm, qm, mb_x, mb_y, edge, is_vert, mb_w, mv_grid, mv_l1, use_l1, bs[..]);
     if (bs[0] | bs[1] | bs[2] | bs[3]) == 0 { return; }
@@ -486,7 +531,7 @@ fn h264_deblock_mb_pass_ex(
     use_l1:  bool,
 ) {
     let q_idx = mb_y * mb_w + mb_x;
-    guard q_idx < mb_info.len else { return; }
+    guard q_idx >= 0 && q_idx < mb_info.len else { return; }
     if mb_info[q_idx].disable_idc == 1 { return; }
     for edge in 4 {
         h264_deblock_mb_edge(

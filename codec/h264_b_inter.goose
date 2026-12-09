@@ -29,11 +29,14 @@ fn h264_b_make_mv(mx: i16, my: i16, ri: i8, slot: i32, dpb: const H264Dpb&) -> H
 }
 
 fn h264_b_implicit_weights(dpb: const H264Dpb&, cur_poc: i32, s0: i32, s1: i32) -> i32, i32 {
-    if s0 < 0 || s0 >= 17 || s1 < 0 || s1 >= 17 || dpb.slots[s0].is_long || dpb.slots[s1].is_long {
-        return 32, 32;
-    }
-    let poc0 = dpb.slots[s0].poc;
-    let poc1 = dpb.slots[s1].poc;
+    let i0: i64 = s0;
+    let i1: i64 = s1;
+    if i0 < 0 || i0 >= 17 || i1 < 0 || i1 >= 17 { return 32, 32; }
+    let sl0 .= dpb.slots[i0];
+    let sl1 .= dpb.slots[i1];
+    if sl0.is_long || sl1.is_long { return 32, 32; }
+    let poc0 = sl0.poc;
+    let poc1 = sl1.poc;
     let td = iclip(poc1 - poc0, -128, 127);
     if td == 0 { return 32, 32; }
     let tb = iclip(cur_poc - poc0, -128, 127);
@@ -42,6 +45,18 @@ fn h264_b_implicit_weights(dpb: const H264Dpb&, cur_poc: i32, s0: i32, s1: i32) 
     let w1 = dist_scale >> 2;
     if w1 < -64 || w1 > 128 { return 32, 32; }
     return 64 - w1, w1;
+}
+
+fn h264_b_blend_ok(
+    dst_len: i64,
+    d_off:   i64,
+    d_str:   i64,
+    s0_len:  i64,
+    s1_len:  i64,
+    w:       i64,
+    h:       i64,
+) -> bool {
+    return d_off >= 0 && d_str >= w && d_off + (h - 1) * d_str + w <= dst_len && h * w <= s0_len && h * w <= s1_len;
 }
 
 fn h264_b_blend_bi_unweighted(
@@ -53,19 +68,34 @@ fn h264_b_blend_bi_unweighted(
     w:     i64,
     h:     i64,
 ) {
-    guard w >= 1 && h >= 1 && d_off >= 0 && d_str >= w else { return; }
-    guard d_off + (h - 1) * d_str + w <= dst.len && h * w <= s0.len && h * w <= s1.len else { return; }
+    guard w >= 1 && h >= 1 && h264_b_blend_ok(dst.len, d_off, d_str, s0.len, s1.len, w, h) else { return; }
     for r in h {
         let doff = d_off + r * d_str;
         let soff = r * w;
-        let drow = dst[doff..(doff + w)];
-        let r0 = s0[soff..(soff + w)];
-        let r1 = s1[soff..(soff + w)];
-        for c in w {
-            let p0: i32 = r0[c];
-            let p1: i32 = r1[c];
-            drow[c] = ((p0 + p1 + 1) >> 1) as! u8;
+        guard doff >= 0 && doff + w <= dst.len && soff >= 0 && soff + w <= s0.len && soff + w <= s1.len else {
+            return;
         }
+        h264_avg2_row(dst[doff..(doff + w)], s0[soff..(soff + w)], s1[soff..(soff + w)], w);
+    }
+}
+
+fn h264_b_blend_bi_weighted_row(
+    drow:     u8[:],
+    r0:       const u8[:],
+    r1:       const u8[:],
+    w:        i64,
+    w0:       i32,
+    w1:       i32,
+    bias:     i32,
+    sh_amt:   u32,
+    off_comb: i32,
+) {
+    guard w >= 1 && drow.len >= w && r0.len >= w && r1.len >= w else { return; }
+    for c in w {
+        let p0: i32 = r0[c];
+        let p1: i32 = r1[c];
+        let v = ((p0 * w0 + p1 * w1 + bias) >> sh_amt) + off_comb;
+        drow[c] = clamp_u8(v);
     }
 }
 
@@ -83,23 +113,20 @@ fn h264_b_blend_bi_weighted(
     w1:     i32,
     o1:     i32,
 ) {
-    guard w >= 1 && h >= 1 && d_off >= 0 && d_str >= w else { return; }
-    guard d_off + (h - 1) * d_str + w <= dst.len && h * w <= s0.len && h * w <= s1.len else { return; }
-    let bias:   i32 = (1 as! i32) << (log_wd as! u32);
+    guard w >= 1 && h >= 1 && h264_b_blend_ok(dst.len, d_off, d_str, s0.len, s1.len, w, h) else { return; }
+    let one:    i32 = 1;
+    let bias:   i32 = one << (log_wd as! u32);
     let sh_amt: u32 = (log_wd + 1) as! u32;
     let off_comb = (o0 + o1 + 1) >> 1;
     for r in h {
         let doff = d_off + r * d_str;
         let soff = r * w;
-        let drow = dst[doff..(doff + w)];
-        let r0 = s0[soff..(soff + w)];
-        let r1 = s1[soff..(soff + w)];
-        for c in w {
-            let p0: i32 = r0[c];
-            let p1: i32 = r1[c];
-            let v = ((p0 * w0 + p1 * w1 + bias) >> sh_amt) + off_comb;
-            drow[c] = clamp_u8(v);
+        guard doff >= 0 && doff + w <= dst.len && soff >= 0 && soff + w <= s0.len && soff + w <= s1.len else {
+            return;
         }
+        h264_b_blend_bi_weighted_row(
+            dst[doff..(doff + w)], s0[soff..(soff + w)], s1[soff..(soff + w)], w, w0, w1, bias, sh_amt, off_comb,
+        );
     }
 }
 
@@ -200,8 +227,8 @@ fn h264_b_store_mv_rect(
     guard (gy + bh - 1) * s4 + gx + bw <= grid.len else { return; }
     for dy in bh {
         let row = (gy + dy) * s4 + gx;
-        let grow = grid[row..(row + bw)];
-        for dx in bw { grow[dx] = mv; }
+        guard row >= 0 && row + bw <= grid.len else { return; }
+        fill(grid[row..(row + bw)], mv);
     }
 }
 
@@ -224,8 +251,8 @@ fn h264_b_blend_expl_bi_planes(
     let i0: i64 = mv0.ref_idx;
     let i1: i64 = mv1.ref_idx;
     guard i0 >= 0 && i0 < 16 && i1 >= 0 && i1 < 16 else { return false; }
-    let wp0 = sh.l0_weights[i0];
-    let wp1 = sh.l1_weights[i1];
+    let wp0 .= sh.l0_weights[i0];
+    let wp1 .= sh.l1_weights[i1];
     let y_off = (gy * 4) * ctx.y_stride + (gx * 4);
     let c_off = (gy * 2) * ctx.c_stride + (gx * 2);
     h264_b_blend_bi_plane(ctx.y[..], y_off, ctx.y_stride, p0y, p1y, bw * 4, bh * 4, true, sh.luma_log2_denom, wp0.luma_w, wp0.luma_o, wp1.luma_w, wp1.luma_o);
@@ -282,10 +309,12 @@ fn h264_b_blend_bi_rect(
 
 fn h264_weight_plane_inplace(plane: u8[:], off: i64, str: i64, w: i64, h: i64, log_wd: i32, wt: i32, bias_off: i32) {
     guard w >= 1 && h >= 1 && off >= 0 && str >= w && off + (h - 1) * str + w <= plane.len else { return; }
-    let bias:   i32 = if log_wd >= 1 { (1 as! i32) << ((log_wd - 1) as! u32) } else { 0 };
+    let one:    i32 = 1;
+    let bias:   i32 = if log_wd >= 1 { one << ((log_wd - 1) as! u32) } else { 0 };
     let sh_amt: u32 = log_wd as! u32;
     for r in h {
         let ro = off + r * str;
+        guard ro >= 0 && ro + w <= plane.len else { return; }
         let row = plane[ro..(ro + w)];
         for c in w {
             let p: i32 = row[c];
@@ -309,8 +338,9 @@ fn h264_apply_rect_wp_inplace(
     }
     let y_off = (gy * 4) * ctx.y_stride + gx * 4;
     let c_off = (gy * 2) * ctx.c_stride + gx * 2;
-    let ld: i16 = ((1 as! i32) << (sh.luma_log2_denom as! u32)) as! i16;
-    let cd: i16 = ((1 as! i32) << (sh.chroma_log2_denom as! u32)) as! i16;
+    let one: i32 = 1;
+    let ld:  i16 = (one << (sh.luma_log2_denom as! u32)) as! i16;
+    let cd:  i16 = (one << (sh.chroma_log2_denom as! u32)) as! i16;
     if wp.luma_w != ld || wp.luma_o != 0 {
         h264_weight_plane_inplace(ctx.y[..], y_off, ctx.y_stride, bw * 4, bh * 4, sh.luma_log2_denom, wp.luma_w, wp.luma_o);
     }
@@ -422,7 +452,7 @@ fn h264_b_nb_mb_avail(
 ) -> bool {
     if mb_x < 0 || mb_x >= ctx.mb_w || mb_y < 0 || mb_y >= ctx.mb_h { return false; }
     let nb_idx = mb_y * ctx.mb_w + mb_x;
-    guard nb_idx < ctx.mb_slice_id.len else { return false; }
+    guard nb_idx >= 0 && nb_idx < ctx.mb_slice_id.len else { return false; }
     return ctx.mb_slice_id[nb_idx] == cur_slice;
 }
 
@@ -468,21 +498,7 @@ fn h264_b_predict_mv(
     if !av_c {
         mvc, av_c = h264_b_read_mv_nb(ctx, list_grid, gx - 1, gy - 1, cur_mb_x, cur_mb_y, cur_z, slice_id);
     }
-
-    let dx, dy, d_ok = h264_mvp_directional(part_tag, cur_ref, mva, av_a, mvb, av_b, mvc, av_c);
-    if d_ok { return dx, dy; }
-    if av_a && !av_b && !av_c { return mva.x, mva.y; }
-
-    let ma = av_a && mva.ref_idx == cur_ref;
-    let mb = av_b && mvb.ref_idx == cur_ref;
-    let mc = av_c && mvc.ref_idx == cur_ref;
-    if ma && !mb && !mc { return mva.x, mva.y; }
-    if !ma && mb && !mc { return mvb.x, mvb.y; }
-    if !ma && !mb && mc { return mvc.x, mvc.y; }
-
-    let mx = h264_median3_i32(mva.x, mvb.x, mvc.x) as! i16;
-    let my = h264_median3_i32(mva.y, mvb.y, mvc.y) as! i16;
-    return mx, my;
+    return h264_mvp_finish(part_tag, cur_ref, mva, av_a, mvb, av_b, mvc, av_c);
 }
 
 fn h264_b_min_pos_ref(a: i8, b: i8) -> i8 {
@@ -553,16 +569,22 @@ fn h264_b_spatial_direct_base(
 fn h264_b_col_is_zero(dpb: const H264Dpb&, col_gx: i64, col_gy: i64) -> bool {
     if dpb.l1_len <= 0 { return false; }
     let col_slot = dpb.l1_list[0];
-    if col_slot < 0 || col_slot >= 17 || dpb.slots[col_slot].is_long { return false; }
+    let cs: i64 = col_slot;
+    if cs < 0 || cs >= 17 { return false; }
+    if dpb.slots[cs].is_long { return false; }
     let cm = h264_dpb_col_mv_at(dpb, col_slot, col_gx, col_gy);
     if cm.ref_idx != 0 { return false; }
     return cm.x >= -1 && cm.x <= 1 && cm.y >= -1 && cm.y <= 1;
 }
 
 fn h264_b_temporal_find_l0(dpb: const H264Dpb&, uid: i32) -> i8 {
-    for k in dpb.l0_len {
-        let s = dpb.l0_list[k];
-        if s >= 0 && dpb.slots[s].uid == uid { return k as! i8; }
+    let l0_len = dpb.l0_len;
+    guard l0_len >= 0 && l0_len <= 17 else { return 0; }
+    for k in l0_len {
+        let s: i64 = dpb.l0_list[k];
+        if s >= 0 && s < 17 {
+            if dpb.slots[s].uid == uid { return k as! i8; }
+        }
     }
     return 0;
 }
@@ -580,11 +602,13 @@ fn h264_b_temporal_block(
         return H264Mv { x: 0, y: 0, ref_idx: 0, ref_id: -1 }, H264Mv { x: 0, y: 0, ref_idx: 0, ref_id: -1 };
     }
     let r0 = h264_b_temporal_find_l0(dpb, cm.ref_uid);
-    let r0_slot = dpb.l0_list[r0];
+    let r0_i: i64 = r0;
+    let r0_slot = if r0_i >= 0 && r0_i < 17 { dpb.l0_list[r0_i] } else { -1 };
     let r0_s: i64 = r0_slot;
-    let poc_col = dpb.slots[col_s].poc;
+    let col_sl .= dpb.slots[col_s];
+    let poc_col = col_sl.poc;
     let poc_0 = if r0_s >= 0 && r0_s < 17 { dpb.slots[r0_s].poc } else { cm.ref_poc };
-    if dpb.slots[col_s].is_long || poc_col == poc_0 {
+    if col_sl.is_long || poc_col == poc_0 {
         return H264Mv { x: cm.x, y: cm.y, ref_idx: r0, ref_id: -1 }, H264Mv { x: 0, y: 0, ref_idx: 0, ref_id: -1 };
     }
 

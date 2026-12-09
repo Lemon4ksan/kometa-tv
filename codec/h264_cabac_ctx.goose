@@ -36,46 +36,6 @@ root struct H264CabacMbCtx {
     prev_qp_delta_nz: bool      = false,
 }
 
-fn h264_cabac_reset_bools(buf: bool[>..]&, n: i64) {
-    guard n >= 0 else { return; }
-    if buf.len == n {
-        for i in n { buf[i] = false; }
-        return;
-    }
-    if buf.len > 0 { buf.resize(0); }
-    if n > 0 { buf.resize(n, false); }
-}
-
-fn h264_cabac_reset_u8(buf: u8[>..]&, n: i64) {
-    guard n >= 0 else { return; }
-    if buf.len == n {
-        for i in n { buf[i] = 0; }
-        return;
-    }
-    if buf.len > 0 { buf.resize(0); }
-    if n > 0 { buf.resize(n, 0); }
-}
-
-fn h264_cabac_reset_u16(buf: u16[>..]&, n: i64) {
-    guard n >= 0 else { return; }
-    if buf.len == n {
-        for i in n { buf[i] = 0; }
-        return;
-    }
-    if buf.len > 0 { buf.resize(0); }
-    if n > 0 { buf.resize(n, 0); }
-}
-
-fn h264_cabac_reset_i16(buf: i16[>..]&, n: i64) {
-    guard n >= 0 else { return; }
-    if buf.len == n {
-        for i in n { buf[i] = 0; }
-        return;
-    }
-    if buf.len > 0 { buf.resize(0); }
-    if n > 0 { buf.resize(n, 0); }
-}
-
 fn h264_cabac_ctx_prepare_ex(cc: H264CabacMbCtx&, mb_w: i64, mb_h: i64, need_l1: bool) -> bool {
     guard mb_w > 0 && mb_h > 0 && mb_w <= 512 && mb_h <= 512 else { return false; }
     let n_mb = mb_w * mb_h;
@@ -86,30 +46,30 @@ fn h264_cabac_ctx_prepare_ex(cc: H264CabacMbCtx&, mb_w: i64, mb_h: i64, need_l1:
     cc.mb_h = mb_h;
     cc.prev_qp_delta_nz = false;
 
-    h264_cabac_reset_bools(cc.mb_skip, n_mb);
-    h264_cabac_reset_bools(cc.mb_is_i4x4, n_mb);
-    h264_cabac_reset_bools(cc.mb_is_i16, n_mb);
-    h264_cabac_reset_bools(cc.mb_is_ipcm, n_mb);
-    h264_cabac_reset_bools(cc.mb_is_b_dir, l1_mb);
-    h264_cabac_reset_bools(cc.mb_t8x8, n_mb);
-    h264_cabac_reset_u8(cc.chroma_mode, n_mb);
-    h264_cabac_reset_u8(cc.cbp_luma, n_mb);
-    h264_cabac_reset_u8(cc.cbp_chroma, n_mb);
-    h264_cabac_reset_u8(cc.cbf_luma_dc, n_mb);
-    h264_cabac_reset_u16(cc.cbf_y, n_mb);
-    h264_cabac_reset_u8(cc.cbf_cb_dc, n_mb);
-    h264_cabac_reset_u8(cc.cbf_cr_dc, n_mb);
-    h264_cabac_reset_u8(cc.cbf_cb_ac, n_mb);
-    h264_cabac_reset_u8(cc.cbf_cr_ac, n_mb);
+    codec_reset_buf(cc.mb_skip, n_mb, false);
+    codec_reset_buf(cc.mb_is_i4x4, n_mb, false);
+    codec_reset_buf(cc.mb_is_i16, n_mb, false);
+    codec_reset_buf(cc.mb_is_ipcm, n_mb, false);
+    codec_reset_buf(cc.mb_is_b_dir, l1_mb, false);
+    codec_reset_buf(cc.mb_t8x8, n_mb, false);
+    codec_reset_buf(cc.chroma_mode, n_mb, 0);
+    codec_reset_buf(cc.cbp_luma, n_mb, 0);
+    codec_reset_buf(cc.cbp_chroma, n_mb, 0);
+    codec_reset_buf(cc.cbf_luma_dc, n_mb, 0);
+    codec_reset_buf(cc.cbf_y, n_mb, 0);
+    codec_reset_buf(cc.cbf_cb_dc, n_mb, 0);
+    codec_reset_buf(cc.cbf_cr_dc, n_mb, 0);
+    codec_reset_buf(cc.cbf_cb_ac, n_mb, 0);
+    codec_reset_buf(cc.cbf_cr_ac, n_mb, 0);
 
-    h264_cabac_reset_i16(cc.mvd_l0_x, n_4x4);
-    h264_cabac_reset_i16(cc.mvd_l0_y, n_4x4);
-    h264_cabac_reset_i16(cc.mvd_l1_x, l1_4x4);
-    h264_cabac_reset_i16(cc.mvd_l1_y, l1_4x4);
-    h264_cabac_reset_bools(cc.has_l0, n_4x4);
-    h264_cabac_reset_bools(cc.has_l1, l1_4x4);
-    h264_cabac_reset_bools(cc.ref_l0_gt0, n_4x4);
-    h264_cabac_reset_bools(cc.ref_l1_gt0, l1_4x4);
+    codec_reset_buf(cc.mvd_l0_x, n_4x4, 0);
+    codec_reset_buf(cc.mvd_l0_y, n_4x4, 0);
+    codec_reset_buf(cc.mvd_l1_x, l1_4x4, 0);
+    codec_reset_buf(cc.mvd_l1_y, l1_4x4, 0);
+    codec_reset_buf(cc.has_l0, n_4x4, false);
+    codec_reset_buf(cc.has_l1, l1_4x4, false);
+    codec_reset_buf(cc.ref_l0_gt0, n_4x4, false);
+    codec_reset_buf(cc.ref_l1_gt0, l1_4x4, false);
     return true;
 }
 
@@ -125,7 +85,7 @@ fn h264_cabac_mb_idx_if_avail(
 ) -> i64 {
     if mb_x < 0 || mb_x >= ctx.mb_w || mb_y < 0 || mb_y >= ctx.mb_h { return -1; }
     let idx = mb_y * ctx.mb_w + mb_x;
-    guard idx < ctx.mb_slice_id.len else { return -1; }
+    guard idx >= 0 && idx < ctx.mb_slice_id.len else { return -1; }
     return if ctx.mb_slice_id[idx] == slice_id { idx } else { -1 };
 }
 
@@ -259,7 +219,8 @@ fn h264_cabac_cbf_luma_nb(cc: const H264CabacMbCtx&, nb: i64, bx: i64, by: i64, 
     let zi = (by & 3) * 4 + (bx & 3);
     guard zi >= 0 && zi < 16 else { return 0; }
     let z = H264_XY_TO_Z4[zi];
-    let cbp_bit = ((cc.cbp_luma[nb] as! i32) >> ((z >> 2) as! u32)) & 1;
+    let cbp_luma: i32 = cc.cbp_luma[nb];
+    let cbp_bit = (cbp_luma >> ((z >> 2) as! u32)) & 1;
     if cc.mb_skip[nb] || cbp_bit == 0 { return 0; }
     return h264_u16_bit(cc.cbf_y[nb], z);
 }
@@ -349,13 +310,10 @@ fn h264_cabac_set_mv_rect_l0(
             && end <= cc.mvd_l0_y.len else {
             return;
         }
-        for dx in bw {
-            let p = row + dx;
-            cc.has_l0[p] = has_val;
-            cc.ref_l0_gt0[p] = ref_gt0;
-            cc.mvd_l0_x[p] = mx;
-            cc.mvd_l0_y[p] = my;
-        }
+        fill(cc.has_l0[row..end], has_val);
+        fill(cc.ref_l0_gt0[row..end], ref_gt0);
+        fill(cc.mvd_l0_x[row..end], mx);
+        fill(cc.mvd_l0_y[row..end], my);
     }
 }
 
@@ -382,13 +340,10 @@ fn h264_cabac_set_mv_rect_l1(
             && end <= cc.mvd_l1_y.len else {
             return;
         }
-        for dx in bw {
-            let p = row + dx;
-            cc.has_l1[p] = has_val;
-            cc.ref_l1_gt0[p] = ref_gt0;
-            cc.mvd_l1_x[p] = mx;
-            cc.mvd_l1_y[p] = my;
-        }
+        fill(cc.has_l1[row..end], has_val);
+        fill(cc.ref_l1_gt0[row..end], ref_gt0);
+        fill(cc.mvd_l1_x[row..end], mx);
+        fill(cc.mvd_l1_y[row..end], my);
     }
 }
 
@@ -436,17 +391,25 @@ fn h264_cabac_ref_cond_side(
     if p < 0 { return 0; }
     if is_l1 {
         guard p < cc.has_l1.len && p < cc.ref_l1_gt0.len else { return 0; }
-        return if cc.has_l1[p] && cc.ref_l1_gt0[p] { 1 } else { 0 };
+        if !cc.has_l1[p] { return 0; }
+        return if cc.ref_l1_gt0[p] { 1 } else { 0 };
     }
     guard p < cc.has_l0.len && p < cc.ref_l0_gt0.len else { return 0; }
-    return if cc.has_l0[p] && cc.ref_l0_gt0[p] { 1 } else { 0 };
+    if !cc.has_l0[p] { return 0; }
+    return if cc.ref_l0_gt0[p] { 1 } else { 0 };
 }
 
-fn h264_cabac_mvd_abs_l1(cc: const H264CabacMbCtx&, p: i64, comp: i64) -> i32 {
-    guard p >= 0 && p < cc.has_l1.len && p < cc.mvd_l1_x.len && p < cc.mvd_l1_y.len else { return 0; }
-    if !cc.has_l1[p] { return 0; }
-    let v: i32 = if comp == 0 { cc.mvd_l1_x[p] } else { cc.mvd_l1_y[p] };
-    return if v < 0 { -v } else { v };
+fn h264_cabac_mvd_abs_at(
+    has_mv: const bool[:],
+    mvd_x:  const i16[:],
+    mvd_y:  const i16[:],
+    p:      i64,
+    comp:   i64,
+) -> i32 {
+    guard p >= 0 && p < has_mv.len && p < mvd_x.len && p < mvd_y.len else { return 0; }
+    if !has_mv[p] { return 0; }
+    let v: i32 = if comp == 0 { mvd_x[p] } else { mvd_y[p] };
+    return iabs(v);
 }
 
 fn h264_cabac_mvd_abs_side(
@@ -460,9 +423,6 @@ fn h264_cabac_mvd_abs_side(
 ) -> i32 {
     let p = h264_cabac_nb4_avail(ctx, nx, ny, slice_id);
     if p < 0 { return 0; }
-    if is_l1 { return h264_cabac_mvd_abs_l1(cc, p, comp); }
-    guard p < cc.has_l0.len && p < cc.mvd_l0_x.len && p < cc.mvd_l0_y.len else { return 0; }
-    if !cc.has_l0[p] { return 0; }
-    let v: i32 = if comp == 0 { cc.mvd_l0_x[p] } else { cc.mvd_l0_y[p] };
-    return if v < 0 { -v } else { v };
+    if is_l1 { return h264_cabac_mvd_abs_at(cc.has_l1[..], cc.mvd_l1_x[..], cc.mvd_l1_y[..], p, comp); }
+    return h264_cabac_mvd_abs_at(cc.has_l0[..], cc.mvd_l0_x[..], cc.mvd_l0_y[..], p, comp);
 }

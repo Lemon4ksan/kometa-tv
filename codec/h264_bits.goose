@@ -150,8 +150,12 @@ fn h264_find_start_code(src: const u8[:], from: i64) -> i64, i64 {
 
 // Finds the next Annex-B NAL unit span `[nal_off, nal_off + nal_len)` starting at `pos`.
 fn h264_next_annexb_nal(src: const u8[:], pos: i64&) -> i64, i64, bool {
-    guard pos >= 0 && pos <= src.len else { return 0, 0, false; }
-    let _sc, start = h264_find_start_code(src, pos);
+    let p = pos;
+    guard p >= 0 && p <= src.len else {
+        pos = src.len;
+        return 0, 0, false;
+    }
+    let _sc, start = h264_find_start_code(src, p);
     if start >= src.len {
         pos = src.len;
         return 0, 0, false;
@@ -168,13 +172,17 @@ fn h264_next_annexb_nal(src: const u8[:], pos: i64&) -> i64, i64, bool {
 // Reads the next length-prefixed AVCC/MP4 NAL unit span `[nal_off, nal_off + nal_len)`.
 fn h264_next_avcc_nal(src: const u8[:], nal_len_size: i32, pos: i64&) -> i64, i64, bool {
     let nls: i64 = nal_len_size;
-    guard nls >= 1 && nls <= 4 && pos >= 0 && pos + nls <= src.len else { return 0, 0, false; }
+    let p = pos;
+    guard nls >= 1 && nls <= 4 && p >= 0 && p + nls <= src.len else {
+        pos = src.len;
+        return 0, 0, false;
+    }
     var sz: i64 = 0;
     for k in nls {
-        let b: i64 = src[pos + k];
+        let b: i64 = src[p + k];
         sz = (sz << 8) | b;
     }
-    let start = pos + nls;
+    let start = p + nls;
     guard sz > 0 && start + sz <= src.len else {
         pos = src.len;
         return 0, 0, false;

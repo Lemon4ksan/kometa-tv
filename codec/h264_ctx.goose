@@ -30,49 +30,23 @@ fn h264_frame_ctx_prepare(ctx: H264FrameCtx&, mb_w: i64, mb_h: i64) -> bool {
     let c_str = mb_w * 8;
     let y_sz = y_str * mb_h * 16;
     let c_sz = c_str * mb_h * 8;
-    if ctx.mb_w != mb_w || ctx.mb_h != mb_h {
+    if ctx.mb_w != mb_w || ctx.mb_h != mb_h || ctx.y.len != y_sz || ctx.u.len != c_sz || ctx.v.len != c_sz {
         ctx.mb_w = mb_w;
         ctx.mb_h = mb_h;
         ctx.y_stride = y_str;
         ctx.c_stride = c_str;
-        ctx.y.resize(0);
-        ctx.u.resize(0);
-        ctx.v.resize(0);
-        ctx.y.resize(y_sz, 128);
-        ctx.u.resize(c_sz, 128);
-        ctx.v.resize(c_sz, 128);
-        ctx.mb_slice_id.resize(0);
-        ctx.mb_is_intra.resize(0);
-        ctx.mb_deblock.resize(0);
-        ctx.i4_modes.resize(0);
-        ctx.nz_y.resize(0);
-        ctx.nz_cb.resize(0);
-        ctx.nz_cr.resize(0);
-        ctx.mv_grid.resize(0);
-        ctx.mb_slice_id.resize(n_mb, -1);
-        ctx.mb_is_intra.resize(n_mb, false);
-        ctx.mb_deblock.resize(n_mb, H264MbDeblockInfo {});
-        ctx.i4_modes.resize(n_mb * 16, 2);
-        ctx.nz_y.resize(n_mb * 16, 0);
-        ctx.nz_cb.resize(n_mb * 4, 0);
-        ctx.nz_cr.resize(n_mb * 4, 0);
-        ctx.mv_grid.resize(n_mb * 16, H264Mv {});
-        return true;
+        fill_plane(ctx.y, y_sz, 128);
+        fill_plane(ctx.u, c_sz, 128);
+        fill_plane(ctx.v, c_sz, 128);
     }
-    for i in n_mb {
-        ctx.mb_slice_id[i] = -1;
-        ctx.mb_is_intra[i] = false;
-        ctx.mb_deblock[i] = H264MbDeblockInfo {};
-    }
-    for i in (n_mb * 16) {
-        ctx.i4_modes[i] = 2;
-        ctx.nz_y[i] = 0;
-        ctx.mv_grid[i] = H264Mv {};
-    }
-    for i in (n_mb * 4) {
-        ctx.nz_cb[i] = 0;
-        ctx.nz_cr[i] = 0;
-    }
+    codec_reset_buf(ctx.mb_slice_id, n_mb, -1);
+    codec_reset_buf(ctx.mb_is_intra, n_mb, false);
+    codec_reset_buf(ctx.mb_deblock, n_mb, H264MbDeblockInfo {});
+    codec_reset_buf(ctx.i4_modes, n_mb * 16, 2);
+    codec_reset_buf(ctx.nz_y, n_mb * 16, 0);
+    codec_reset_buf(ctx.nz_cb, n_mb * 4, 0);
+    codec_reset_buf(ctx.nz_cr, n_mb * 4, 0);
+    codec_reset_buf(ctx.mv_grid, n_mb * 16, H264Mv {});
     return true;
 }
 
@@ -91,19 +65,20 @@ fn h264_intra_mb_avail(
 ) -> bool {
     if mb_x < 0 || mb_x >= ctx.mb_w || mb_y < 0 || mb_y >= ctx.mb_h { return false; }
     let idx = mb_y * ctx.mb_w + mb_x;
-    guard idx < ctx.mb_slice_id.len && idx < ctx.mb_is_intra.len else { return false; }
+    guard idx >= 0 && idx < ctx.mb_slice_id.len && idx < ctx.mb_is_intra.len else { return false; }
     if ctx.mb_slice_id[idx] != cur_slice { return false; }
     if constrained_intra && !ctx.mb_is_intra[idx] { return false; }
     return true;
 }
 
 fn h264_zero_luma_nz_block8x8(ctx: H264FrameCtx&, mb_x: i64, mb_y: i64, i8x8: i64) {
+    guard i8x8 >= 0 && i8x8 < 4 else { return; }
     let s4 = ctx.mb_w * 4;
     let base_idx = i8x8 * 4;
     for k in 4 {
         let b = base_idx + k;
-        let bx = (H264_BLK4X4_X[b] >> 2) as! i64;
-        let by = (H264_BLK4X4_Y[b] >> 2) as! i64;
+        let bx: i64 = H264_BLK4X4_X[b] >> 2;
+        let by: i64 = H264_BLK4X4_Y[b] >> 2;
         let p = (mb_y * 4 + by) * s4 + mb_x * 4 + bx;
         if p >= 0 && p < ctx.nz_y.len { ctx.nz_y[p] = 0; }
     }
@@ -119,6 +94,7 @@ fn h264_pred_i8x8_blk(
     av_tl_mb: bool,
     av_tr_mb: bool,
 ) -> bool {
+    guard blk8 >= 0 && blk8 < 4 else { return false; }
     let x8 = blk8 & 1;
     let y8 = blk8 >> 1;
     let av_t = y8 > 0 || av_t_mb;
@@ -131,6 +107,37 @@ fn h264_pred_i8x8_blk(
     let mode: i32 = ctx.i4_modes[mode_idx];
     let off = (mb_y * 16 + y8 * 8) * ctx.y_stride + mb_x * 16 + x8 * 8;
     return h264_pred_intra8x8(ctx.y[..], off, ctx.y_stride, mode, av_t, av_l, av_tl, av_tr);
+}
+
+fn h264_apply_luma_4x4_res(
+    ctx:      H264FrameCtx&,
+    pps:      const H264Pps&,
+    mb_x:     i64,
+    mb_y:     i64,
+    px:       i64,
+    py:       i64,
+    bx:       i64,
+    by:       i64,
+    qp_y:     i32,
+    is_i16:   bool,
+    is_intra: bool,
+    dc_y_val: i32,
+    tc:       i32,
+    scan:     const i16[:],
+    cbf_mask: u16&,
+) {
+    let pix_off = (mb_y * 16 + py) * ctx.y_stride + mb_x * 16 + px;
+    if tc > 0 {
+        cbf_mask = cbf_mask | (1 << ((by * 4 + bx) as! i32));
+        var scaled: i32[16] = [0; 16];
+        scaled[0] = dc_y_val;
+        let ws_off: i64 = if is_intra { 0 } else { 48 };
+        let ws = pps.weight_scale_4x4[ws_off..(ws_off + 16)];
+        h264_dequant_4x4_ws(scan, scaled[..], qp_y, is_i16, ws);
+        h264_idct4x4_add_inplace(ctx.y[..], pix_off, ctx.y_stride, scaled[..]);
+    } else if is_i16 && dc_y_val != 0 {
+        h264_idct4x4_dc_add_inplace(ctx.y[..], pix_off, ctx.y_stride, dc_y_val);
+    }
 }
 
 fn h264_res_luma_block(
@@ -148,6 +155,7 @@ fn h264_res_luma_block(
     dc_y_val:  i32,
     cbf_mask:  u16&,
 ) -> bool {
+    guard blk_idx >= 0 && blk_idx < 16 else { return false; }
     let px: i64 = H264_BLK4X4_X[blk_idx];
     let py: i64 = H264_BLK4X4_Y[blk_idx];
     let bx = px / 4;
@@ -156,32 +164,24 @@ fn h264_res_luma_block(
 
     var scan: i16[16] = [0; 16];
     var tc:   i32     = 0;
-    if is_i16 {
-        if !h264_read_cavlc_block(br, rbsp, nc, 15, scan[1..16], tc) { return false; }
+    let res_ok = if is_i16 {
+        h264_read_cavlc_block(br, rbsp, nc, 15, scan[1..16], tc)
     } else {
-        if !h264_read_cavlc_block(br, rbsp, nc, 16, scan[..], tc) { return false; }
-    }
+        h264_read_cavlc_block(br, rbsp, nc, 16, scan[..], tc)
+    };
+    if !res_ok { return false; }
 
     let s4 = ctx.mb_w * 4;
     let nz_pos = (mb_y * 4 + by) * s4 + mb_x * 4 + bx;
-    guard nz_pos < ctx.nz_y.len else { return false; }
+    guard nz_pos >= 0 && nz_pos < ctx.nz_y.len else { return false; }
     ctx.nz_y[nz_pos] = tc as! u8;
 
-    let pix_off = (mb_y * 16 + py) * ctx.y_stride + mb_x * 16 + px;
-    if tc > 0 {
-        cbf_mask = cbf_mask | (1 << ((by * 4 + bx) as! i32));
-        var scaled: i32[16] = [0; 16];
-        scaled[0] = dc_y_val;
-        let sl_off: i64 = if is_intra { 0 } else { 48 };
-        h264_dequant_4x4_ws(scan[..], scaled[..], qp_y, is_i16, pps.weight_scale_4x4[sl_off..sl_off + 16]);
-        h264_idct4x4_add_inplace(ctx.y[..], pix_off, ctx.y_stride, scaled[..]);
-    } else if is_i16 && dc_y_val != 0 {
-        h264_idct4x4_dc_add_inplace(ctx.y[..], pix_off, ctx.y_stride, dc_y_val);
-    }
+    h264_apply_luma_4x4_res(ctx, pps, mb_x, mb_y, px, py, bx, by, qp_y, is_i16, is_intra, dc_y_val, tc, scan[..], cbf_mask);
     return true;
 }
 
 fn h264_res_luma_i16_dc_only(ctx: H264FrameCtx&, mb_x: i64, mb_y: i64, dc_raster: const i32[:]) {
+    guard dc_raster.len >= 16 else { return; }
     for by in 4 {
         for bx in 4 {
             let off = (mb_y * 16 + by * 4) * ctx.y_stride + mb_x * 16 + bx * 4;
@@ -205,10 +205,13 @@ fn h264_res_luma_8x8(
     dc_raster: const i32[:],
     cbf_mask:  u16&,
 ) -> bool {
+    guard b8 >= 0 && b8 < 4 else { return false; }
+    if is_i16 { guard dc_raster.len >= 16 else { return false; } }
     for k in 4 {
         let blk_idx = b8 * 4 + k;
-        let bx = (H264_BLK4X4_X[blk_idx] >> 2) as! i64;
-        let by = (H264_BLK4X4_Y[blk_idx] >> 2) as! i64;
+        let bx: i64 = H264_BLK4X4_X[blk_idx] >> 2;
+        let by: i64 = H264_BLK4X4_Y[blk_idx] >> 2;
+        guard bx >= 0 && bx < 4 && by >= 0 && by < 4 else { return false; }
         let dcv = if is_i16 { dc_raster[by * 4 + bx] } else { 0 };
         if !h264_res_luma_block(ctx, br, rbsp, pps, cur_slice, mb_x, mb_y, blk_idx, qp_y, is_i16, is_intra, dcv, cbf_mask) {
             return false;
@@ -236,8 +239,8 @@ fn h264_res_luma_t8x8_block(
     var any_nz = false;
     for sub in 4 {
         let blk_idx = b8 * 4 + sub;
-        let bx = (H264_BLK4X4_X[blk_idx] >> 2) as! i64;
-        let by = (H264_BLK4X4_Y[blk_idx] >> 2) as! i64;
+        let bx: i64 = H264_BLK4X4_X[blk_idx] >> 2;
+        let by: i64 = H264_BLK4X4_Y[blk_idx] >> 2;
         let nc = h264_cavlc_luma_nc(mb_x, mb_y, bx, by, ctx.mb_w, cur_slice, ctx.mb_slice_id[..], ctx.nz_y[..]);
         var sub_scan: i16[16] = [0; 16];
         var tc:       i32     = 0;
@@ -253,7 +256,8 @@ fn h264_res_luma_t8x8_block(
     if !any_nz { return true; }
     var scaled: i32[64] = [0; 64];
     let ws_off: i64 = if is_intra { 0 } else { 64 };
-    h264_dequant_8x8(levels8[..], scaled[..], qp_y, pps.weight_scale_8x8[ws_off..ws_off + 64]);
+    let ws = pps.weight_scale_8x8[ws_off..(ws_off + 64)];
+    h264_dequant_8x8(levels8[..], scaled[..], qp_y, ws);
     let x8: i64 = H264_BLK8X8_X[b8];
     let y8: i64 = H264_BLK8X8_Y[b8];
     let pix_off = (mb_y * 16 + y8) * ctx.y_stride + mb_x * 16 + x8;
@@ -331,6 +335,7 @@ fn h264_chroma_dc_only(
     c_str:   i64,
     dc_vals: const i32[:],
 ) {
+    guard dc_vals.len >= 4 else { return; }
     for k in 4 {
         let bx = k & 1;
         let by = k >> 1;
@@ -354,6 +359,7 @@ fn h264_res_chroma_ac_plane(
     qp_c:        i32,
     dc_vals:     const i32[:],
 ) -> bool {
+    guard dc_vals.len >= 4 else { return false; }
     let s2 = mb_w * 2;
     for k in 4 {
         let bx = k & 1;
@@ -364,7 +370,7 @@ fn h264_res_chroma_ac_plane(
         if !h264_read_cavlc_block(br, rbsp, nc, 15, scan[1..16], tc) { return false; }
 
         let nz_pos = (mb_y * 2 + by) * s2 + mb_x * 2 + bx;
-        guard nz_pos < nz_grid.len else { return false; }
+        guard nz_pos >= 0 && nz_pos < nz_grid.len else { return false; }
         nz_grid[nz_pos] = tc as! u8;
 
         let off = (mb_y * 8 + by * 4) * c_str + mb_x * 8 + bx * 4;
@@ -384,8 +390,8 @@ fn h264_zero_chroma_nz(ctx: H264FrameCtx&, mb_x: i64, mb_y: i64) {
     let s2 = ctx.mb_w * 2;
     for k in 4 {
         let p = (mb_y * 2 + (k >> 1)) * s2 + mb_x * 2 + (k & 1);
-        if p < ctx.nz_cb.len { ctx.nz_cb[p] = 0; }
-        if p < ctx.nz_cr.len { ctx.nz_cr[p] = 0; }
+        if p >= 0 && p < ctx.nz_cb.len { ctx.nz_cb[p] = 0; }
+        if p >= 0 && p < ctx.nz_cr.len { ctx.nz_cr[p] = 0; }
     }
 }
 
@@ -414,12 +420,14 @@ fn h264_res_chroma(
     if !h264_read_cavlc_block(br, rbsp, -1, 4, dc_cb_scan[..], tc_cb) { return false; }
     if !h264_read_cavlc_block(br, rbsp, -1, 4, dc_cr_scan[..], tc_cr) { return false; }
 
-    let sl_cb: i64 = (if is_intra { 0 } else { 3 }) + 1;
-    let sl_cr: i64 = (if is_intra { 0 } else { 3 }) + 2;
+    let cb_off: i64 = if is_intra { 16 } else { 64 };
+    let cr_off: i64 = if is_intra { 32 } else { 80 };
+    let ws_cb = pps.weight_scale_4x4[cb_off..(cb_off + 16)];
+    let ws_cr = pps.weight_scale_4x4[cr_off..(cr_off + 16)];
     var dc_cb: i32[4] = [0; 4];
     var dc_cr: i32[4] = [0; 4];
-    if tc_cb > 0 { h264_hadamard2x2_dc_ws(dc_cb_scan[..], dc_cb[..], qp_cb, pps.weight_scale_4x4[sl_cb * 16]); }
-    if tc_cr > 0 { h264_hadamard2x2_dc_ws(dc_cr_scan[..], dc_cr[..], qp_cr, pps.weight_scale_4x4[sl_cr * 16]); }
+    if tc_cb > 0 { h264_hadamard2x2_dc_ws(dc_cb_scan[..], dc_cb[..], qp_cb, ws_cb[0]); }
+    if tc_cr > 0 { h264_hadamard2x2_dc_ws(dc_cr_scan[..], dc_cr[..], qp_cr, ws_cr[0]); }
 
     if cbp_chroma == 1 {
         h264_zero_chroma_nz(ctx, mb_x, mb_y);
@@ -427,8 +435,6 @@ fn h264_res_chroma(
         h264_chroma_dc_only(ctx.v[..], mb_x, mb_y, ctx.c_stride, dc_cr[..]);
         return true;
     }
-    let ws_cb = pps.weight_scale_4x4[sl_cb * 16..sl_cb * 16 + 16];
-    let ws_cr = pps.weight_scale_4x4[sl_cr * 16..sl_cr * 16 + 16];
     if !h264_res_chroma_ac_plane(ctx.u[..], ctx.nz_cb[..], ctx.c_stride, ctx.mb_w, cur_slice, ctx.mb_slice_id[..], br, rbsp, ws_cb, mb_x, mb_y, qp_cb, dc_cb[..]) {
         return false;
     }
