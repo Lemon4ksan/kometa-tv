@@ -87,6 +87,8 @@ root struct AvSession {
     need_owner:             AvNeedOwner                = AvNeedOwner.None,
     file_size:              i64                        = 0,
     downmix_stereo:         bool                       = true,
+    probe_audio:            bool                       = true,
+    may_have_audio:         bool                       = false,
     ready:                  bool                       = false,
     info:                   AvMediaInfo                = AvMediaInfo { .. },
     need:                   AvNeed                     = AvNeed { .. },
@@ -191,18 +193,22 @@ fn av_info(s: const AvSession&) -> AvMediaInfo {
     return s.info;
 }
 
+// Returns whether the container probe detected a potentially decodable audio track.
+fn av_may_have_audio(s: const AvSession&) -> bool {
+    return s.may_have_audio;
+}
+
 // Returns whether the video track entered an isolated error state and its `VideoError`.
 fn av_video_error(s: const AvSession&) -> bool, kometa_video::VideoError {
     return s.video_error, s.video_err;
 }
 
-fn av_reset_cursors(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: AvWork&) {
+fn av_reset_video_cursors(s: AvSession&, vid: kometa_tv::VideoCodecWork&) {
     s.dec.reset(vid);
     s.dec.codec = kometa_tv::VideoCodec.Unknown;
     s.dec.initialized = false;
     s.dec.extradata_applied = false;
     s.dec.extradata.clear();
-    work.audio_dec.reset();
     s.mp4 = kometa_tv::Mp4VideoCursor { .. };
     s.webm = kometa_tv::WebmVideoCursor { .. };
     s.ivf = kometa_tv::IvfCursor { .. };
@@ -220,17 +226,21 @@ fn av_reset_cursors(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: AvWork
     s.webm_cues_loaded = false;
 }
 
-// Resets `s` and initiates container probing over a random-access stream of `file_size` bytes.
-fn av_reset(
+fn av_reset_cursors(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: AvWork&) {
+    av_reset_video_cursors(s, vid);
+    work.audio_dec.reset();
+}
+
+fn av_reset_session_fields(
     s:              AvSession&,
-    vid:            kometa_tv::VideoCodecWork&,
-    work:           AvWork&,
     file_size:      i64,
-    downmix_stereo: bool = true,
+    downmix_stereo: bool,
+    probe_audio:    bool,
 ) -> AvStatus {
-    av_reset_cursors(s, vid, work);
     s.file_size = file_size;
     s.downmix_stereo = downmix_stereo;
+    s.probe_audio = probe_audio;
+    s.may_have_audio = false;
     s.ready = false;
     s.info = AvMediaInfo { .. };
     s.video_eos = false;
@@ -248,6 +258,28 @@ fn av_reset(
     s.phase = AvPhase.ProbeHead;
     let min_b = if file_size < 4 { file_size } else { 4 };
     return av_set_need(s, AvNeedOwner.VideoMeta, 0, min_b, AV_PROBE_HEAD_WIN);
+}
+
+// Resets `s` and initiates container probing over a random-access stream of `file_size` bytes.
+fn av_reset(
+    s:              AvSession&,
+    vid:            kometa_tv::VideoCodecWork&,
+    work:           AvWork&,
+    file_size:      i64,
+    downmix_stereo: bool = true,
+) -> AvStatus {
+    av_reset_cursors(s, vid, work);
+    return av_reset_session_fields(s, file_size, downmix_stereo, true);
+}
+
+// Resets `s` for video-only container probing and decoding without touching audio decoders.
+fn av_reset_video(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    file_size: i64,
+) -> AvStatus {
+    av_reset_video_cursors(s, vid);
+    return av_reset_session_fields(s, file_size, true, false);
 }
 
 fn av_mark_video_only_ready(s: AvSession&) -> AvStatus {
@@ -354,7 +386,7 @@ fn av_init_video_dec_with_extra(
     return kometa_video::ok(xerr);
 }
 
-fn av_finish_mp4_video_init(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: AvWork&) -> AvStatus {
+fn av_finish_mp4_video_init_only(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatus {
     let st = kometa_tv::mp4_open_video_moov_at(s.mp4, s.video_meta_buf[..], s.mp4_moov_off);
     guard st.ok() else { return av_fail(s); }
     let extra = kometa_tv::mp4_extra_slice(s.mp4.info, s.video_meta_buf[..]);
@@ -379,14 +411,17 @@ fn av_finish_mp4_video_init(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work
         let minfo, mst = kometa::mp4_parse(s.video_meta_buf[..]);
         check_audio = mst.ok() && minfo.audio.found && !minfo.audio.is_encrypted;
     }
+    s.may_have_audio = check_audio;
     s.video_meta_buf.clear();
-    if check_audio {
-        return av_start_audio_probe(s, work);
+    if s.probe_audio && check_audio {
+        s.phase = AvPhase.ProbeAudio;
+        av_clear_need(s);
+        return AvStatus.Ok;
     }
     return av_mark_video_only_ready(s);
 }
 
-fn av_mp4_found_moov(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: AvWork&, cursor: i64, box_sz: i64) -> AvStatus {
+fn av_mp4_found_moov(s: AvSession&, vid: kometa_tv::VideoCodecWork&, cursor: i64, box_sz: i64) -> AvStatus {
     guard box_sz <= AV_MP4_MOOV_CAP else { return av_fail(s); }
     s.mp4_moov_off = s.video_io_start + cursor;
     s.mp4_moov_len = box_sz;
@@ -397,7 +432,7 @@ fn av_mp4_found_moov(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: AvWor
     s.video_io_buf.clear();
     s.video_io_start = 0;
     if s.video_meta_buf.len == box_sz {
-        return av_finish_mp4_video_init(s, vid, work);
+        return av_finish_mp4_video_init_only(s, vid);
     }
     s.phase = AvPhase.ProbeMp4LoadMoov;
     let rem = box_sz - s.video_meta_buf.len;
@@ -420,7 +455,7 @@ fn av_probe_mp4_scan_need_hdr(s: AvSession&, cursor: i64) -> AvStatus {
     return av_set_need(s, AvNeedOwner.VideoMeta, next_off, min_b, AV_PROBE_HEAD_WIN);
 }
 
-fn av_probe_mp4_scan_buf(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: AvWork&) -> AvStatus {
+fn av_probe_mp4_scan_buf(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatus {
     var cursor: i64 = 0;
     loop {
         let cur_file_off = s.video_io_start + cursor;
@@ -431,7 +466,7 @@ fn av_probe_mp4_scan_buf(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: A
         }
         guard ok else { return av_fail(s); }
         if btype == kometa_tv::MP4_BOX_MOOV {
-            return av_mp4_found_moov(s, vid, work, cursor, box_sz);
+            return av_mp4_found_moov(s, vid, cursor, box_sz);
         }
         if cursor + box_sz <= s.video_io_buf.len {
             cursor += box_sz;
@@ -448,7 +483,6 @@ fn av_probe_mp4_scan_buf(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: A
 fn av_probe_mp4_load_moov_step(
     s:           AvSession&,
     vid:         kometa_tv::VideoCodecWork&,
-    work:        AvWork&,
     file_offset: i64,
     data:        const u8[:],
 ) -> AvStatus {
@@ -461,7 +495,7 @@ fn av_probe_mp4_load_moov_step(
         let rem = s.mp4_moov_len - s.video_meta_buf.len;
         return av_set_need(s, AvNeedOwner.VideoMeta, s.mp4_moov_off + s.video_meta_buf.len, 1, rem);
     }
-    return av_finish_mp4_video_init(s, vid, work);
+    return av_finish_mp4_video_init_only(s, vid);
 }
 
 fn av_webm_init_video_state(s: AvSession&, cur: const kometa_tv::WebmVideoCursor&) {
@@ -507,7 +541,7 @@ fn av_webm_extract_meta_cues(s: AvSession&) -> bool {
     return winfo.audio.found;
 }
 
-fn av_probe_webm_header_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: AvWork&) -> AvStatus {
+fn av_probe_webm_header_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatus {
     let cur, st = kometa_tv::webm_open_video(s.video_meta_buf[..]);
     if st == kometa_tv::DemuxStatus.NeedMoreInput {
         let cap = if s.file_size < AV_WEBM_META_CAP { s.file_size } else { AV_WEBM_META_CAP };
@@ -523,8 +557,13 @@ fn av_probe_webm_header_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&, wor
     }
     av_webm_init_video_state(s, cur);
     let has_aud = av_webm_extract_meta_cues(s);
+    s.may_have_audio = has_aud;
     s.video_meta_buf.clear();
-    if has_aud { return av_start_audio_probe(s, work); }
+    if s.probe_audio && has_aud {
+        s.phase = AvPhase.ProbeAudio;
+        av_clear_need(s);
+        return AvStatus.Ok;
+    }
     return av_mark_video_only_ready(s);
 }
 
@@ -592,11 +631,11 @@ fn av_probe_annexb_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvSta
     return av_mark_video_only_ready(s);
 }
 
-fn av_probe_head_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: AvWork&) -> AvStatus {
+fn av_probe_head_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatus {
     if kometa_tv::ivf_probe(s.video_meta_buf[..]) { return av_probe_ivf_step(s, vid); }
     if kometa_tv::webm_probe(s.video_meta_buf[..]) {
         s.phase = AvPhase.ProbeWebmHeader;
-        return av_probe_webm_header_step(s, vid, work);
+        return av_probe_webm_header_step(s, vid);
     }
     if av_looks_like_mp4_hdr(s.video_meta_buf[..]) {
         s.video_io_buf.clear();
@@ -604,7 +643,7 @@ fn av_probe_head_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: AvWo
         s.video_io_start = 0;
         s.video_meta_buf.clear();
         s.phase = AvPhase.ProbeMp4Scan;
-        return av_probe_mp4_scan_buf(s, vid, work);
+        return av_probe_mp4_scan_buf(s, vid);
     }
     let head_len = s.video_meta_buf.len;
     if head_len < 8 && head_len < s.file_size && !av_looks_like_annexb(s.video_meta_buf[..]) {
@@ -628,25 +667,24 @@ fn av_handle_audio_probe_step(s: AvSession&, work: AvWork&, file_offset: i64, da
     return av_fail(s);
 }
 
-fn av_feed_video_meta(
+fn av_feed_video_meta_only(
     s:           AvSession&,
     vid:         kometa_tv::VideoCodecWork&,
-    work:        AvWork&,
     file_offset: i64,
     data:        const u8[:],
 ) -> AvStatus {
     if s.phase == AvPhase.ProbeMp4LoadMoov {
-        return av_probe_mp4_load_moov_step(s, vid, work, file_offset, data);
+        return av_probe_mp4_load_moov_step(s, vid, file_offset, data);
     }
     if s.phase == AvPhase.ProbeMp4Scan {
         guard file_offset == s.video_io_start + s.video_io_buf.len else { return av_fail(s); }
         s.video_io_buf.append(data);
-        return av_probe_mp4_scan_buf(s, vid, work);
+        return av_probe_mp4_scan_buf(s, vid);
     }
     guard file_offset == s.video_meta_buf.len else { return av_fail(s); }
     s.video_meta_buf.append(data);
-    if s.phase == AvPhase.ProbeWebmHeader { return av_probe_webm_header_step(s, vid, work); }
-    if s.phase == AvPhase.ProbeHead { return av_probe_head_step(s, vid, work); }
+    if s.phase == AvPhase.ProbeWebmHeader { return av_probe_webm_header_step(s, vid); }
+    if s.phase == AvPhase.ProbeHead { return av_probe_head_step(s, vid); }
     return av_fail(s);
 }
 
@@ -682,6 +720,30 @@ fn av_feed_audio_io(s: AvSession&, work: AvWork&, file_offset: i64, data: const 
     return av_fail(s);
 }
 
+fn av_validate_feed_read(s: const AvSession&, file_offset: i64, data: const u8[:]) -> bool {
+    return s.need.required && file_offset == s.need.offset && data.len > 0
+        && file_offset >= 0 && file_offset <= s.file_size - data.len;
+}
+
+// Supplies a byte range fulfilling `av_need(s)` for video-only probing and streaming.
+fn av_feed_video_read(
+    s:           AvSession&,
+    vid:         kometa_tv::VideoCodecWork&,
+    file_offset: i64,
+    data:        const u8[:],
+) -> AvStatus {
+    guard av_validate_feed_read(s, file_offset, data) else { return av_fail(s); }
+    match s.need_owner {
+        VideoMeta => {
+            let st = av_feed_video_meta_only(s, vid, file_offset, data);
+            if s.phase == AvPhase.ProbeAudio { return av_fail(s); }
+            return st;
+        },
+        VideoIo => { return av_feed_video_io(s, file_offset, data); },
+        _ => { return av_fail(s); },
+    }
+}
+
 // Supplies a byte range fulfilling `av_need(s)` and advances probing, streaming, or seek state.
 fn av_feed_read(
     s:           AvSession&,
@@ -690,12 +752,15 @@ fn av_feed_read(
     file_offset: i64,
     data:        const u8[:],
 ) -> AvStatus {
-    guard s.need.required && file_offset == s.need.offset && data.len > 0
-        && file_offset >= 0 && file_offset <= s.file_size - data.len else {
-        return av_fail(s);
-    }
+    guard av_validate_feed_read(s, file_offset, data) else { return av_fail(s); }
     match s.need_owner {
-        VideoMeta => { return av_feed_video_meta(s, vid, work, file_offset, data); },
+        VideoMeta => {
+            let st = av_feed_video_meta_only(s, vid, file_offset, data);
+            if s.phase == AvPhase.ProbeAudio && st == AvStatus.Ok {
+                return av_start_audio_probe(s, work);
+            }
+            return st;
+        },
         AudioProbe => { return av_handle_audio_probe_step(s, work, file_offset, data); },
         VideoIo => { return av_feed_video_io(s, file_offset, data); },
         AudioIo => { return av_feed_audio_io(s, work, file_offset, data); },
@@ -1185,13 +1250,14 @@ fn av_seek_video_keyframe(
     s:         AvSession&,
     vid:       kometa_tv::VideoCodecWork&,
     target_us: i64,
+    force:     bool = false,
 ) -> i64, bool {
     guard s.ready && s.phase == AvPhase.Streaming else { return -1, false; }
     let tgt = if target_us > 0 { target_us } else { 0 };
     if s.need_owner == AvNeedOwner.VideoIo { av_clear_need(s); }
     if s.info.container == AvContainer.Mp4 && !s.mp4.is_fragmented {
         let kidx = kometa_tv::mp4_find_seek_sample(s.mp4, tgt);
-        if av_can_reuse_keyframe_gop(s, kidx) { return kidx, false; }
+        if !force && av_can_reuse_keyframe_gop(s, kidx) { return kidx, false; }
         av_seek_mp4_to_kidx(s, vid, kidx, -1);
         return kidx, kidx >= 0;
     }
@@ -1204,11 +1270,10 @@ fn av_seek_video_keyframe(
     return -1, false;
 }
 
-// Seeks both video and audio tracks to `target_us` microseconds, returning `NeedRead` if I/O is needed.
-fn av_seek_us(
+// Seeks only the video track to `target_us` microseconds without touching audio state.
+fn av_seek_video_us(
     s:         AvSession&,
     vid:       kometa_tv::VideoCodecWork&,
-    work:      AvWork&,
     target_us: i64,
 ) -> AvStatus {
     guard s.ready && s.phase == AvPhase.Streaming else { return AvStatus.Error; }
@@ -1216,7 +1281,20 @@ fn av_seek_us(
     av_clear_need(s);
     av_seek_video(s, vid, tgt);
     av_clock_on_audio_seek(s.clock, tgt, 0);
+    return AvStatus.Ok;
+}
+
+// Seeks both video and audio tracks to `target_us` microseconds, returning `NeedRead` if I/O is needed.
+fn av_seek_us(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    work:      AvWork&,
+    target_us: i64,
+) -> AvStatus {
+    let vst = av_seek_video_us(s, vid, target_us);
+    guard vst == AvStatus.Ok else { return vst; }
     if !s.info.has_audio { return AvStatus.Ok; }
+    let tgt = if target_us > 0 { target_us } else { 0 };
     s.audio_eos = false;
     let target_ms = (tgt as! u64) / 1000;
     let sst = work.audio_ds.seek_to_ms(work.audio_dec, target_ms);
@@ -1230,6 +1308,32 @@ fn av_seek_us(
     return av_fail(s);
 }
 
+fn av_memory_next_slice(s: const AvSession&, raw: const u8[:]) -> i64, i64, bool {
+    let nd = av_need(s);
+    guard nd.required && nd.offset >= 0 && nd.offset < raw.len else { return 0, 0, false; }
+    let avail = raw.len - nd.offset;
+    let take = if nd.max_bytes > 0 && nd.max_bytes < avail { nd.max_bytes } else { avail };
+    guard take > 0 else { return 0, 0, false; }
+    return nd.offset, take, true;
+}
+
+// Probes and opens an in-memory container slice for video-only playback without touching audio decoders.
+fn av_open_video_memory(
+    s:   AvSession&,
+    vid: kometa_tv::VideoCodecWork&,
+    raw: const u8[:],
+) -> AvStatus {
+    var st = av_reset_video(s, vid, raw.len);
+    while st == AvStatus.NeedRead {
+        let off, take, ok = av_memory_next_slice(s, raw);
+        guard ok && off >= 0 && take > 0 && off <= raw.len && take <= raw.len - off else {
+            return av_fail(s);
+        }
+        st = av_feed_video_read(s, vid, off, raw[off..off + take]);
+    }
+    return st;
+}
+
 // Probes and opens an in-memory container slice synchronously using `av_reset` and `av_feed_read`.
 fn av_open_memory(
     s:              AvSession&,
@@ -1240,14 +1344,11 @@ fn av_open_memory(
 ) -> AvStatus {
     var st = av_reset(s, vid, work, raw.len, downmix_stereo);
     while st == AvStatus.NeedRead {
-        let nd = av_need(s);
-        guard nd.required && nd.offset >= 0 && nd.offset < raw.len else {
+        let off, take, ok = av_memory_next_slice(s, raw);
+        guard ok && off >= 0 && take > 0 && off <= raw.len && take <= raw.len - off else {
             return av_fail(s);
         }
-        let avail = raw.len - nd.offset;
-        let take = if nd.max_bytes > 0 && nd.max_bytes < avail { nd.max_bytes } else { avail };
-        guard take > 0 else { return av_fail(s); }
-        st = av_feed_read(s, vid, work, nd.offset, raw[nd.offset..nd.offset + take]);
+        st = av_feed_read(s, vid, work, off, raw[off..off + take]);
     }
     return st;
 }

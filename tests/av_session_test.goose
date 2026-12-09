@@ -1174,6 +1174,68 @@ fn test_real_mp4_scrub_and_seek() -> bool {
     return true;
 }
 
+fn pump_video_only_mem(
+    s:       kometa_av::AvSession&,
+    vid:     kometa_tv::VideoCodecWork&,
+    raw:     const u8[:],
+    init_st: kometa_av::AvStatus,
+) -> kometa_av::AvStatus {
+    var st = init_st;
+    while st == kometa_av::AvStatus.NeedRead {
+        let off, take, ok = kometa_av::av_memory_next_slice(s, raw);
+        assert(ok && off >= 0 && take > 0 && off <= raw.len && take <= raw.len - off);
+        st = kometa_av::av_feed_video_read(s, vid, off, raw[off..off + take]);
+    }
+    return st;
+}
+
+fn step_video_only_mem(
+    s:   kometa_av::AvSession&,
+    vid: kometa_tv::VideoCodecWork&,
+    frm: kometa_video::VideoFrame&,
+    raw: const u8[:],
+) -> kometa_av::AvStatus {
+    loop {
+        let st = kometa_av::av_step_video(s, vid, frm);
+        if st == kometa_av::AvStatus.NeedRead {
+            assert(pump_video_only_mem(s, vid, raw, st) == kometa_av::AvStatus.Ok);
+            continue;
+        }
+        return st;
+    }
+}
+
+fn test_video_only_session_helpers() {
+    var vid = make_video_work();
+    var frm = kometa_video::VideoFrame { .. };
+    var sess = kometa_av::AvSession { .. };
+    assert(kometa_av::av_reset_video(sess, vid, 0) == kometa_av::AvStatus.Error);
+
+    var mp4: u8[>..] = [];
+    build_h264_b_mp4(mp4);
+    assert(kometa_av::av_open_video_memory(sess, vid, mp4[..]) == kometa_av::AvStatus.Ready);
+    let minfo = kometa_av::av_info(sess);
+    assert(minfo.has_video && !minfo.has_audio && !kometa_av::av_may_have_audio(sess));
+    assert(minfo.width == 64 && minfo.height == 48);
+    assert(step_video_only_mem(sess, vid, frm, mp4[..]) == kometa_av::AvStatus.VideoFrame);
+    let pts0 = frm.pts_us;
+
+    assert(kometa_av::av_seek_video_us(sess, vid, 200_000) == kometa_av::AvStatus.Ok);
+    assert(step_video_only_mem(sess, vid, frm, mp4[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(frm.pts_us >= 200_000);
+
+    let kf, seeked_f = kometa_av::av_seek_video_keyframe(sess, vid, 0, true);
+    assert(kf == 0 && seeked_f && sess.mp4.pos == 0);
+    assert(kometa_av::av_step_video_slice(sess, vid, frm, 16, true) == kometa_av::AvStatus.VideoFrame);
+    assert(frm.pts_us == pts0 && sess.mp4.pos == 1);
+
+    var webm: u8[>..] = [];
+    build_corrupt_vp9_webm_av(webm, true);
+    assert(kometa_av::av_open_video_memory(sess, vid, webm[..]) == kometa_av::AvStatus.Ready);
+    let winfo = kometa_av::av_info(sess);
+    assert(winfo.has_video && !winfo.has_audio && kometa_av::av_may_have_audio(sess));
+}
+
 fn run_all_tests() {
     test_av_open_memory_errors();
     test_synthetic_ivf_and_video_only();
@@ -1183,6 +1245,7 @@ fn run_all_tests() {
     test_video_error_isolation_seek();
     test_h264_nonref_avcc_helper();
     test_h264_reordered_scrub_and_seek();
+    test_video_only_session_helpers();
     var real_cnt: i64 = 0;
     if test_real_mp4_clip("sample_av.mp4", false) { real_cnt += 1; }
     if test_real_mp4_clip("sample_moov_end.mp4", true) { real_cnt += 1; }
