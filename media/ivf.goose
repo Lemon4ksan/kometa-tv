@@ -49,10 +49,11 @@ fn read_u64_le(src: const u8[:], off: i64) -> u64 {
 
 fn ivf_codec_from_fourcc(src: const u8[:]) -> VideoCodec {
     guard src.len >= 4 else { return VideoCodec.Unknown; }
-    if src[0..4] == "VP80" { return VideoCodec.Vp8; }
-    if src[0..4] == "VP90" { return VideoCodec.Vp9; }
-    if src[0..4] == "AV01" { return VideoCodec.Av1; }
-    if src[0..4] == "AVC1" || src[0..4] == "H264" { return VideoCodec.H264; }
+    let cc = src[0..4];
+    if cc == "VP80" { return VideoCodec.Vp8; }
+    if cc == "VP90" { return VideoCodec.Vp9; }
+    if cc == "AV01" { return VideoCodec.Av1; }
+    if cc == "AVC1" || cc == "H264" { return VideoCodec.H264; }
     return VideoCodec.Unknown;
 }
 
@@ -103,14 +104,16 @@ fn rebase(cur: IvfCursor&, drop: i64) {
 }
 
 fn ivf_av1_read_leb128(src: const u8[:], pos: i64&) -> i64, bool {
-    var val: u64 = 0;
+    var p = pos;
+    var val = 0 as u64;
     for i in 8 {
-        guard pos < src.len else { return 0, false; }
-        let b = src[pos];
-        pos += 1;
+        guard p >= 0 && p < src.len else { return 0, false; }
+        let b = src[p];
+        p += 1;
         val |= ((b & 0x7F) as u64) << ((i * 7) as! u32);
         if (b & 0x80) == 0 {
             guard val <= 0x7FFF_FFFF else { return 0, false; }
+            pos = p;
             return val as! i64, true;
         }
     }
@@ -118,26 +121,29 @@ fn ivf_av1_read_leb128(src: const u8[:], pos: i64&) -> i64, bool {
 }
 
 fn ivf_av1_next_obu(payload: const u8[:], pos: i64&) -> i32, i64, i64, bool {
-    let b0 = payload[pos];
-    pos += 1;
+    var p = pos;
+    guard p >= 0 && p < payload.len else { return 0, 0, 0, false; }
+    let b0 = payload[p];
+    p += 1;
     guard (b0 & 0x80) == 0 else { return 0, 0, 0, false; }
     let obu_type: i32 = (b0 >> 3) & 0x0F;
     if (b0 & 0x04) != 0 {
-        guard pos < payload.len else { return 0, 0, 0, false; }
-        pos += 1;
+        guard p < payload.len else { return 0, 0, 0, false; }
+        p += 1;
     }
     var obu_end = payload.len;
     if (b0 & 0x02) != 0 {
-        let sz, ok_sz = ivf_av1_read_leb128(payload, pos);
-        guard ok_sz && sz <= payload.len - pos else { return 0, 0, 0, false; }
-        obu_end = pos + sz;
+        let sz, ok_sz = ivf_av1_read_leb128(payload, p);
+        guard ok_sz && sz >= 0 && sz <= payload.len - p else { return 0, 0, 0, false; }
+        obu_end = p + sz;
     }
-    let pay_start = pos;
+    let pay_start = p;
     pos = obu_end;
     return obu_type, pay_start, obu_end, true;
 }
 
 fn ivf_detect_vp9_keyframe(payload: const u8[:]) -> bool {
+    guard payload.len > 0 else { return false; }
     let b0 = payload[0];
     guard (b0 & 0xC0) == 0x80 else { return false; }
     // Profile 3 inserts 1 reserved bit before show_existing_frame and frame_type.
@@ -147,18 +153,25 @@ fn ivf_detect_vp9_keyframe(payload: const u8[:]) -> bool {
     return (b0 & 0x0C) == 0;
 }
 
+fn ivf_av1_check_obu(obu_type: i32, b: u8, reduced_still: bool&) -> bool {
+    if obu_type == 1 {
+        reduced_still = (b & 0x08) != 0;
+        return false;
+    }
+    guard obu_type == 3 || obu_type == 6 else { return false; }
+    if reduced_still { return true; }
+    return (b & 0x80) == 0 && ((b >> 5) & 0x03) == 0;
+}
+
 fn ivf_detect_av1_keyframe(payload: const u8[:]) -> bool {
     var pos: i64 = 0;
+    let end = payload.len;
     var reduced_still = false;
-    while pos < payload.len {
+    while pos < end {
         let obu_type, p_start, p_end, ok = ivf_av1_next_obu(payload, pos);
-        guard ok else { return false; }
-        if obu_type == 1 && p_start < p_end {
-            reduced_still = (payload[p_start] & 0x08) != 0;
-        } else if (obu_type == 3 || obu_type == 6) && p_start < p_end {
-            if reduced_still { return true; }
-            let fb = payload[p_start];
-            if (fb & 0x80) == 0 && ((fb >> 5) & 0x03) == 0 { return true; }
+        guard ok && p_start >= 0 && p_start <= p_end && p_end <= end else { return false; }
+        if p_start < p_end && ivf_av1_check_obu(obu_type, payload[p_start], reduced_still) {
+            return true;
         }
     }
     return false;
@@ -179,15 +192,17 @@ fn ivf_detect_keyframe(codec: VideoCodec, payload: const u8[:]) -> bool {
 // Reads the next coded video packet from `src` and advances `cur`.
 fn next(cur: IvfCursor&, src: const u8[:]) -> VideoPacket, DemuxStatus {
     var pkt = VideoPacket { .. };
-    if cur.pos >= src.len { return pkt, DemuxStatus.End; }
-    guard cur.pos >= 0 && cur.pos + IVF_FRAME_HDR_BYTES <= src.len else {
+    let pos = cur.pos;
+    if pos >= src.len { return pkt, DemuxStatus.End; }
+    guard pos >= 0 && pos + IVF_FRAME_HDR_BYTES <= src.len else {
         return pkt, DemuxStatus.NeedMoreInput;
     }
 
-    let frame_size: i64 = read_u32_le(src, cur.pos);
-    let pts_ticks = read_u64_le(src, cur.pos + 4);
-    let payload_off = cur.pos + IVF_FRAME_HDR_BYTES;
-    guard frame_size >= 0 && frame_size <= src.len - payload_off else {
+    let frame_size: i64 = read_u32_le(src, pos);
+    let pts_ticks = read_u64_le(src, pos + 4);
+    let payload_off = pos + IVF_FRAME_HDR_BYTES;
+    let pay = slice_range(src, payload_off, frame_size);
+    guard frame_size >= 0 && pay.len == frame_size else {
         return pkt, DemuxStatus.NeedMoreInput;
     }
 
@@ -197,7 +212,7 @@ fn next(cur: IvfCursor&, src: const u8[:]) -> VideoPacket, DemuxStatus {
     pkt.pts_us = pts_us;
     pkt.dts_us = pts_us;
     pkt.duration_us = ticks_to_us(1, cur.info.timebase_num, cur.info.timebase_den);
-    pkt.keyframe = ivf_detect_keyframe(cur.info.codec, src[payload_off..payload_off + frame_size]);
+    pkt.keyframe = ivf_detect_keyframe(cur.info.codec, pay);
     cur.pos = payload_off + frame_size;
     return pkt, DemuxStatus.Ok;
 }

@@ -76,33 +76,63 @@ fn mp4_be_u64(src: const u8[:], off: i64) -> u64 {
     return (hi << 32) | lo;
 }
 
-// Reads a single ISO BMFF box starting at `off` bounded by `limit`.
-// Returns `(box, status)` where `DemuxStatus.End` indicates `off >= limit`.
-fn mp4_read_box(src: const u8[:], off: i64, limit: i64) -> Mp4Box, DemuxStatus {
-    var b = Mp4Box { box_type: 0, offset: off, payload_start: off, end: off };
-    guard off >= 0 && limit <= src.len && limit >= 0 else { return b, DemuxStatus.Corrupted; }
-    if off >= limit { return b, DemuxStatus.End; }
-    if off + 8 > limit { return b, DemuxStatus.NeedMoreInput; }
+// Decodes an ISO BMFF box header at `off` within `[0, limit)` using `zero_span` when size32 is 0.
+// Returns `(box_type, hdr_sz, box_size, status)`.
+fn mp4_decode_box_hdr(
+    src:       const u8[:],
+    off:       i64,
+    limit:     i64,
+    zero_span: i64,
+) -> u32, i64, i64, DemuxStatus {
+    guard off >= 0 && limit >= 0 && limit <= src.len else {
+        return 0, 0, 0, DemuxStatus.Corrupted;
+    }
+    if off >= limit { return 0, 0, 0, DemuxStatus.End; }
+    if off + 8 > limit { return 0, 0, 0, DemuxStatus.NeedMoreInput; }
 
     let size32 = mp4_be_u32(src, off);
     let btype = mp4_be_u32(src, off + 4);
     var hdr_sz:   i64 = 8;
-    var box_size: u64 = size32;
+    var box_size: i64 = size32;
     if size32 == 1 {
-        if off + 16 > limit { return b, DemuxStatus.NeedMoreInput; }
-        box_size = mp4_be_u64(src, off + 8);
+        if off + 16 > limit { return 0, 0, 0, DemuxStatus.NeedMoreInput; }
+        let raw64 = mp4_be_u64(src, off + 8);
+        if raw64 > 0x7FFF_FFFF_FFFF_FFFF { return 0, 0, 0, DemuxStatus.Corrupted; }
+        box_size = raw64 as! i64;
         hdr_sz = 16;
     } else if size32 == 0 {
-        box_size = (limit - off) as! u64;
+        if zero_span < 0 { return 0, 0, 0, DemuxStatus.Corrupted; }
+        box_size = zero_span;
     }
-    if box_size < (hdr_sz as! u64) || box_size > 0x7FFF_FFFF_FFFF_FFFF {
-        return b, DemuxStatus.Corrupted;
+    if box_size < hdr_sz { return 0, 0, 0, DemuxStatus.Corrupted; }
+    return btype, hdr_sz, box_size, DemuxStatus.Ok;
+}
+
+// Peeks a top-level ISO BMFF box header at `off` within `avail` container bytes.
+// Returns `(box_type, box_size, need_more_header_bytes, ok)`.
+fn peek_mp4_box_hdr(src: const u8[:], off: i64, avail: i64) -> u32, i64, bool, bool {
+    if off < 0 { return 0, 0, true, false; }
+    let btype, _hdr_sz, bsize, st = mp4_decode_box_hdr(src, off, src.len, avail);
+    if st == DemuxStatus.End || st == DemuxStatus.NeedMoreInput {
+        return 0, 0, true, false;
     }
-    let bsize_i64 = box_size as! i64;
-    if off + bsize_i64 > limit { return b, DemuxStatus.NeedMoreInput; }
+    if !st.ok() || avail < 0 || bsize > avail {
+        return 0, 0, false, false;
+    }
+    return btype, bsize, false, true;
+}
+
+// Reads a single ISO BMFF box starting at `off` bounded by `limit`.
+// Returns `(box, status)` where `DemuxStatus.End` indicates `off >= limit`.
+fn mp4_read_box(src: const u8[:], off: i64, limit: i64) -> Mp4Box, DemuxStatus {
+    var b = Mp4Box { box_type: 0, offset: off, payload_start: off, end: off };
+    guard off >= 0 && limit >= 0 && limit <= src.len else { return b, DemuxStatus.Corrupted; }
+    let btype, hdr_sz, bsize, st = mp4_decode_box_hdr(src, off, limit, limit - off);
+    if !st.ok() { return b, st; }
+    if bsize > limit - off { return b, DemuxStatus.NeedMoreInput; }
     b.box_type = btype;
     b.payload_start = off + hdr_sz;
-    b.end = off + bsize_i64;
+    b.end = off + bsize;
     return b, DemuxStatus.Ok;
 }
 

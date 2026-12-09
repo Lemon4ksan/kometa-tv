@@ -49,24 +49,33 @@ fn h264_ts_clear(dec: VideoDecoder&) {
 
 fn h264_ts_push(dec: VideoDecoder&, uid: i32, pts_us: i64, duration_us: i64) {
     for i in 32 {
-        if !dec.h264_ts[i].used {
-            dec.h264_ts[i] = VideoH264Ts { used: true, uid: uid, pts_us: pts_us, duration_us: duration_us };
+        let slot .= dec.h264_ts[i];
+        if !slot.used {
+            slot = VideoH264Ts { used: true, uid: uid, pts_us: pts_us, duration_us: duration_us };
             return;
         }
     }
     var min_idx: i64 = 0;
+    var min_uid = dec.h264_ts[0].uid;
     for i in 1..32 {
-        if dec.h264_ts[i].uid < dec.h264_ts[min_idx].uid { min_idx = i; }
+        let u = dec.h264_ts[i].uid;
+        if u < min_uid {
+            min_idx = i;
+            min_uid = u;
+        }
     }
-    dec.h264_ts[min_idx] = VideoH264Ts { used: true, uid: uid, pts_us: pts_us, duration_us: duration_us };
+    if min_idx >= 0 && min_idx < 32 {
+        dec.h264_ts[min_idx] = VideoH264Ts { used: true, uid: uid, pts_us: pts_us, duration_us: duration_us };
+    }
 }
 
 fn h264_ts_take(dec: VideoDecoder&, uid: i32) -> i64, i64, bool {
     for i in 32 {
-        if dec.h264_ts[i].used && dec.h264_ts[i].uid == uid {
-            let pts = dec.h264_ts[i].pts_us;
-            let dur = dec.h264_ts[i].duration_us;
-            dec.h264_ts[i].used = false;
+        let slot .= dec.h264_ts[i];
+        if slot.used && slot.uid == uid {
+            let pts = slot.pts_us;
+            let dur = slot.duration_us;
+            slot.used = false;
             return pts, dur, true;
         }
     }
@@ -155,6 +164,28 @@ fn set_extradata(
     return err;
 }
 
+// Resets `dec` and clears its active codec configuration, status flags, and stored extradata.
+fn clear(dec: VideoDecoder&, work: VideoCodecWork&) {
+    reset(dec, work);
+    dec.codec = VideoCodec.Unknown;
+    dec.initialized = false;
+    dec.extradata_applied = false;
+    dec.extradata.clear();
+}
+
+// Initializes `dec` for `codec` and applies container extradata in one step.
+fn init_with_extradata(
+    dec:          VideoDecoder&,
+    work:         VideoCodecWork&,
+    codec:        VideoCodec,
+    extra:        const u8[:],
+    nal_len_size: i32 = 4,
+) -> kometa_video::VideoError {
+    let ierr = video_decoder_init(dec, work, codec);
+    if !kometa_video::ok(ierr) { return ierr; }
+    return set_extradata(dec, work, extra, nal_len_size);
+}
+
 fn record_shown_frame(dec: VideoDecoder&, out: kometa_video::VideoFrame&, pts_us: i64, duration_us: i64) {
     out.pts_us = pts_us;
     out.duration_us = duration_us;
@@ -193,10 +224,13 @@ fn decode_direct_codec_pkt(
     return kometa_video::VideoError.Ok;
 }
 fn h264_snapshot_dpb(dpb: const kometa_video::H264Dpb&, pre_need: bool[17]&, pre_uid: i32[17]&) {
-    let n = if dpb.num_slots < 17 { dpb.num_slots } else { 17 };
+    var n: i64 = dpb.num_slots;
+    guard n >= 0 else { return; }
+    if n > 17 { n = 17; }
     for i in n {
-        pre_need[i] = dpb.slots[i].used && dpb.slots[i].need_output;
-        pre_uid[i] = dpb.slots[i].uid;
+        let sl .= dpb.slots[i];
+        pre_need[i] = sl.used && sl.need_output;
+        pre_uid[i] = sl.uid;
     }
 }
 
@@ -206,15 +240,20 @@ fn h264_find_popped_uid(
     pre_uid:      const i32[17]&,
     fallback_uid: i32,
 ) -> i32 {
-    let n = if dpb.num_slots < 17 { dpb.num_slots } else { 17 };
+    var n: i64 = dpb.num_slots;
+    guard n >= 0 else { return fallback_uid; }
+    if n > 17 { n = 17; }
     for i in n {
-        if pre_need[i] && dpb.slots[i].uid == pre_uid[i] && !dpb.slots[i].need_output {
-            return pre_uid[i];
+        let sl .= dpb.slots[i];
+        let puid = pre_uid[i];
+        if pre_need[i] && sl.uid == puid && !sl.need_output {
+            return puid;
         }
     }
     for i in n {
-        if pre_need[i] && dpb.slots[i].uid != pre_uid[i] {
-            return pre_uid[i];
+        let puid = pre_uid[i];
+        if pre_need[i] && dpb.slots[i].uid != puid {
+            return puid;
         }
     }
     return fallback_uid;

@@ -78,18 +78,6 @@ fn pipeline_map_video_err(err: kometa_video::VideoError) -> PipelineStatus {
     }
 }
 
-fn pipeline_looks_like_mp4_hdr(src: const u8[:]) -> bool {
-    if mp4_probe(src) { return true; }
-    guard src.len >= 8 else { return false; }
-    let tag = src[4..8];
-    return tag == "ftyp" || tag == "styp" || tag == "moov" || tag == "moof";
-}
-
-fn pipeline_looks_like_annexb(src: const u8[:]) -> bool {
-    if src.len >= 3 && src[0] == 0 && src[1] == 0 && src[2] == 1 { return true; }
-    return src.len >= 4 && src[0] == 0 && src[1] == 0 && src[2] == 0 && src[3] == 1;
-}
-
 fn pipeline_detect_container(src: const u8[:], eof: bool) -> VideoStreamContainer, PipelineStatus {
     if src.len < 4 {
         if eof { return VideoStreamContainer.Auto, if src.len == 0 { PipelineStatus.Eos } else { PipelineStatus.InvalidHeader }; }
@@ -97,17 +85,17 @@ fn pipeline_detect_container(src: const u8[:], eof: bool) -> VideoStreamContaine
     }
     if ivf_probe(src) { return VideoStreamContainer.Ivf, PipelineStatus.Ok; }
     if webm_probe(src) { return VideoStreamContainer.Webm, PipelineStatus.Ok; }
-    if src.len < 8 && !eof && !pipeline_looks_like_annexb(src) {
+    if src.len < 8 && !eof && !looks_like_annexb(src) {
         return VideoStreamContainer.Auto, PipelineStatus.NeedMoreInput;
     }
-    if pipeline_looks_like_mp4_hdr(src) { return VideoStreamContainer.Mp4, PipelineStatus.Ok; }
-    if pipeline_looks_like_annexb(src) { return VideoStreamContainer.AnnexBH264, PipelineStatus.Ok; }
+    if looks_like_mp4_hdr(src) { return VideoStreamContainer.Mp4, PipelineStatus.Ok; }
+    if looks_like_annexb(src) { return VideoStreamContainer.AnnexBH264, PipelineStatus.Ok; }
     return VideoStreamContainer.Auto, PipelineStatus.InvalidHeader;
 }
 fn pipeline_reset_cursors(p: VideoStreamPipeline&) {
     p.ivf = IvfCursor { .. };
     p.webm = WebmVideoCursor { .. };
-    p.mp4 = Mp4VideoCursor { .. };
+    mp4_reset_cursor(p.mp4);
     p.annexb_pos = 0;
     p.header_width = 0;
     p.header_height = 0;
@@ -138,11 +126,7 @@ fn pipeline_reset(p: VideoStreamPipeline&) {
     p.flushing_eos = false;
     p.dropped_bytes = 0;
     pipeline_reset_cursors(p);
-    p.dec.reset(p.work);
-    p.dec.codec = VideoCodec.Unknown;
-    p.dec.initialized = false;
-    p.dec.extradata_applied = false;
-    p.dec.extradata.clear();
+    p.dec.clear(p.work);
 }
 
 // Appends encoded stream bytes to `p.in_buf`.
@@ -197,11 +181,8 @@ fn pipeline_safe_drop(p: const VideoStreamPipeline&) -> i64 {
 
 // Drops already-consumed prefix bytes from `p.in_buf` and rebases the active container cursor.
 fn compact(p: VideoStreamPipeline&) -> i64 {
-    let drop = pipeline_safe_drop(p);
+    let drop = drop_prefix_bytes(p.in_buf, pipeline_safe_drop(p));
     if drop <= 0 { return 0; }
-    let rem = p.in_buf.len - drop;
-    for i in rem { p.in_buf[i] = p.in_buf[drop + i]; }
-    p.in_buf.resize(rem);
     if p.container == VideoStreamContainer.Ivf {
         p.ivf.rebase(drop);
     } else if p.container == VideoStreamContainer.Webm {
@@ -221,10 +202,8 @@ fn pipeline_init_dec_extra(
     extra:        const u8[:],
     nal_len_size: i32,
 ) -> PipelineStatus {
-    let ierr = video_decoder_init(p.dec, p.work, codec);
-    if !kometa_video::ok(ierr) { return pipeline_map_video_err(ierr); }
-    let xerr = p.dec.set_extradata(p.work, extra, nal_len_size);
-    if !kometa_video::ok(xerr) { return pipeline_map_video_err(xerr); }
+    let err = p.dec.init_with_extradata(p.work, codec, extra, nal_len_size);
+    if !kometa_video::ok(err) { return pipeline_map_video_err(err); }
     p.header_parsed = true;
     return PipelineStatus.Ok;
 }
@@ -286,38 +265,6 @@ fn pipeline_open_header(p: VideoStreamPipeline&) -> PipelineStatus {
     }
     return PipelineStatus.InvalidHeader;
 }
-fn pipeline_next_annexb_pkt(p: VideoStreamPipeline&) -> VideoPacket, DemuxStatus {
-    let saved = p.annexb_pos;
-    let start, nlen, has = kometa_video::h264_next_annexb_nal(p.in_buf[..], p.annexb_pos);
-    let at_eos = p.eof || p.mode == VideoInputMode.Progressive;
-    if !has {
-        if at_eos { return VideoPacket { .. }, DemuxStatus.End; }
-        if p.in_buf.len > saved + 3 {
-            p.annexb_pos = p.in_buf.len - 3;
-        } else {
-            p.annexb_pos = saved;
-        }
-        return VideoPacket { .. }, DemuxStatus.NeedMoreInput;
-    }
-    if p.annexb_pos >= p.in_buf.len && !at_eos {
-        p.annexb_pos = saved;
-        return VideoPacket { .. }, DemuxStatus.NeedMoreInput;
-    }
-    var sc_off = start;
-    if start >= 4 && p.in_buf[start - 4] == 0 {
-        sc_off = start - 4;
-    } else if start >= 3 {
-        sc_off = start - 3;
-    }
-    return VideoPacket {
-        data_off:    sc_off,
-        data_len:    start + nlen - sc_off,
-        pts_us:      0,
-        dts_us:      0,
-        duration_us: 0,
-        keyframe:    false,
-    }, DemuxStatus.Ok;
-}
 
 fn pipeline_can_continue_end(p: const VideoStreamPipeline&) -> bool {
     guard p.mode == VideoInputMode.Streaming && !p.eof else { return false; }
@@ -336,7 +283,8 @@ fn pipeline_next_pkt(p: VideoStreamPipeline&) -> VideoPacket, DemuxStatus {
     } else if p.container == VideoStreamContainer.Mp4 {
         pkt, st = p.mp4.next(p.in_buf[..]);
     } else if p.container == VideoStreamContainer.AnnexBH264 {
-        pkt, st = pipeline_next_annexb_pkt(p);
+        let at_eos = p.eof || p.mode == VideoInputMode.Progressive;
+        pkt, st = next_annexb_pkt(p.in_buf[..], p.annexb_pos, at_eos);
     }
     if st == DemuxStatus.End && pipeline_can_continue_end(p) {
         return pkt, DemuxStatus.NeedMoreInput;

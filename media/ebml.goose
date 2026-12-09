@@ -23,16 +23,12 @@ struct EbmlElement {
 
 fn ebml_vint_width(b: u8) -> i64 {
     if b == 0 { return 0; }
-    var mask: u8 = 0x80;
-    for w in 1..9 {
-        if (b & mask) != 0 { return w; }
-        mask >>= 1;
-    }
-    return 0;
+    let bu: u64 = b;
+    return clz(bu) - 55;
 }
 
 fn ebml_be_u64(sub: const u8[:]) -> u64 {
-    var acc: u64 = 0;
+    var acc = 0 as u64;
     for b in sub {
         let bv: u64 = b;
         acc = (acc << 8) | bv;
@@ -110,7 +106,7 @@ fn ebml_read_uint(buf: const u8[:], start: i64, end: i64) -> u64, bool {
 fn ebml_read_sint(buf: const u8[:], start: i64, end: i64) -> i64, bool {
     guard start >= 0 && end >= start && end <= buf.len && end - start <= 8 else { return 0, false; }
     if start == end { return 0, true; }
-    var val: u64 = if (buf[start] & 0x80) != 0 { EBML_ALL_ONES_U64 } else { 0 };
+    var val = if (buf[start] & 0x80) != 0 { EBML_ALL_ONES_U64 } else { 0 as u64 };
     for b in buf[start..end] {
         let bv: u64 = b;
         val = (val << 8) | bv;
@@ -171,7 +167,7 @@ fn ebml_read_float(buf: const u8[:], start: i64, end: i64) -> f64, bool {
 // Strips trailing NUL padding bytes from an EBML ASCII string slice.
 fn ebml_trim_nul(s: const u8[:]) -> const u8[:] {
     var end = s.len;
-    while end > 0 && s[end - 1] == 0 { end -= 1; }
+    while end > 0 && end <= s.len && s[end - 1] == 0 { end -= 1; }
     return s[0..end];
 }
 

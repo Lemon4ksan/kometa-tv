@@ -83,10 +83,7 @@ fn webm_probe(src: const u8[:]) -> bool {
 
 // Extracts zero-copy CodecPrivate payload bytes (for example `avcC` or `av1C`) from `src`.
 fn codec_private_slice(info: const WebmInfo&, src: const u8[:]) -> const u8[:] {
-    let off = info.video.codec_private_off;
-    let len = info.video.codec_private_len;
-    guard off >= 0 && len >= 0 && off + len <= src.len else { return src[0..0]; }
-    return src[off..off + len];
+    return slice_range(src, info.video.codec_private_off, info.video.codec_private_len);
 }
 
 fn webm_codec_from_id(raw_id: const u8[:]) -> VideoCodec {
@@ -104,7 +101,8 @@ fn webm_parse_ebml_hdr(src: const u8[:], ebml: EbmlElement, info: WebmInfo&) -> 
         let el, st = ebml_next_element(src, pos, ebml.payload_end, false);
         guard st.ok() else { return false; }
         if el.id == ID_DOC_TYPE {
-            let dt = ebml_trim_nul(src[el.payload_start..el.payload_end]);
+            let doc_sl = slice_range(src, el.payload_start, el.payload_end - el.payload_start);
+            let dt = ebml_trim_nul(doc_sl);
             if dt == "webm" { info.doc_type = WebmDocType.Webm; }
             else if dt == "matroska" { info.doc_type = WebmDocType.Matroska; }
         }
@@ -169,7 +167,8 @@ fn webm_apply_track_scalar(src: const u8[:], el: EbmlElement, tr: WebmVideoTrack
         guard ok else { return false; }
         tr.default_duration_ns = v;
     } else if el.id == ID_CODEC_ID {
-        tr.codec = webm_codec_from_id(src[el.payload_start..el.payload_end]);
+        let cid = slice_range(src, el.payload_start, el.payload_end - el.payload_start);
+        tr.codec = webm_codec_from_id(cid);
     } else if el.id == ID_CODEC_PRIVATE {
         tr.codec_private_off = el.payload_start;
         tr.codec_private_len = el.payload_end - el.payload_start;
@@ -179,7 +178,7 @@ fn webm_apply_track_scalar(src: const u8[:], el: EbmlElement, tr: WebmVideoTrack
 
 fn webm_parse_track_entry(src: const u8[:], entry: EbmlElement, info: WebmInfo&) -> bool {
     var tr = WebmVideoTrack { .. };
-    var ttype: u64 = 0;
+    var ttype = 0 as u64;
     var pos = entry.payload_start;
     while pos < entry.payload_end {
         let el, st = ebml_next_element(src, pos, entry.payload_end, false);
@@ -214,11 +213,12 @@ fn webm_parse_tracks(src: const u8[:], tracks_el: EbmlElement, info: WebmInfo&) 
 
 fn webm_find_segment(src: const u8[:], start: i64) -> EbmlElement, i64, DemuxStatus {
     var pos = start;
-    while pos < src.len {
-        let top, decl_end, st = ebml_peek_header(src, pos, src.len, true);
+    let end = src.len;
+    while pos < end {
+        let top, decl_end, st = ebml_peek_header(src, pos, end, true);
         guard st.ok() else { return EbmlElement { .. }, pos, st; }
         if top.id == ID_SEGMENT { return top, decl_end, DemuxStatus.Ok; }
-        guard !top.unknown_size && decl_end <= src.len else {
+        guard !top.unknown_size && decl_end <= end else {
             return EbmlElement { .. }, pos, DemuxStatus.NeedMoreInput;
         }
         pos = decl_end;
@@ -399,7 +399,9 @@ fn webm_parse_block_slice(
     var pkt = VideoPacket { .. };
     let tr_num, unknown, rel_pos, st_tr = ebml_read_vint_size(src, b_start, b_end, 8, DemuxStatus.Corrupted);
     guard st_tr.ok() && !unknown else { return pkt, false, DemuxStatus.Corrupted; }
-    guard rel_pos + 3 <= b_end else { return pkt, false, DemuxStatus.Corrupted; }
+    guard rel_pos >= 0 && b_end <= src.len && rel_pos <= b_end - 3 else {
+        return pkt, false, DemuxStatus.Corrupted;
+    }
 
     let flags = src[rel_pos + 2];
     let lacing = (flags >> 1) & 3;
@@ -427,9 +429,9 @@ fn webm_handle_block_group(
 ) -> VideoPacket, bool, DemuxStatus {
     var has_block = false;
     var has_ref = false;
-    var blk_s:     i64 = 0;
-    var blk_e:     i64 = 0;
-    var dur_ticks: u64 = 0;
+    var blk_s: i64 = 0;
+    var blk_e: i64 = 0;
+    var dur_ticks = 0 as u64;
     var pos = grp.payload_start;
     while pos < grp.payload_end {
         let el, st = ebml_next_element(src, pos, grp.payload_end, false);

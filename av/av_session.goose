@@ -204,12 +204,8 @@ fn av_video_error(s: const AvSession&) -> bool, kometa_video::VideoError {
 }
 
 fn av_reset_video_cursors(s: AvSession&, vid: kometa_tv::VideoCodecWork&) {
-    s.dec.reset(vid);
-    s.dec.codec = kometa_tv::VideoCodec.Unknown;
-    s.dec.initialized = false;
-    s.dec.extradata_applied = false;
-    s.dec.extradata.clear();
-    s.mp4 = kometa_tv::Mp4VideoCursor { .. };
+    s.dec.clear(vid);
+    kometa_tv::mp4_reset_cursor(s.mp4);
     s.webm = kometa_tv::WebmVideoCursor { .. };
     s.ivf = kometa_tv::IvfCursor { .. };
     s.annexb_pos = 0;
@@ -306,9 +302,7 @@ fn av_copy_cues_slice(dst: u8[>..]&, src: const u8[:], cs_s: i64, cs_e: i64) -> 
         return false;
     }
     dst.clear();
-    for i in cs_s..cs_e {
-        dst.push(src[i]);
-    }
+    dst.append(src[cs_s..cs_e]);
     return true;
 }
 
@@ -337,60 +331,12 @@ fn av_finish_audio_probe(s: AvSession&, work: AvWork&) -> AvStatus {
     return AvStatus.Ready;
 }
 
-fn av_be_u32(src: const u8[:], off: i64) -> u32 {
-    guard off >= 0 && off + 4 <= src.len else { return 0; }
-    let b0: u32 = src[off];
-    let b1: u32 = src[off + 1];
-    let b2: u32 = src[off + 2];
-    let b3: u32 = src[off + 3];
-    return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
-}
-
-fn av_be_u64(src: const u8[:], off: i64) -> u64 {
-    let hi: u64 = av_be_u32(src, off);
-    let lo: u64 = av_be_u32(src, off + 4);
-    return (hi << 32) | lo;
-}
-
-fn av_mp4_peek_box_hdr(src: const u8[:], off: i64, avail: i64) -> u32, i64, bool, bool {
-    if off < 0 || off + 8 > src.len { return 0, 0, true, false; }
-    let sz32 = av_be_u32(src, off);
-    let btype = av_be_u32(src, off + 4);
-    var hdr_sz: i64 = 8;
-    var box_sz: u64 = sz32;
-    if sz32 == 1 {
-        if off + 16 > src.len { return 0, 0, true, false; }
-        box_sz = av_be_u64(src, off + 8);
-        hdr_sz = 16;
-    } else if sz32 == 0 {
-        guard avail >= 0 else { return 0, 0, false, false; }
-        box_sz = avail as! u64;
-    }
-    let hdr_u = hdr_sz as! u64;
-    guard box_sz >= hdr_u && box_sz <= 0x7FFF_FFFF_FFFF_FFFF else { return 0, 0, false, false; }
-    let b_i64 = box_sz as! i64;
-    guard b_i64 <= avail else { return 0, 0, false, false; }
-    return btype, b_i64, false, true;
-}
-
-fn av_init_video_dec_with_extra(
-    s:            AvSession&,
-    vid:          kometa_tv::VideoCodecWork&,
-    codec:        kometa_tv::VideoCodec,
-    extra:        const u8[:],
-    nal_len_size: i32,
-) -> bool {
-    let ierr = kometa_tv::video_decoder_init(s.dec, vid, codec);
-    guard kometa_video::ok(ierr) else { return false; }
-    let xerr = s.dec.set_extradata(vid, extra, nal_len_size);
-    return kometa_video::ok(xerr);
-}
-
 fn av_finish_mp4_video_init_only(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatus {
     let st = kometa_tv::mp4_open_video_moov_at(s.mp4, s.video_meta_buf[..], s.mp4_moov_off);
     guard st.ok() else { return av_fail(s); }
     let extra = kometa_tv::mp4_extra_slice(s.mp4.info, s.video_meta_buf[..]);
-    guard av_init_video_dec_with_extra(s, vid, s.mp4.info.codec, extra, s.mp4.info.nal_len_size) else {
+    let dec_err = s.dec.init_with_extradata(vid, s.mp4.info.codec, extra, s.mp4.info.nal_len_size);
+    guard kometa_video::ok(dec_err) else {
         return av_fail(s);
     }
 
@@ -428,7 +374,7 @@ fn av_mp4_found_moov(s: AvSession&, vid: kometa_tv::VideoCodecWork&, cursor: i64
     let avail = s.video_io_buf.len - cursor;
     let take = if box_sz < avail { box_sz } else { avail };
     s.video_meta_buf.clear();
-    s.video_meta_buf.append(s.video_io_buf[cursor..cursor + take]);
+    s.video_meta_buf.append(kometa_tv::slice_range(s.video_io_buf[..], cursor, take));
     s.video_io_buf.clear();
     s.video_io_start = 0;
     if s.video_meta_buf.len == box_sz {
@@ -440,14 +386,8 @@ fn av_mp4_found_moov(s: AvSession&, vid: kometa_tv::VideoCodecWork&, cursor: i64
 }
 
 fn av_probe_mp4_scan_need_hdr(s: AvSession&, cursor: i64) -> AvStatus {
-    if cursor > 0 && cursor <= s.video_io_buf.len {
-        let rem = s.video_io_buf.len - cursor;
-        for i in rem {
-            s.video_io_buf[i] = s.video_io_buf[cursor + i];
-        }
-        s.video_io_buf.resize(rem);
-        s.video_io_start += cursor;
-    }
+    let dropped = kometa_tv::drop_prefix_bytes(s.video_io_buf, cursor);
+    s.video_io_start += dropped;
     let next_off = s.video_io_start + s.video_io_buf.len;
     guard next_off < s.file_size else { return av_fail(s); }
     let need_min = 16 - s.video_io_buf.len;
@@ -460,7 +400,7 @@ fn av_probe_mp4_scan_buf(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvSt
     loop {
         let cur_file_off = s.video_io_start + cursor;
         let avail = s.file_size - cur_file_off;
-        let btype, box_sz, need_more, ok = av_mp4_peek_box_hdr(s.video_io_buf[..], cursor, avail);
+        let btype, box_sz, need_more, ok = kometa_tv::peek_mp4_box_hdr(s.video_io_buf[..], cursor, avail);
         if need_more {
             return av_probe_mp4_scan_need_hdr(s, cursor);
         }
@@ -490,7 +430,7 @@ fn av_probe_mp4_load_moov_step(
     let need_n = s.mp4_moov_len - s.video_meta_buf.len;
     let take = if data.len < need_n { data.len } else { need_n };
     guard take > 0 else { return av_fail(s); }
-    s.video_meta_buf.append(data[..take]);
+    s.video_meta_buf.append(kometa_tv::slice_range(data, 0, take));
     if s.video_meta_buf.len < s.mp4_moov_len {
         let rem = s.mp4_moov_len - s.video_meta_buf.len;
         return av_set_need(s, AvNeedOwner.VideoMeta, s.mp4_moov_off + s.video_meta_buf.len, 1, rem);
@@ -521,7 +461,7 @@ fn av_webm_init_video_state(s: AvSession&, cur: const kometa_tv::WebmVideoCursor
 
     s.video_io_buf.clear();
     if first_cl >= 0 && first_cl < s.video_meta_buf.len {
-        s.video_io_buf.append(s.video_meta_buf[first_cl..s.video_meta_buf.len]);
+        s.video_io_buf.append(s.video_meta_buf[first_cl..]);
     }
     s.video_io_start = first_cl;
     kometa_tv::webm_reset_at_window(s.webm, first_cl, first_cl, s.webm_seg_end, s.webm_seg_unknown);
@@ -552,7 +492,8 @@ fn av_probe_webm_header_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> 
     }
     guard st.ok() else { return av_fail(s); }
     let extra = kometa_tv::codec_private_slice(cur.info, s.video_meta_buf[..]);
-    guard av_init_video_dec_with_extra(s, vid, cur.info.video.codec, extra, 4) else {
+    let dec_err = s.dec.init_with_extradata(vid, cur.info.video.codec, extra, 4);
+    guard kometa_video::ok(dec_err) else {
         return av_fail(s);
     }
     av_webm_init_video_state(s, cur);
@@ -577,7 +518,8 @@ fn av_probe_ivf_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatus
         return av_fail(s);
     }
     guard st.ok() else { return av_fail(s); }
-    guard av_init_video_dec_with_extra(s, vid, cur.info.codec, s.video_meta_buf[0..0], 4) else {
+    let dec_err = s.dec.init_with_extradata(vid, cur.info.codec, s.video_meta_buf[0..0], 4);
+    guard kometa_video::ok(dec_err) else {
         return av_fail(s);
     }
 
@@ -594,7 +536,7 @@ fn av_probe_ivf_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatus
     let hdr_b = cur.info.header_bytes;
     s.video_io_buf.clear();
     if hdr_b >= 0 && hdr_b < s.video_meta_buf.len {
-        s.video_io_buf.append(s.video_meta_buf[hdr_b..s.video_meta_buf.len]);
+        s.video_io_buf.append(s.video_meta_buf[hdr_b..]);
     }
     s.video_io_start = hdr_b;
     s.ivf.pos = 0;
@@ -602,21 +544,9 @@ fn av_probe_ivf_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatus
     return av_mark_video_only_ready(s);
 }
 
-fn av_looks_like_mp4_hdr(src: const u8[:]) -> bool {
-    if kometa_tv::mp4_probe(src) { return true; }
-    guard src.len >= 8 else { return false; }
-    let tag = src[4..8];
-    return tag == "ftyp" || tag == "styp" || tag == "moov" || tag == "moof"
-        || tag == "free" || tag == "skip" || tag == "wide" || tag == "mdat";
-}
-
-fn av_looks_like_annexb(src: const u8[:]) -> bool {
-    if src.len >= 3 && src[0] == 0 && src[1] == 0 && src[2] == 1 { return true; }
-    return src.len >= 4 && src[0] == 0 && src[1] == 0 && src[2] == 0 && src[3] == 1;
-}
-
 fn av_probe_annexb_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatus {
-    guard av_init_video_dec_with_extra(s, vid, kometa_tv::VideoCodec.H264, s.video_meta_buf[0..0], 4) else {
+    let dec_err = s.dec.init_with_extradata(vid, kometa_tv::VideoCodec.H264, s.video_meta_buf[0..0], 4);
+    guard kometa_video::ok(dec_err) else {
         return av_fail(s);
     }
     s.info.container = AvContainer.AnnexBH264;
@@ -637,7 +567,7 @@ fn av_probe_head_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatu
         s.phase = AvPhase.ProbeWebmHeader;
         return av_probe_webm_header_step(s, vid);
     }
-    if av_looks_like_mp4_hdr(s.video_meta_buf[..]) {
+    if kometa_tv::looks_like_mp4_hdr(s.video_meta_buf[..]) {
         s.video_io_buf.clear();
         s.video_io_buf.append(s.video_meta_buf[..]);
         s.video_io_start = 0;
@@ -646,10 +576,10 @@ fn av_probe_head_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatu
         return av_probe_mp4_scan_buf(s, vid);
     }
     let head_len = s.video_meta_buf.len;
-    if head_len < 8 && head_len < s.file_size && !av_looks_like_annexb(s.video_meta_buf[..]) {
+    if head_len < 8 && head_len < s.file_size && !kometa_tv::looks_like_annexb(s.video_meta_buf[..]) {
         return av_set_need(s, AvNeedOwner.VideoMeta, head_len, 8 - head_len, AV_PROBE_HEAD_WIN);
     }
-    if av_looks_like_annexb(s.video_meta_buf[..]) { return av_probe_annexb_step(s, vid); }
+    if kometa_tv::looks_like_annexb(s.video_meta_buf[..]) { return av_probe_annexb_step(s, vid); }
     return av_fail(s);
 }
 
@@ -785,12 +715,10 @@ fn av_streaming_safe_drop(s: const AvSession&) -> i64 {
 }
 
 fn av_compact_streaming(s: AvSession&, min_drop: i64) {
-    let drop = av_streaming_safe_drop(s);
-    guard drop > 0 && drop >= min_drop else { return; }
-    let rem = s.video_io_buf.len - drop;
-    for i in rem {
-        s.video_io_buf[i] = s.video_io_buf[drop + i];
-    }
+    let safe_drop = av_streaming_safe_drop(s);
+    guard safe_drop > 0 && safe_drop >= min_drop else { return; }
+    let drop = kometa_tv::drop_prefix_bytes(s.video_io_buf, safe_drop);
+    guard drop > 0 else { return; }
     s.video_io_start += drop;
     if s.info.container == AvContainer.Ivf {
         s.ivf.rebase(drop);
@@ -802,36 +730,6 @@ fn av_compact_streaming(s: AvSession&, min_drop: i64) {
         s.annexb_pos -= drop;
         if s.annexb_pos < 0 { s.annexb_pos = 0; }
     }
-    s.video_io_buf.resize(rem);
-}
-
-fn av_next_annexb_pkt(s: AvSession&) -> kometa_tv::VideoPacket, kometa_tv::DemuxStatus {
-    let saved = s.annexb_pos;
-    let start, nlen, has = kometa_video::h264_next_annexb_nal(s.video_io_buf[..], s.annexb_pos);
-    let at_eos = s.video_io_start + s.video_io_buf.len >= s.file_size;
-    if !has {
-        if at_eos { return kometa_tv::VideoPacket { .. }, kometa_tv::DemuxStatus.End; }
-        s.annexb_pos = if s.video_io_buf.len > saved + 3 { s.video_io_buf.len - 3 } else { saved };
-        return kometa_tv::VideoPacket { .. }, kometa_tv::DemuxStatus.NeedMoreInput;
-    }
-    if s.annexb_pos >= s.video_io_buf.len && !at_eos {
-        s.annexb_pos = saved;
-        return kometa_tv::VideoPacket { .. }, kometa_tv::DemuxStatus.NeedMoreInput;
-    }
-    var sc_off = start;
-    if start >= 4 && s.video_io_buf[start - 4] == 0 {
-        sc_off = start - 4;
-    } else if start >= 3 {
-        sc_off = start - 3;
-    }
-    return kometa_tv::VideoPacket {
-        data_off:    sc_off,
-        data_len:    start + nlen - sc_off,
-        pts_us:      0,
-        dts_us:      0,
-        duration_us: 0,
-        keyframe:    false,
-    }, kometa_tv::DemuxStatus.Ok;
 }
 
 fn av_can_continue_end(s: const AvSession&) -> bool {
@@ -852,16 +750,13 @@ fn av_next_streaming_pkt(s: AvSession&) -> kometa_tv::VideoPacket, kometa_tv::De
     } else if s.info.container == AvContainer.Mp4 {
         pkt, st = s.mp4.next(s.video_io_buf[..]);
     } else if s.info.container == AvContainer.AnnexBH264 {
-        pkt, st = av_next_annexb_pkt(s);
+        let at_eos = s.video_io_start + s.video_io_buf.len >= s.file_size;
+        pkt, st = kometa_tv::next_annexb_pkt(s.video_io_buf[..], s.annexb_pos, at_eos);
     }
     if st == kometa_tv::DemuxStatus.End && av_can_continue_end(s) {
         return pkt, kometa_tv::DemuxStatus.NeedMoreInput;
     }
     return pkt, st;
-}
-
-fn av_slice_range(buf: const u8[:], off: i64, len: i64) -> const u8[:] {
-    return buf[off..off + len];
 }
 
 fn av_handle_decoded_frame(s: AvSession&, frm: const kometa_video::VideoFrame&) -> bool, AvStatus {
@@ -932,14 +827,15 @@ fn av_after_video_decode(s: AvSession&, frm: const kometa_video::VideoFrame&, go
 
 // Returns true when every NAL unit in 4-byte length-prefixed `pkt` is a non-reference coded slice.
 fn av_h264_pkt_is_nonref_avcc(pkt: const u8[:]) -> bool {
-    guard pkt.len >= 5 else { return false; }
+    let end = pkt.len;
+    guard end >= 5 else { return false; }
     var pos: i64 = 0;
     var saw_slice = false;
-    while pos < pkt.len {
-        guard pos + 4 <= pkt.len else { return false; }
-        let nlen: i64 = av_be_u32(pkt, pos);
+    while pos >= 0 && pos < end {
+        guard pos + 4 <= end else { return false; }
+        let nlen: i64 = kometa_tv::mp4_be_u32(pkt, pos);
         let nal_start = pos + 4;
-        guard nlen > 0 && nal_start < pkt.len && nlen <= pkt.len - nal_start else { return false; }
+        guard nlen > 0 && nal_start < end && nlen <= end - nal_start else { return false; }
         let hdr = pkt[nal_start];
         guard (hdr & 0x80) == 0 && (hdr & 0x1F) == 1 && (hdr & 0x60) == 0 else { return false; }
         saw_slice = true;
@@ -959,10 +855,9 @@ fn av_should_skip_nonref_mp4(
     let dur = if pkt.duration_us > 0 { pkt.duration_us } else { 0 };
     let pkt_end = av_clock_add_sat_i64(pkt.pts_us, dur);
     guard pkt_end < s.seek_preroll_us else { return false; }
-    guard local_off >= 0 && pkt.data_len >= 0 && local_off + pkt.data_len <= s.video_io_buf.len else {
-        return false;
-    }
-    return av_h264_pkt_is_nonref_avcc(av_slice_range(s.video_io_buf[..], local_off, pkt.data_len));
+    let raw = kometa_tv::slice_range(s.video_io_buf[..], local_off, pkt.data_len);
+    guard pkt.data_len > 0 && raw.len == pkt.data_len else { return false; }
+    return av_h264_pkt_is_nonref_avcc(raw);
 }
 
 fn av_step_mp4_nonfrag(
@@ -970,12 +865,12 @@ fn av_step_mp4_nonfrag(
     vid: kometa_tv::VideoCodecWork&,
     frm: kometa_video::VideoFrame&,
 ) -> bool, AvStatus {
-    guard s.mp4.pos >= 0 else { return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream); }
-    if s.mp4.pos >= s.mp4.samples.len {
+    let sample_idx = s.mp4.pos;
+    guard sample_idx >= 0 else { return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream); }
+    if sample_idx >= s.mp4.samples.len {
         s.video_flushing = true;
         return false, AvStatus.Ok;
     }
-    let sample_idx = s.mp4.pos;
     let pkt = s.mp4.samples[sample_idx];
     guard pkt.data_off >= 0 && pkt.data_len >= 0 && pkt.data_off <= s.file_size - pkt.data_len else {
         return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream);
@@ -996,7 +891,7 @@ fn av_step_mp4_nonfrag(
     var got = false;
     let derr = s.dec.decode_packet(
         vid,
-        av_slice_range(s.video_io_buf[..], local_off, pkt.data_len),
+        kometa_tv::slice_range(s.video_io_buf[..], local_off, pkt.data_len),
         frm,
         got,
         pkt.pts_us,
@@ -1218,6 +1113,8 @@ fn av_seek_video(s: AvSession&, vid: kometa_tv::VideoCodecWork&, tgt: i64) {
     av_reset_video_decode_flags(s, vid, false);
     if s.info.container == AvContainer.Mp4 {
         s.mp4.samples.clear();
+        s.mp4.keyframes.clear();
+        s.mp4.kf_stride = 1;
         s.mp4.pos = 0;
         s.mp4.moof_scan_pos = 0;
         s.mp4.moof_count = 0;
@@ -1326,10 +1223,10 @@ fn av_open_video_memory(
     var st = av_reset_video(s, vid, raw.len);
     while st == AvStatus.NeedRead {
         let off, take, ok = av_memory_next_slice(s, raw);
-        guard ok && off >= 0 && take > 0 && off <= raw.len && take <= raw.len - off else {
-            return av_fail(s);
-        }
-        st = av_feed_video_read(s, vid, off, raw[off..off + take]);
+        guard ok else { return av_fail(s); }
+        let chunk = kometa_tv::slice_range(raw, off, take);
+        guard chunk.len == take else { return av_fail(s); }
+        st = av_feed_video_read(s, vid, off, chunk);
     }
     return st;
 }
@@ -1345,10 +1242,10 @@ fn av_open_memory(
     var st = av_reset(s, vid, work, raw.len, downmix_stereo);
     while st == AvStatus.NeedRead {
         let off, take, ok = av_memory_next_slice(s, raw);
-        guard ok && off >= 0 && take > 0 && off <= raw.len && take <= raw.len - off else {
-            return av_fail(s);
-        }
-        st = av_feed_read(s, vid, work, off, raw[off..off + take]);
+        guard ok else { return av_fail(s); }
+        let chunk = kometa_tv::slice_range(raw, off, take);
+        guard chunk.len == take else { return av_fail(s); }
+        st = av_feed_read(s, vid, work, off, chunk);
     }
     return st;
 }

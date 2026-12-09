@@ -16,23 +16,6 @@ const PLAYER_AUDIO_BUF_FRAMES: u32 = 4096;
 const PLAYER_AUDIO_LOW_FRAMES: i64 = 2048;
 const PLAYER_SEEK_STEP_US:     i64 = 5_000_000;
 const VIDEO_FRAME_QUEUE_LIMIT: i64 = 3;
-const KEY_CACHE_MAX_SLOTS:     i64 = 16;
-const KEY_CACHE_BYTE_BUDGET:   i64 = 67_108_864;
-const WEBM_SCRUB_INTERVAL_US:  i64 = 120_000;
-
-enum VideoCmdKind {
-    SetPlaying,
-    ScrubPreview,
-    ExactSeek,
-    Quit,
-}
-
-struct VideoCmd {
-    epoch:     i64          = 0,
-    kind:      VideoCmdKind = VideoCmdKind.SetPlaying,
-    target_us: i64          = 0,
-    playing:   bool         = false,
-}
 
 struct VideoInitMsg {
     ok:             bool                     = false,
@@ -54,38 +37,6 @@ struct VideoFrameMsg {
     video_err:     kometa_video::VideoError = kometa_video::VideoError.Ok,
     has_video_err: bool                     = false,
     pixels:        u8[]                     = [],
-}
-
-struct CacheSlot {
-    valid:    bool = false,
-    kidx:     i64  = -1,
-    pts_us:   i64  = 0,
-    dur_us:   i64  = 0,
-    width:    i32  = 0,
-    height:   i32  = 0,
-    byte_off: i64  = 0,
-    byte_len: i64  = 0,
-    last_use: i64  = 0,
-}
-
-root struct KeyCache {
-    slots:       CacheSlot[16] = [CacheSlot { .. }; 16],
-    cap_slots:   i64           = 0,
-    frame_bytes: i64           = 0,
-    use_tick:    i64           = 0,
-    data:        u8[>..]       = [],
-}
-
-struct VideoWorkerCtrl {
-    playing:            bool     = true,
-    quit:               bool     = false,
-    eos:                bool     = false,
-    epoch:              i64      = 0,
-    seq:                i64      = 0,
-    shown_kidx:         i64      = -1,
-    last_webm_scrub_us: i64      = 0,
-    has_pending_cmd:    bool     = false,
-    pending_cmd:        VideoCmd = VideoCmd { .. },
 }
 
 struct PlayerState {
@@ -257,15 +208,16 @@ fn compute_initial_window(vid_w: i64, vid_h: i64) -> i32, i32 {
 }
 
 fn extract_media_title(path: const u8[:]) -> const u8[:] {
+    let n = path.len;
     var start: i64 = 0;
-    for i in path.len {
+    for i in n {
         let b = path[i];
         if b == '/' || b == '\\' {
             start = i + 1;
         }
     }
-    if start < path.len {
-        return path[start..path.len];
+    if start >= 0 && start < n {
+        return path[start..n];
     }
     return "Kometa TV";
 }
@@ -273,35 +225,6 @@ fn extract_media_title(path: const u8[:]) -> const u8[:] {
 fn owned_bytes(src: const u8[:]) -> u8[] {
     let out: u8[] = src;
     return out;
-}
-
-fn copy_bytes_range(dst: u8[:], dst_off: i64, src: const u8[:]) {
-    let n = src.len;
-    guard dst_off >= 0 && dst_off <= dst.len && n > 0 && n <= dst.len - dst_off else { return; }
-    let d = dst[dst_off..dst_off + n];
-    guard d.len == src.len else { return; }
-    for i in d.len {
-        d[i] = src[i];
-    }
-}
-
-fn convert_frame_to_rgba(
-    frm:      const kometa_video::VideoFrame&,
-    rgba_buf: u8[>..]&,
-) -> i64, i32, i32, bool {
-    guard frm.width > 0 && frm.height > 0 && frm.width <= 8192 && frm.height <= 8192 else {
-        return 0, 0, 0, false;
-    }
-    let w = frm.width as! i32;
-    let h = frm.height as! i32;
-    let need = frm.width * frm.height * 4;
-    if rgba_buf.len < need {
-        rgba_buf.resize(need, 0);
-    }
-    guard need > 0 && rgba_buf.len >= need else { return 0, 0, 0, false; }
-    let err = kometa_video::to_rgba8(frm, rgba_buf[0..need], 0, kometa_video::RgbaOrder.Rgba);
-    guard kometa_video::ok(err) else { return 0, 0, 0, false; }
-    return need, w, h, true;
 }
 
 fn upload_rgba_pixels(st: PlayerState&, rgba: const u8[:], w: i32, h: i32) {
@@ -444,117 +367,11 @@ fn pump_audio_ring(
     }
 }
 
-fn key_cache_init(kc: KeyCache&, frame_bytes: i64) {
-    guard frame_bytes > 0 && frame_bytes <= 268_435_456 else { return; }
-    var cap = KEY_CACHE_BYTE_BUDGET / frame_bytes;
-    if cap < 2 { cap = 2; }
-    if cap > KEY_CACHE_MAX_SLOTS { cap = KEY_CACHE_MAX_SLOTS; }
-    kc.cap_slots = cap;
-    kc.frame_bytes = frame_bytes;
-    kc.use_tick = 0;
-    for i in 16 {
-        kc.slots[i] = CacheSlot { .. };
-    }
-    kc.data.resize(cap * frame_bytes, 0);
-}
-
-fn key_cache_find(kc: KeyCache&, kidx: i64) -> i64 {
-    guard kidx >= 0 && kc.cap_slots > 0 && kc.cap_slots <= 16 else { return -1; }
-    for i in kc.cap_slots {
-        if kc.slots[i].valid && kc.slots[i].kidx == kidx {
-            kc.use_tick += 1;
-            kc.slots[i].last_use = kc.use_tick;
-            return i;
-        }
-    }
-    return -1;
-}
-
-fn key_cache_pick_victim(kc: const KeyCache&) -> i64 {
-    guard kc.cap_slots > 0 && kc.cap_slots <= 16 else { return 0; }
-    var best: i64 = 0;
-    for i in kc.cap_slots {
-        if !kc.slots[i].valid { return i; }
-        if kc.slots[i].last_use < kc.slots[best].last_use {
-            best = i;
-        }
-    }
-    return best;
-}
-
-fn key_cache_put(
-    kc:     KeyCache&,
-    kidx:   i64,
-    pts_us: i64,
-    dur_us: i64,
-    w:      i32,
-    h:      i32,
-    rgba:   const u8[:],
-) {
-    guard kidx >= 0 && rgba.len > 0 && rgba.len <= 268_435_456 else { return; }
-    if kc.cap_slots == 0 || kc.frame_bytes != rgba.len {
-        key_cache_init(kc, rgba.len);
-    }
-    guard kc.cap_slots > 0 && kc.cap_slots <= 16 && kc.frame_bytes == rgba.len else { return; }
-    var slot_idx = key_cache_find(kc, kidx);
-    if slot_idx < 0 {
-        slot_idx = key_cache_pick_victim(kc);
-    }
-    guard slot_idx >= 0 && slot_idx < kc.cap_slots && slot_idx < 16 else { return; }
-    let off = slot_idx * kc.frame_bytes;
-    guard off >= 0 && off <= kc.data.len && rgba.len <= kc.data.len - off else { return; }
-    copy_bytes_range(kc.data[..], off, rgba);
-    kc.use_tick += 1;
-    kc.slots[slot_idx] = CacheSlot {
-        valid:    true,
-        kidx:     kidx,
-        pts_us:   pts_us,
-        dur_us:   dur_us,
-        width:    w,
-        height:   h,
-        byte_off: off,
-        byte_len: rgba.len,
-        last_use: kc.use_tick,
-    };
-}
-
-fn clamp_seek_target(dur: i64, target_us: i64) -> i64 {
-    if target_us <= 0 { return 0; }
-    if dur > 0 && target_us > dur { return dur; }
-    return target_us;
-}
-
-fn seek_target_from_ratio(dur: i64, ratio: f32) -> i64 {
-    guard dur > 0 else { return 0; }
-    let r_f64: f64 = ratio;
-    let d_f64: f64 = dur;
-    return clamp_seek_target(dur, (r_f64 * d_f64 + 0.5) as! i64);
-}
-
-fn worker_accept_cmd(ctrl: VideoWorkerCtrl&, cmd: VideoCmd) {
-    if cmd.kind == VideoCmdKind.Quit {
-        ctrl.quit = true;
-        ctrl.has_pending_cmd = false;
-        return;
-    }
-    if cmd.kind == VideoCmdKind.SetPlaying {
-        if cmd.epoch >= ctrl.epoch {
-            ctrl.playing = cmd.playing;
-            if ctrl.has_pending_cmd && ctrl.pending_cmd.kind == VideoCmdKind.ExactSeek {
-                ctrl.pending_cmd.playing = cmd.playing;
-            }
-        }
-        return;
-    }
-    ctrl.pending_cmd = cmd;
-    ctrl.has_pending_cmd = true;
-}
-
-fn drain_video_cmds(ctrl: VideoWorkerCtrl&) {
+fn drain_video_cmds(ctrl: kometa_av::VideoWorkerCtrl&) {
     loop {
-        let cmd, ok = qpoll<VideoCmd>();
+        let cmd, ok = qpoll<kometa_av::VideoCmd>();
         guard ok else { return; }
-        worker_accept_cmd(ctrl, cmd);
+        kometa_av::worker_accept_cmd(ctrl, cmd);
         if ctrl.quit { return; }
     }
 }
@@ -587,22 +404,22 @@ fn try_qput_video_frame(
     });
 }
 
-fn worker_wait_frame_queue(ctrl: VideoWorkerCtrl&, must_deliver: bool) -> bool {
+fn worker_wait_frame_queue(ctrl: kometa_av::VideoWorkerCtrl&, must_deliver: bool) -> bool {
     if !must_deliver && !ctrl.playing {
-        let cmd = qget<VideoCmd>();
-        worker_accept_cmd(ctrl, cmd);
+        let cmd = qget<kometa_av::VideoCmd>();
+        kometa_av::worker_accept_cmd(ctrl, cmd);
         return !ctrl.quit && !ctrl.has_pending_cmd;
     }
-    let cmd, got = qget<VideoCmd>(2);
+    let cmd, got = qget<kometa_av::VideoCmd>(2);
     if got {
-        worker_accept_cmd(ctrl, cmd);
+        kometa_av::worker_accept_cmd(ctrl, cmd);
         return !ctrl.quit && !ctrl.has_pending_cmd;
     }
     return true;
 }
 
 fn emit_video_frame_msg(
-    ctrl:          VideoWorkerCtrl&,
+    ctrl:          kometa_av::VideoWorkerCtrl&,
     epoch:         i64,
     pts_us:        i64,
     dur_us:        i64,
@@ -615,8 +432,7 @@ fn emit_video_frame_msg(
     has_video_err: bool,
     pixels:        const u8[:],
 ) -> bool {
-    ctrl.seq += 1;
-    let seq = ctrl.seq;
+    let seq = kometa_av::worker_next_seq(ctrl);
     loop {
         if try_qput_video_frame(
             epoch, seq, pts_us, dur_us, width, height,
@@ -628,34 +444,34 @@ fn emit_video_frame_msg(
     }
 }
 
-fn key_cache_emit_hit(kc: const KeyCache&, slot_idx: i64, ctrl: VideoWorkerCtrl&, epoch: i64) -> bool {
-    guard slot_idx >= 0 && slot_idx < 16 else { return false; }
-    let sl = kc.slots[slot_idx];
-    guard sl.valid && sl.byte_off >= 0 && sl.byte_len > 0
-        && sl.byte_len <= kc.data.len && sl.byte_off <= kc.data.len - sl.byte_len else {
-        return false;
-    }
+fn key_cache_emit_hit(
+    kc:       const kometa_av::KeyCache&,
+    slot_idx: i64,
+    ctrl:     kometa_av::VideoWorkerCtrl&,
+    epoch:    i64,
+) -> bool {
+    let pix, sl, ok = kometa_av::key_cache_slot_slice(kc, slot_idx);
+    guard ok else { return false; }
     return emit_video_frame_msg(
         ctrl, epoch, sl.pts_us, sl.dur_us, sl.width, sl.height,
-        true, true, false, kometa_video::VideoError.Ok, false,
-        kc.data[sl.byte_off..sl.byte_off + sl.byte_len],
+        true, true, false, kometa_video::VideoError.Ok, false, pix,
     );
 }
 
 fn emit_worker_frame_rgba(
     frm:          const kometa_video::VideoFrame&,
-    kc:           KeyCache&,
-    ctrl:         VideoWorkerCtrl&,
+    kc:           kometa_av::KeyCache&,
+    ctrl:         kometa_av::VideoWorkerCtrl&,
     rgba_buf:     u8[>..]&,
     epoch:        i64,
     is_preview:   bool,
     must_deliver: bool,
     cache_kidx:   i64,
 ) -> bool {
-    let need, w, h, ok = convert_frame_to_rgba(frm, rgba_buf);
+    let need, w, h, ok = kometa_av::convert_frame_to_rgba(frm, rgba_buf);
     guard ok && need > 0 && need <= rgba_buf.len else { return false; }
     if cache_kidx >= 0 {
-        key_cache_put(kc, cache_kidx, frm.pts_us, frm.duration_us, w, h, rgba_buf[0..need]);
+        kometa_av::key_cache_put(kc, cache_kidx, frm.pts_us, frm.duration_us, w, h, rgba_buf[0..need]);
     }
     return emit_video_frame_msg(
         ctrl, epoch, frm.pts_us, frm.duration_us, w, h,
@@ -666,7 +482,7 @@ fn emit_worker_frame_rgba(
 
 fn emit_worker_status_msg(
     s:            const kometa_av::AvSession&,
-    ctrl:         VideoWorkerCtrl&,
+    ctrl:         kometa_av::VideoWorkerCtrl&,
     epoch:        i64,
     is_preview:   bool,
     must_deliver: bool,
@@ -702,7 +518,7 @@ fn worker_decode_keyframe(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
-    ctrl:       VideoWorkerCtrl&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
     io_scratch: u8[>..]&,
 ) -> kometa_av::AvStatus {
@@ -718,12 +534,12 @@ fn worker_decode_keyframe(
     return kometa_av::AvStatus.Ok;
 }
 
-fn worker_send_mp4_keyframe(
+fn worker_decode_mp4_keyframe(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
-    kc:         KeyCache&,
-    ctrl:       VideoWorkerCtrl&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
     io_scratch: u8[>..]&,
     rgba_buf:   u8[>..]&,
@@ -731,21 +547,13 @@ fn worker_send_mp4_keyframe(
     target_us:  i64,
     kidx:       i64,
 ) -> bool {
-    let hit = key_cache_find(kc, kidx);
-    if hit >= 0 {
-        if key_cache_emit_hit(kc, hit, ctrl, epoch) {
-            ctrl.shown_kidx = kidx;
-            return true;
-        }
-        return false;
-    }
     let _, seeked = kometa_av::av_seek_video_keyframe(s, vid, target_us, true);
     guard seeked else { return false; }
     let vst = worker_decode_keyframe(s, vid, frm, ctrl, path, io_scratch);
     if vst == kometa_av::AvStatus.VideoFrame {
         ctrl.eos = false;
         let emitted = emit_worker_frame_rgba(frm, kc, ctrl, rgba_buf, epoch, true, true, kidx);
-        if emitted { ctrl.shown_kidx = kidx; }
+        if emitted { kometa_av::worker_record_keyframe_shown(ctrl, kidx); }
         return emitted;
     }
     if vst == kometa_av::AvStatus.Error {
@@ -757,30 +565,46 @@ fn worker_send_mp4_keyframe(
     return false;
 }
 
-fn worker_wait_webm_step(ctrl: VideoWorkerCtrl&, cmd: VideoCmd&, rem_ms: i64) -> bool {
-    let next_cmd, got = qget<VideoCmd>(rem_ms);
-    if !got { return true; }
-    worker_accept_cmd(ctrl, next_cmd);
-    if ctrl.quit { return false; }
-    if ctrl.has_pending_cmd && ctrl.pending_cmd.kind == VideoCmdKind.ScrubPreview {
-        cmd = ctrl.pending_cmd;
-        ctrl.epoch = cmd.epoch;
-        ctrl.has_pending_cmd = false;
-        return true;
+fn worker_execute_mp4_plan(
+    s:          kometa_av::AvSession&,
+    vid:        kometa_tv::VideoCodecWork&,
+    frm:        kometa_video::VideoFrame&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
+    path:       const u8[:],
+    io_scratch: u8[>..]&,
+    rgba_buf:   u8[>..]&,
+    epoch:      i64,
+    plan:       kometa_av::ScrubPlan,
+) {
+    if plan.action == kometa_av::ScrubAction.CacheHit {
+        if key_cache_emit_hit(kc, plan.cache_slot, ctrl, epoch) {
+            kometa_av::worker_record_keyframe_shown(ctrl, plan.kidx);
+        }
+        return;
     }
-    return !ctrl.has_pending_cmd;
+    if plan.action == kometa_av::ScrubAction.DecodeKeyframe {
+        let _ = worker_decode_mp4_keyframe(
+            s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, epoch, plan.target_us, plan.kidx,
+        );
+    }
 }
 
-fn worker_wait_webm_rate(ctrl: VideoWorkerCtrl&, cmd: VideoCmd&) -> bool {
+fn worker_wait_webm_step(
+    ctrl:   kometa_av::VideoWorkerCtrl&,
+    cmd:    kometa_av::VideoCmd&,
+    rem_ms: i64,
+) -> bool {
+    let next_cmd, got = qget<kometa_av::VideoCmd>(rem_ms);
+    if !got { return true; }
+    return kometa_av::worker_accept_webm_wait_cmd(ctrl, cmd, next_cmd);
+}
+
+fn worker_wait_webm_rate(ctrl: kometa_av::VideoWorkerCtrl&, cmd: kometa_av::VideoCmd&) -> bool {
     for _ in 64 {
         let now_us = clock_ns() / 1000;
-        if ctrl.last_webm_scrub_us == 0 || now_us - ctrl.last_webm_scrub_us >= WEBM_SCRUB_INTERVAL_US {
-            return true;
-        }
-        let rem_us = WEBM_SCRUB_INTERVAL_US - (now_us - ctrl.last_webm_scrub_us);
-        var rem_ms = (rem_us + 999) / 1000;
-        if rem_ms < 1 { rem_ms = 1; }
-        if rem_ms > 120 { rem_ms = 120; }
+        let rem_ms = kometa_av::worker_webm_scrub_wait_ms(ctrl.last_webm_scrub_us, now_us);
+        if rem_ms == 0 { return true; }
         if !worker_wait_webm_step(ctrl, cmd, rem_ms) { return false; }
     }
     return true;
@@ -790,12 +614,12 @@ fn worker_handle_scrub_webm(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
-    kc:         KeyCache&,
-    ctrl:       VideoWorkerCtrl&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
     io_scratch: u8[>..]&,
     rgba_buf:   u8[>..]&,
-    cmd:        VideoCmd,
+    cmd:        kometa_av::VideoCmd,
 ) {
     guard s.info.seekable else { return; }
     var cur_cmd = cmd;
@@ -821,29 +645,25 @@ fn worker_handle_scrub_preview(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
-    kc:         KeyCache&,
-    ctrl:       VideoWorkerCtrl&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
     io_scratch: u8[>..]&,
     rgba_buf:   u8[>..]&,
-    cmd:        VideoCmd,
+    cmd:        kometa_av::VideoCmd,
 ) {
-    ctrl.epoch = cmd.epoch;
-    ctrl.playing = false;
-    let tgt = if cmd.target_us > 0 { cmd.target_us } else { 0 };
-    let kidx = kometa_av::av_peek_seek_keyframe(s, tgt);
-    if kidx < 0 {
+    let plan = kometa_av::worker_plan_scrub_preview(ctrl, kc, s, cmd);
+    if plan.action == kometa_av::ScrubAction.WebmScrub {
         worker_handle_scrub_webm(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd);
         return;
     }
-    if kidx == ctrl.shown_kidx { return; }
-    let _ = worker_send_mp4_keyframe(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch, tgt, kidx);
+    worker_execute_mp4_plan(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch, plan);
 }
 
 fn worker_step_need_read(
     s:            kometa_av::AvSession&,
     vid:          kometa_tv::VideoCodecWork&,
-    ctrl:         VideoWorkerCtrl&,
+    ctrl:         kometa_av::VideoWorkerCtrl&,
     path:         const u8[:],
     io_scratch:   u8[>..]&,
     epoch:        i64,
@@ -863,30 +683,23 @@ fn worker_step_need_read(
 fn worker_emit_decoded_frame(
     s:            const kometa_av::AvSession&,
     frm:          const kometa_video::VideoFrame&,
-    kc:           KeyCache&,
-    ctrl:         VideoWorkerCtrl&,
+    kc:           kometa_av::KeyCache&,
+    ctrl:         kometa_av::VideoWorkerCtrl&,
     rgba_buf:     u8[>..]&,
     epoch:        i64,
     must_deliver: bool,
 ) {
-    let kidx = if s.info.container == kometa_av::AvContainer.Mp4 && frm.keyframe && s.cur_gop_kidx >= 0 {
-        s.cur_gop_kidx
-    } else {
-        -1
-    };
+    let kidx = kometa_av::worker_decode_cache_kidx(s, frm);
     let emitted = emit_worker_frame_rgba(frm, kc, ctrl, rgba_buf, epoch, false, must_deliver, kidx);
-    if emitted && s.info.container == kometa_av::AvContainer.Mp4 && s.cur_gop_kidx >= 0 {
-        ctrl.shown_kidx = s.cur_gop_kidx;
-    }
-    if s.video_eos { ctrl.eos = true; }
+    kometa_av::worker_record_decoded_state(ctrl, s, emitted);
 }
 
 fn worker_exact_seek_preroll(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
-    kc:         KeyCache&,
-    ctrl:       VideoWorkerCtrl&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
     io_scratch: u8[>..]&,
     rgba_buf:   u8[>..]&,
@@ -916,24 +729,21 @@ fn worker_handle_exact_seek(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
-    kc:         KeyCache&,
-    ctrl:       VideoWorkerCtrl&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
     io_scratch: u8[>..]&,
     rgba_buf:   u8[>..]&,
-    cmd:        VideoCmd,
+    cmd:        kometa_av::VideoCmd,
 ) {
-    ctrl.epoch = cmd.epoch;
-    ctrl.playing = cmd.playing;
-    ctrl.eos = false;
-    let tgt = if cmd.target_us > 0 { cmd.target_us } else { 0 };
-    let kidx = kometa_av::av_peek_seek_keyframe(s, tgt);
-    if kidx >= 0 && kidx != ctrl.shown_kidx {
-        let _ = worker_send_mp4_keyframe(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch, tgt, kidx);
+    let plan = kometa_av::worker_plan_exact_seek(ctrl, kc, s, cmd);
+    if plan.action == kometa_av::ScrubAction.CacheHit ||
+        plan.action == kometa_av::ScrubAction.DecodeKeyframe {
+        worker_execute_mp4_plan(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch, plan);
         drain_video_cmds(ctrl);
         if ctrl.quit || ctrl.has_pending_cmd { return; }
     }
-    let sst = kometa_av::av_seek_video_us(s, vid, tgt);
+    let sst = kometa_av::av_seek_video_us(s, vid, plan.target_us);
     if sst != kometa_av::AvStatus.Ok {
         ctrl.eos = true;
         emit_worker_status_msg(s, ctrl, cmd.epoch, false, true, true);
@@ -946,8 +756,8 @@ fn worker_handle_playback_vst(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
-    kc:         KeyCache&,
-    ctrl:       VideoWorkerCtrl&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
     io_scratch: u8[>..]&,
     rgba_buf:   u8[>..]&,
@@ -972,8 +782,8 @@ fn worker_step_playback_frame(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
-    kc:         KeyCache&,
-    ctrl:       VideoWorkerCtrl&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
     io_scratch: u8[>..]&,
     rgba_buf:   u8[>..]&,
@@ -992,8 +802,8 @@ fn worker_run_loop(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
-    kc:         KeyCache&,
-    ctrl:       VideoWorkerCtrl&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
     io_scratch: u8[>..]&,
     rgba_buf:   u8[>..]&,
@@ -1001,19 +811,18 @@ fn worker_run_loop(
     while !ctrl.quit {
         drain_video_cmds(ctrl);
         if ctrl.quit { break; }
-        if ctrl.has_pending_cmd {
-            let cmd = ctrl.pending_cmd;
-            ctrl.has_pending_cmd = false;
-            if cmd.kind == VideoCmdKind.ScrubPreview {
+        let cmd, has_cmd = kometa_av::worker_take_pending_cmd(ctrl);
+        if has_cmd {
+            if cmd.kind == kometa_av::VideoCmdKind.ScrubPreview {
                 worker_handle_scrub_preview(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd);
-            } else if cmd.kind == VideoCmdKind.ExactSeek {
+            } else if cmd.kind == kometa_av::VideoCmdKind.ExactSeek {
                 worker_handle_exact_seek(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd);
             }
             continue;
         }
         if !ctrl.playing || ctrl.eos {
-            let cmd = qget<VideoCmd>();
-            worker_accept_cmd(ctrl, cmd);
+            let next_cmd = qget<kometa_av::VideoCmd>();
+            kometa_av::worker_accept_cmd(ctrl, next_cmd);
             continue;
         }
         worker_step_playback_frame(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf);
@@ -1027,8 +836,8 @@ fn worker_video_session_run(
     file_size: i64,
 ) {
     var s = kometa_av::AvSession { .. };
-    var kc = KeyCache { .. };
-    var ctrl = VideoWorkerCtrl { .. };
+    var kc = kometa_av::KeyCache { .. };
+    var ctrl = kometa_av::VideoWorkerCtrl { .. };
     var io_scratch: u8[>..] = [];
     var rgba_buf:   u8[>..] = [];
 
@@ -1095,7 +904,7 @@ fn start_exact_seek(
     target_us:         i64,
     keep_drag_preview: bool,
 ) {
-    let clamped = clamp_seek_target(st.info.duration_us, target_us);
+    let clamped = kometa_av::clamp_seek_target(st.info.duration_us, target_us);
     pause_media_for_seek(clk, sink, st);
     st.seek_epoch += 1;
     if !keep_drag_preview { st.min_preview_epoch = st.seek_epoch; }
@@ -1110,9 +919,9 @@ fn start_exact_seek(
     st.seeking_exact = true;
     st.exact_seek_us = clamped;
     st.hud_st.pos_us = clamped;
-    let _ = qput(VideoCmd {
+    let _ = qput(kometa_av::VideoCmd {
         epoch:     st.seek_epoch,
-        kind:      VideoCmdKind.ExactSeek,
+        kind:      kometa_av::VideoCmdKind.ExactSeek,
         target_us: clamped,
         playing:   !st.was_paused_before_drag,
     });
@@ -1137,8 +946,8 @@ fn toggle_pause(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, st: Pl
         st.was_paused_before_drag = next;
         st.hud_st.paused = next;
         if st.seeking_exact {
-            let _ = qput(VideoCmd {
-                epoch: st.seek_epoch, kind: VideoCmdKind.SetPlaying, target_us: 0, playing: !next,
+            let _ = qput(kometa_av::VideoCmd {
+                epoch: st.seek_epoch, kind: kometa_av::VideoCmdKind.SetPlaying, target_us: 0, playing: !next,
             });
         }
         return;
@@ -1150,8 +959,8 @@ fn toggle_pause(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, st: Pl
     if st.audio_open {
         if next_paused { let _ = sink.pause(); } else { let _ = sink.resume(); }
     }
-    let _ = qput(VideoCmd {
-        epoch: st.seek_epoch, kind: VideoCmdKind.SetPlaying, target_us: 0, playing: !next_paused,
+    let _ = qput(kometa_av::VideoCmd {
+        epoch: st.seek_epoch, kind: kometa_av::VideoCmdKind.SetPlaying, target_us: 0, playing: !next_paused,
     });
 }
 
@@ -1186,12 +995,12 @@ fn begin_seek_drag(
     st.hud_st.dragging_seek = true;
     st.seek_epoch += 1;
     st.min_preview_epoch = st.seek_epoch;
-    let target_us = seek_target_from_ratio(st.info.duration_us, ratio);
+    let target_us = kometa_av::seek_target_from_ratio(st.info.duration_us, ratio);
     st.hud_st.pos_us = target_us;
     st.scrub_target_us = target_us;
-    let _ = qput(VideoCmd {
+    let _ = qput(kometa_av::VideoCmd {
         epoch:     st.seek_epoch,
-        kind:      VideoCmdKind.ScrubPreview,
+        kind:      kometa_av::VideoCmdKind.ScrubPreview,
         target_us: target_us,
         playing:   false,
     });
@@ -1200,13 +1009,14 @@ fn begin_seek_drag(
 
 fn update_seek_drag(lay: const kometa_tv_ui::HudLayout&, st: PlayerState&, px: f32) {
     guard st.info.duration_us > 0 else { return; }
-    let target_us = seek_target_from_ratio(st.info.duration_us, kometa_tv_ui::hud_seek_ratio(lay, px));
+    let ratio = kometa_tv_ui::hud_seek_ratio(lay, px);
+    let target_us = kometa_av::seek_target_from_ratio(st.info.duration_us, ratio);
     st.hud_st.pos_us = target_us;
     if target_us != st.scrub_target_us {
         st.scrub_target_us = target_us;
-        let _ = qput(VideoCmd {
+        let _ = qput(kometa_av::VideoCmd {
             epoch:     st.seek_epoch,
-            kind:      VideoCmdKind.ScrubPreview,
+            kind:      kometa_av::VideoCmdKind.ScrubPreview,
             target_us: target_us,
             playing:   false,
         });
@@ -1296,7 +1106,7 @@ fn poll_one_playback_frame(st: PlayerState&, pending_rgba: u8[>..]&) -> bool {
     guard need > 0 && msg.pixels.len >= need else { return true; }
     pending_rgba.resize(need, 0);
     guard pending_rgba.len >= need else { return false; }
-    copy_bytes_range(pending_rgba[..], 0, msg.pixels[0..need]);
+    kometa_av::copy_bytes_range(pending_rgba[..], 0, msg.pixels[0..need]);
     st.pending_pts_us = msg.pts_us;
     st.pending_dur_us = msg.dur_us;
     st.pending_w = msg.width;
@@ -1434,7 +1244,8 @@ fn handle_mouse_up(
     px:        f32,
 ) {
     if st.hud_st.dragging_seek {
-        let target = seek_target_from_ratio(st.info.duration_us, kometa_tv_ui::hud_seek_ratio(lay, px));
+        let ratio = kometa_tv_ui::hud_seek_ratio(lay, px);
+        let target = kometa_av::seek_target_from_ratio(st.info.duration_us, ratio);
         finish_seek_drag(win, clk, audio_ds, audio_dec, sink, st, path, audio_io, target);
     }
     if st.hud_st.dragging_vol {
@@ -1662,15 +1473,22 @@ fn run_frame_loop(
 }
 
 fn shutdown_video_worker(worker_id: i64) {
-    let _ = qput(VideoCmd { epoch: 0, kind: VideoCmdKind.Quit, target_us: 0, playing: false });
+    let _ = qput(kometa_av::VideoCmd {
+        epoch:     0,
+        kind:      kometa_av::VideoCmdKind.Quit,
+        target_us: 0,
+        playing:   false,
+    });
     let _ = thread_wait(worker_id);
 }
 
 fn resolve_media_path_fixed(buf: u8[4096]&) -> i64 {
     var tmp: u8[>..] = [];
-    guard resolve_media_path(tmp) && tmp.len > 0 && tmp.len <= 4096 else { return 0; }
-    for i in tmp.len { buf[i] = tmp[i]; }
-    return tmp.len;
+    let ok = resolve_media_path(tmp);
+    let n = tmp.len;
+    guard ok && n > 0 && n <= 4096 else { return 0; }
+    buf[0..n].move_from(tmp[0..n]);
+    return n;
 }
 
 fn run_player(
@@ -1764,7 +1582,7 @@ fn run_player(
 fn main() {
     var path_buf: u8[4096] = [0; 4096];
     let path_len = resolve_media_path_fixed(path_buf);
-    guard path_len > 0 else {
+    guard path_len > 0 && path_len <= 4096 else {
         print("usage: kometa-tv <path/to/video>\n");
         return;
     }
