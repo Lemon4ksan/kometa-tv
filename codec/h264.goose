@@ -134,6 +134,12 @@ fn h264_dispatch_slice(
     return slice_ok;
 }
 
+fn h264_fail_slice(dec: H264Decoder&, err: VideoError) -> VideoError {
+    dec.in_frame = false;
+    dec.mbs_done = 0;
+    return err;
+}
+
 fn h264_decode_slice_nal(
     dec:      H264Decoder&,
     dpb:      H264Dpb&,
@@ -144,18 +150,23 @@ fn h264_decode_slice_nal(
     var br = H264BitReader { bit_pos: 0, stop_bit_pos: 0, overread: false };
     var sh = h264_empty_slice_hdr();
     if !h264_parse_slice_header(br, dec.rbsp[..], nri, nal_type, dec.sps_tbl[..], dec.pps_tbl[..], sh) {
-        return VideoError.CorruptedBitstream;
+        return h264_fail_slice(dec, VideoError.CorruptedBitstream);
     }
 
     let pid: i64 = sh.pps_id;
-    let pps = dec.pps_tbl[pid];
-    let sid: i64 = pps.sps_id;
+    guard pid >= 0 && pid < dec.pps_tbl.len else { return h264_fail_slice(dec, VideoError.InvalidHeader); }
+    let sid: i64 = dec.pps_tbl[pid].sps_id;
+    guard sid >= 0 && sid < dec.sps_tbl.len else { return h264_fail_slice(dec, VideoError.InvalidHeader); }
     let sps = dec.sps_tbl[sid];
-    if sh.slice_type == H264_SLICE_B && !pps.entropy_coding_mode { return VideoError.UnsupportedFormat; }
+    h264_resolve_pps_scaling(dec.pps_tbl[pid], sps);
+    let pps = dec.pps_tbl[pid];
+    if sh.slice_type == H264_SLICE_B && !pps.entropy_coding_mode {
+        return h264_fail_slice(dec, VideoError.UnsupportedFormat);
+    }
 
     if !dec.in_frame {
         let berr = h264_begin_picture(dec, dpb, ctx, sps, sh);
-        if !ok(berr) { return berr; }
+        if !ok(berr) { return h264_fail_slice(dec, berr); }
     }
     dec.last_sh = sh;
     if sh.slice_type == H264_SLICE_P {
@@ -165,7 +176,9 @@ fn h264_decode_slice_nal(
     }
 
     dec.slice_id += 1;
-    if !h264_dispatch_slice(dec, dpb, ctx, br, sps, pps, sh) { return VideoError.CorruptedBitstream; }
+    if !h264_dispatch_slice(dec, dpb, ctx, br, sps, pps, sh) {
+        return h264_fail_slice(dec, VideoError.CorruptedBitstream);
+    }
     return VideoError.Ok;
 }
 

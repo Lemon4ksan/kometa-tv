@@ -2,12 +2,12 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // ITU-T H.264 Section 8.3 Spatial Intra Prediction:
-// - Intra_4x4 modes 0..8 (Vertical, Horizontal, DC, DDL, DDR, VR, HD, VL, HU)
+// - Intra_4x4 / Intra_8x8 modes 0..8 (Vertical, Horizontal, DC, DDL, DDR, VR, HD, VL, HU)
 // - Intra_16x16 modes 0..3 (Vertical, Horizontal, DC, Plane)
 // - Intra_Chroma 8x8 modes 0..3 (DC, Horizontal, Vertical, Plane) for 4:2:0.
 namespace kometa_video;
 
-// Intra_4x4 / Intra_16x16 / Intra_Chroma prediction mode constants (Tables 8-2..8-5).
+// Intra_4x4 / Intra_8x8 / Intra_16x16 / Intra_Chroma prediction mode constants (Tables 8-2..8-5).
 const H264_I4X4_V:   i32 = 0;
 const H264_I4X4_H:   i32 = 1;
 const H264_I4X4_DC:  i32 = 2;
@@ -17,6 +17,16 @@ const H264_I4X4_VR:  i32 = 5;
 const H264_I4X4_HD:  i32 = 6;
 const H264_I4X4_VL:  i32 = 7;
 const H264_I4X4_HU:  i32 = 8;
+
+const H264_I8X8_V:   i32 = 0;
+const H264_I8X8_H:   i32 = 1;
+const H264_I8X8_DC:  i32 = 2;
+const H264_I8X8_DDL: i32 = 3;
+const H264_I8X8_DDR: i32 = 4;
+const H264_I8X8_VR:  i32 = 5;
+const H264_I8X8_HD:  i32 = 6;
+const H264_I8X8_VL:  i32 = 7;
+const H264_I8X8_HU:  i32 = 8;
 
 const H264_I16_V:     i32 = 0;
 const H264_I16_H:     i32 = 1;
@@ -84,59 +94,86 @@ fn h264_intra4x4_avail_tr(blk_idx: i64, avail_top_mb: bool, avail_top_right_mb: 
     return true;
 }
 
-fn h264_pred4_ddl(plane: u8[:], off: i64, stride: i64, t: const u8[:]) {
-    guard t.len >= 8 && stride >= 4 && off >= 0 && off + 3 * stride + 4 <= plane.len else { return; }
-    var d: u8[7] = [128; 7];
-    for k in 6 { d[k] = avg3_u8(t[k], t[k + 1], t[k + 2]); }
-    d[6] = avg3_u8(t[6], t[7], t[7]);
-    for y in 4 {
+// Returns whether the top-right 8x8 neighbors are decoded and available for `blk8` (0..3).
+fn h264_intra8x8_avail_tr(blk8: i64, avail_top_mb: bool, avail_top_right_mb: bool) -> bool {
+    if blk8 == 0 { return avail_top_mb; }
+    if blk8 == 1 { return avail_top_right_mb; }
+    if blk8 == 2 { return true; }
+    return false;
+}
+
+fn h264_pred_ddl(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:]) {
+    guard (n == 4 || n == 8) && t.len >= 2 * n && stride >= n && off >= 0 && off + (n - 1) * stride + n <= plane.len else {
+        return;
+    }
+    var d: u8[15] = [128; 15];
+    let lim = 2 * n - 2;
+    for k in lim { d[k] = avg3_u8(t[k], t[k + 1], t[k + 2]); }
+    d[lim] = avg3_u8(t[lim], t[lim + 1], t[lim + 1]);
+    for y in n {
         let ro = off + y * stride;
-        for x in 4 { plane[ro + x] = d[x + y]; }
+        for x in n { plane[ro + x] = d[x + y]; }
     }
 }
 
-fn h264_pred4_vl(plane: u8[:], off: i64, stride: i64, t: const u8[:]) {
-    guard t.len >= 8 && stride >= 4 && off >= 0 && off + 3 * stride + 4 <= plane.len else { return; }
-    var ev: u8[5] = [128; 5];
-    var od: u8[5] = [128; 5];
-    for k in 5 {
+fn h264_pred_vl(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:]) {
+    guard (n == 4 || n == 8) && t.len >= 2 * n && stride >= n && off >= 0 && off + (n - 1) * stride + n <= plane.len else {
+        return;
+    }
+    var ev: u8[11] = [128; 11];
+    var od: u8[11] = [128; 11];
+    let cnt: i64 = if n == 4 { 5 } else { 11 };
+    for k in cnt {
         ev[k] = avg2_u8(t[k], t[k + 1]);
         od[k] = avg3_u8(t[k], t[k + 1], t[k + 2]);
     }
-    for x in 4 {
-        plane[off + x] = ev[x];
-        plane[off + stride + x] = od[x];
-        plane[off + 2 * stride + x] = ev[x + 1];
-        plane[off + 3 * stride + x] = od[x + 1];
+    for y in n {
+        let ro = off + y * stride;
+        let hy = y >> 1;
+        let is_odd = (y & 1) != 0;
+        for x in n { plane[ro + x] = if is_odd { od[x + hy] } else { ev[x + hy] }; }
     }
 }
 
-fn h264_vr_px(seq: const u8[:], z: i64) -> u8 {
-    guard seq.len >= 8 else { return 128; }
+fn h264_vr_px(seq: const u8[:], n: i64, z: i64) -> u8 {
+    guard (n == 4 || n == 8) && seq.len >= 2 * n else { return 128; }
     if z >= 0 && (z & 1) == 0 {
-        let k = 3 + (z >> 1);
+        let k = n - 1 + (z >> 1);
+        guard k >= 0 && k + 1 < 2 * n else { return 128; }
         return avg2_u8(seq[k], seq[k + 1]);
     }
-    let k = if z < 0 { z + 4 } else { (z + 7) >> 1 };
-    guard k >= 1 && k + 1 < 8 else { return avg3_u8(seq[0], seq[1], seq[2]); }
+    let k = if z < 0 { z + n } else { (z + 2 * n - 1) >> 1 };
+    guard k >= 1 && k + 1 < 2 * n else { return avg3_u8(seq[0], seq[1], seq[2]); }
     return avg3_u8(seq[k - 1], seq[k], seq[k + 1]);
 }
 
-// Writes diagonal 4x4 modes requiring T, L, and TL: VR (mode 5) and transposed HD (mode 6).
-fn h264_pred4_vr_or_hd(
+fn h264_build_vr_seq(n: i64, pri: const u8[:], sec: const u8[:], tl: u8, seq: u8[:]) {
+    guard (n == 4 || n == 8) && pri.len >= n && sec.len >= n && seq.len >= 2 * n else { return; }
+    for i in n - 1 { seq[n - 2 - i] = sec[i]; }
+    seq[n - 1] = tl;
+    for i in n { seq[n + i] = pri[i]; }
+}
+
+// Writes diagonal 4x4/8x8 modes requiring T, L, and TL: VR (mode 5) and transposed HD (mode 6).
+fn h264_pred_vr_or_hd(
     plane:     u8[:],
     off:       i64,
     stride:    i64,
+    n:         i64,
     pri:       const u8[:],
     sec:       const u8[:],
     tl:        u8,
     transpose: bool,
 ) {
-    // Sequence along perimeter: [sec[2], sec[1], sec[0], tl, pri[0], pri[1], pri[2], pri[3]]
-    var seq: u8[8] = [sec[2], sec[1], sec[0], tl, pri[0], pri[1], pri[2], pri[3]];
-    for y in 4 {
-        for x in 4 {
-            let val = h264_vr_px(seq[..], 2 * x - y);
+    guard (n == 4 || n == 8) && pri.len >= n && sec.len >= n && stride >= n && off >= 0
+        && off + (n - 1) * stride + n <= plane.len else {
+        return;
+    }
+    var seq: u8[16] = [128; 16];
+    h264_build_vr_seq(n, pri, sec, tl, seq[..]);
+    for y in n {
+        for x in n {
+            let val = h264_vr_px(seq[..], n, 2 * x - y);
             let dy = if transpose { x } else { y };
             let dx = if transpose { y } else { x };
             plane[off + dy * stride + dx] = val;
@@ -144,83 +181,136 @@ fn h264_pred4_vr_or_hd(
     }
 }
 
-fn h264_pred4_ddr(plane: u8[:], off: i64, stride: i64, t: const u8[:], l: const u8[:], tl: u8) {
-    var seq: u8[9] = [l[3], l[2], l[1], l[0], tl, t[0], t[1], t[2], t[3]];
-    for y in 4 {
+fn h264_pred_ddr(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:], l: const u8[:], tl: u8) {
+    guard (n == 4 || n == 8) && t.len >= n && l.len >= n && stride >= n && off >= 0
+        && off + (n - 1) * stride + n <= plane.len else {
+        return;
+    }
+    var seq: u8[17] = [128; 17];
+    for i in n {
+        seq[n - 1 - i] = l[i];
+        seq[n + 1 + i] = t[i];
+    }
+    seq[n] = tl;
+    for y in n {
         let ro = off + y * stride;
-        for x in 4 {
-            let idx = 4 + x - y;
+        for x in n {
+            let idx = n + x - y;
             plane[ro + x] = avg3_u8(seq[idx - 1], seq[idx], seq[idx + 1]);
         }
     }
 }
 
-fn h264_pred4_hu(plane: u8[:], off: i64, stride: i64, l: const u8[:]) {
-    for y in 4 {
+fn h264_pred_hu(plane: u8[:], off: i64, stride: i64, n: i64, l: const u8[:]) {
+    guard (n == 4 || n == 8) && l.len >= n && stride >= n && off >= 0
+        && off + (n - 1) * stride + n <= plane.len else {
+        return;
+    }
+    let lim = 2 * n - 2;
+    for y in n {
         let ro = off + y * stride;
-        for x in 4 {
+        for x in n {
             let z = x + 2 * y;
-            if z >= 6 {
-                plane[ro + x] = l[3];
-            } else if z == 5 {
-                plane[ro + x] = avg3_u8(l[2], l[3], l[3]);
-            } else if (z & 1) == 0 {
-                let k = z >> 1;
+            let k = z >> 1;
+            if z >= lim {
+                plane[ro + x] = l[n - 1];
+            } else if z == lim - 1 {
+                plane[ro + x] = avg3_u8(l[n - 2], l[n - 1], l[n - 1]);
+            } else if (z & 1) == 0 && k + 1 < n {
                 plane[ro + x] = avg2_u8(l[k], l[k + 1]);
-            } else {
-                let k = z >> 1;
+            } else if k + 2 < n {
                 plane[ro + x] = avg3_u8(l[k], l[k + 1], l[k + 2]);
             }
         }
     }
 }
 
-fn h264_load_top8(plane: const u8[:], off: i64, stride: i64, avail_t: bool, avail_tr: bool, t8: u8[:]) {
-    guard t8.len >= 8 else { return; }
-    for i in 8 { t8[i] = 128; }
-    guard avail_t && off >= stride && off - stride + 4 <= plane.len else { return; }
-    for i in 4 { t8[i] = plane[off - stride + i]; }
-    if avail_tr && off - stride + 8 <= plane.len {
-        for i in 4 { t8[4 + i] = plane[off - stride + 4 + i]; }
+fn h264_load_top_ext(
+    plane:    const u8[:],
+    off:      i64,
+    stride:   i64,
+    n:        i64,
+    avail_t:  bool,
+    avail_tr: bool,
+    dst:      u8[:],
+) {
+    guard (n == 4 || n == 8) && dst.len >= 2 * n else { return; }
+    for i in 2 * n { dst[i] = 128; }
+    guard avail_t && off >= stride && off - stride + n <= plane.len else { return; }
+    for i in n { dst[i] = plane[off - stride + i]; }
+    if avail_tr && off - stride + 2 * n <= plane.len {
+        for i in n { dst[n + i] = plane[off - stride + n + i]; }
     } else {
-        for i in 4 { t8[4 + i] = t8[3]; }
+        for i in n { dst[n + i] = dst[n - 1]; }
     }
 }
 
-// Writes ITU-T H.264 Section 8.3.1.2 Intra_4x4 prediction for `mode` (0..8).
-// Returns false if a mode references unavailable neighbors.
-fn h264_pred4_diag_rtl(
+fn h264_pred_nxn_diag_rtl(
     plane:  u8[:],
     off:    i64,
     stride: i64,
+    n:      i64,
     mode:   i32,
-    t8:     const u8[:],
-    l4:     const u8[:],
+    t:      const u8[:],
+    l:      const u8[:],
     tl:     u8,
 ) -> bool {
     if mode == H264_I4X4_DDR {
-        h264_pred4_ddr(plane, off, stride, t8, l4, tl);
+        h264_pred_ddr(plane, off, stride, n, t, l, tl);
         return true;
     }
     if mode == H264_I4X4_VR {
-        h264_pred4_vr_or_hd(plane, off, stride, t8, l4, tl, false);
+        h264_pred_vr_or_hd(plane, off, stride, n, t, l, tl, false);
         return true;
     }
     if mode == H264_I4X4_HD {
-        h264_pred4_vr_or_hd(plane, off, stride, l4, t8, tl, true);
+        h264_pred_vr_or_hd(plane, off, stride, n, l, t, tl, true);
         return true;
     }
     return false;
 }
 
-fn h264_pred4_top_only(plane: u8[:], off: i64, stride: i64, mode: i32, t8: const u8[:]) {
+fn h264_pred_nxn_top_only(plane: u8[:], off: i64, stride: i64, n: i64, mode: i32, t: const u8[:]) {
     if mode == H264_I4X4_V {
-        h264_pred_hv_rect(plane, off, stride, 4, t8, true);
+        h264_pred_hv_rect(plane, off, stride, n, t, true);
     } else if mode == H264_I4X4_DDL {
-        h264_pred4_ddl(plane, off, stride, t8);
+        h264_pred_ddl(plane, off, stride, n, t);
     } else {
-        h264_pred4_vl(plane, off, stride, t8);
+        h264_pred_vl(plane, off, stride, n, t);
     }
+}
+
+fn h264_pred_nxn_dispatch(
+    plane:    u8[:],
+    off:      i64,
+    stride:   i64,
+    n:        i64,
+    mode:     i32,
+    t:        const u8[:],
+    l:        const u8[:],
+    tl:       u8,
+    avail_t:  bool,
+    avail_l:  bool,
+    avail_tl: bool,
+) -> bool {
+    guard mode >= 0 && mode <= 8 else { return false; }
+    if mode == H264_I4X4_DC {
+        h264_pred_dc_block(plane, off, stride, n, t, l, avail_t, avail_l);
+        return true;
+    }
+    if mode == H264_I4X4_V || mode == H264_I4X4_DDL || mode == H264_I4X4_VL {
+        guard avail_t else { return false; }
+        h264_pred_nxn_top_only(plane, off, stride, n, mode, t);
+        return true;
+    }
+    if mode == H264_I4X4_H || mode == H264_I4X4_HU {
+        guard avail_l else { return false; }
+        if mode == H264_I4X4_H { h264_pred_hv_rect(plane, off, stride, n, l, false); }
+        else { h264_pred_hu(plane, off, stride, n, l); }
+        return true;
+    }
+    guard avail_l && avail_t && avail_tl else { return false; }
+    return h264_pred_nxn_diag_rtl(plane, off, stride, n, mode, t, l, tl);
 }
 
 // Writes ITU-T H.264 Section 8.3.1.2 Intra_4x4 prediction for `mode` (0..8).
@@ -239,27 +329,70 @@ fn h264_pred_intra4x4(
 
     var t8: u8[8] = [128; 8];
     var l4: u8[4] = [128; 4];
-    h264_load_top8(plane, off, stride, avail_t, avail_tr, t8[..]);
+    h264_load_top_ext(plane, off, stride, 4, avail_t, avail_tr, t8[..]);
     h264_load_neighbors_left(plane, off, stride, 4, avail_l, l4[..]);
     let tl = h264_load_tl(plane, off, stride, avail_l && avail_t && avail_tl);
+    return h264_pred_nxn_dispatch(plane, off, stride, 4, mode, t8[..], l4[..], tl, avail_t, avail_l, avail_tl);
+}
 
-    if mode == H264_I4X4_DC {
-        h264_pred_dc_block(plane, off, stride, 4, t8[..], l4[..], avail_t, avail_l);
-        return true;
+fn h264_filter_1d_ref(buf: u8[:], len: i64, tl: u8, avail_tl: bool) {
+    guard (len == 8 || len == 16) && buf.len >= len else { return; }
+    var raw: u8[16] = [128; 16];
+    for i in len { raw[i] = buf[i]; }
+    let prev0 = if avail_tl { tl } else { raw[0] };
+    buf[0] = avg3_u8(prev0, raw[0], raw[1]);
+    for i in 1..(len - 1) { buf[i] = avg3_u8(raw[i - 1], raw[i], raw[i + 1]); }
+    buf[len - 1] = avg3_u8(raw[len - 2], raw[len - 1], raw[len - 1]);
+}
+
+// Applies ITU-T H.264 Section 8.3.2.2.1 [1, 2, 1] reference sample low-pass filter
+// in-place on `t16[0..16]` and `l8[0..8]` and returns filtered `tl'`.
+fn h264_filter_intra8x8_ref(
+    t16:      u8[:],
+    l8:       u8[:],
+    tl:       u8,
+    avail_t:  bool,
+    avail_l:  bool,
+    avail_tl: bool,
+    avail_tr: bool,
+) -> u8 {
+    guard t16.len >= 16 && l8.len >= 8 else { return tl; }
+    let t0_raw = t16[0];
+    let l0_raw = l8[0];
+
+    if avail_t && !avail_tr {
+        for i in 8..16 { t16[i] = t16[7]; }
     }
-    if mode == H264_I4X4_V || mode == H264_I4X4_DDL || mode == H264_I4X4_VL {
-        guard avail_t else { return false; }
-        h264_pred4_top_only(plane, off, stride, mode, t8[..]);
-        return true;
-    }
-    if mode == H264_I4X4_H || mode == H264_I4X4_HU {
-        guard avail_l else { return false; }
-        if mode == H264_I4X4_H { h264_pred_hv_rect(plane, off, stride, 4, l4[..], false); }
-        else { h264_pred4_hu(plane, off, stride, l4[..]); }
-        return true;
-    }
-    guard avail_l && avail_t && avail_tl else { return false; }
-    return h264_pred4_diag_rtl(plane, off, stride, mode, t8[..], l4[..], tl);
+    if avail_t { h264_filter_1d_ref(t16, 16, tl, avail_tl); }
+    if avail_l { h264_filter_1d_ref(l8, 8, tl, avail_tl); }
+    if !avail_tl { return 128; }
+    let left_edge = if avail_l { l0_raw } else { tl };
+    let top_edge = if avail_t { t0_raw } else { tl };
+    return avg3_u8(left_edge, tl, top_edge);
+}
+
+// Writes ITU-T H.264 Section 8.3.2.2 Intra_8x8 prediction for `mode` (0..8).
+// Applies Section 8.3.2.2.1 reference sample filtering before prediction.
+// Returns false if `mode` is invalid or references unavailable neighbors.
+fn h264_pred_intra8x8(
+    plane:    u8[:],
+    off:      i64,
+    stride:   i64,
+    mode:     i32,
+    avail_t:  bool,
+    avail_l:  bool,
+    avail_tl: bool,
+    avail_tr: bool,
+) -> bool {
+    guard stride >= 8 && off >= 0 && off + 7 * stride + 8 <= plane.len else { return false; }
+
+    var t16: u8[16] = [128; 16];
+    var l8:  u8[8]  = [128; 8];
+    h264_load_top_ext(plane, off, stride, 8, avail_t, avail_tr, t16[..]);
+    h264_load_neighbors_left(plane, off, stride, 8, avail_l, l8[..]);
+    let tl_raw = h264_load_tl(plane, off, stride, avail_tl);
+    let tl = h264_filter_intra8x8_ref(t16[..], l8[..], tl_raw, avail_t, avail_l, avail_tl, avail_tr);
+    return h264_pred_nxn_dispatch(plane, off, stride, 8, mode, t16[..], l8[..], tl, avail_t, avail_l, avail_tl);
 }
 
 // Writes `Plane` prediction for either `n=16` (Intra_16x16, mult=5) or `n=8` (Intra_Chroma, mult=34).

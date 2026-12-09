@@ -15,6 +15,7 @@ fn h264_set_mb_meta(
     mb_y:     i64,
     slice_id: i32,
     is_intra: bool,
+    is_t8x8:  bool,
     qp_y:     i32,
     cbf_mask: u16,
     pps:      const H264Pps&,
@@ -27,15 +28,16 @@ fn h264_set_mb_meta(
     let q_cb = h264_chroma_qp(qp_y, pps.chroma_qp_index_offset);
     let q_cr = h264_chroma_qp(qp_y, pps.second_chroma_qp_offset);
     ctx.mb_deblock[idx] = H264MbDeblockInfo {
-        slice_id:     slice_id,
-        qp_y:         qp_y as! i8,
-        qp_cb:        q_cb as! i8,
-        qp_cr:        q_cr as! i8,
-        disable_idc:  sh.disable_deblock_idc as! i8,
-        filter_off_a: sh.filter_offset_a as! i8,
-        filter_off_b: sh.filter_offset_b as! i8,
-        is_intra:     is_intra,
-        cbf_4x4_mask: cbf_mask,
+        slice_id:      slice_id,
+        qp_y:          qp_y as! i8,
+        qp_cb:         q_cb as! i8,
+        qp_cr:         q_cr as! i8,
+        disable_idc:   sh.disable_deblock_idc as! i8,
+        filter_off_a:  sh.filter_offset_a as! i8,
+        filter_off_b:  sh.filter_offset_b as! i8,
+        is_intra:      is_intra,
+        transform_8x8: is_t8x8,
+        cbf_4x4_mask:  cbf_mask,
     };
 }
 
@@ -87,12 +89,12 @@ fn h264_decode_ipcm_mb(
     if br.overread { return false; }
     qp_y = 0;
     h264_clear_mb_nz_ipcm(ctx, mb_x, mb_y, 16);
-    h264_set_mb_meta(ctx, mb_x, mb_y, slice_id, true, 0, 0, pps, sh);
+    h264_set_mb_meta(ctx, mb_x, mb_y, slice_id, true, false, 0, 0, pps, sh);
     return true;
 }
 
-fn h264_parse_one_i4_mode(
-    ctx:  H264FrameCtx&,
+fn h264_read_cavlc_nxn_mode(
+    ctx:  const H264FrameCtx&,
     br:   H264BitReader&,
     rbsp: const u8[:],
     s4:   i64,
@@ -100,7 +102,7 @@ fn h264_parse_one_i4_mode(
     gy:   i64,
     av_a: bool,
     av_b: bool,
-) -> bool {
+) -> i32, bool {
     let ma: i32 = if av_a { ctx.i4_modes[gy * s4 + gx - 1] } else { 2 };
     let mb: i32 = if av_b { ctx.i4_modes[(gy - 1) * s4 + gx] } else { 2 };
     let mpm = h264_intra4x4_mpm(av_a, ma, av_b, mb);
@@ -110,27 +112,51 @@ fn h264_parse_one_i4_mode(
         let rem = h264_br_read_bits(br, rbsp, 3) as! i32;
         mode = if rem < mpm { rem } else { rem + 1 };
     }
-    if br.overread || mode < 0 || mode > 8 { return false; }
-    ctx.i4_modes[gy * s4 + gx] = mode as! u8;
-    return true;
+    if br.overread || mode < 0 || mode > 8 { return 0, false; }
+    return mode, true;
 }
 
 fn h264_parse_i4x4_modes(
-    ctx:      H264FrameCtx&,
-    br:       H264BitReader&,
-    rbsp:     const u8[:],
-    mb_x:     i64,
-    mb_y:     i64,
-    slice_id: i32,
-    av_l_mb:  bool,
-    av_t_mb:  bool,
+    ctx:     H264FrameCtx&,
+    br:      H264BitReader&,
+    rbsp:    const u8[:],
+    mb_x:    i64,
+    mb_y:    i64,
+    av_l_mb: bool,
+    av_t_mb: bool,
 ) -> bool {
     let s4 = ctx.mb_w * 4;
     for blk in 16 {
         let bx = (H264_BLK4X4_X[blk] >> 2) as! i64;
         let by = (H264_BLK4X4_Y[blk] >> 2) as! i64;
-        if !h264_parse_one_i4_mode(ctx, br, rbsp, s4, mb_x * 4 + bx, mb_y * 4 + by, bx > 0 || av_l_mb, by > 0 || av_t_mb) {
-            return false;
+        let gx = mb_x * 4 + bx;
+        let gy = mb_y * 4 + by;
+        let mode, ok = h264_read_cavlc_nxn_mode(ctx, br, rbsp, s4, gx, gy, bx > 0 || av_l_mb, by > 0 || av_t_mb);
+        if !ok { return false; }
+        ctx.i4_modes[gy * s4 + gx] = mode as! u8;
+    }
+    return true;
+}
+
+fn h264_parse_i8x8_modes(
+    ctx:     H264FrameCtx&,
+    br:      H264BitReader&,
+    rbsp:    const u8[:],
+    mb_x:    i64,
+    mb_y:    i64,
+    av_l_mb: bool,
+    av_t_mb: bool,
+) -> bool {
+    let s4 = ctx.mb_w * 4;
+    for blk8 in 4 {
+        let bx = (blk8 & 1) * 2;
+        let by = (blk8 >> 1) * 2;
+        let gx = mb_x * 4 + bx;
+        let gy = mb_y * 4 + by;
+        let mode, ok = h264_read_cavlc_nxn_mode(ctx, br, rbsp, s4, gx, gy, bx > 0 || av_l_mb, by > 0 || av_t_mb);
+        if !ok { return false; }
+        for dy in 2 {
+            for dx in 2 { ctx.i4_modes[(gy + dy) * s4 + gx + dx] = mode as! u8; }
         }
     }
     return true;
@@ -172,6 +198,7 @@ fn h264_recon_i4x4_block(
     ctx:      H264FrameCtx&,
     br:       H264BitReader&,
     rbsp:     const u8[:],
+    pps:      const H264Pps&,
     slice_id: i32,
     mb_x:     i64,
     mb_y:     i64,
@@ -182,12 +209,12 @@ fn h264_recon_i4x4_block(
     av_t_mb:  bool,
     av_tl_mb: bool,
     av_tr_mb: bool,
+    cbf_mask: u16&,
 ) -> bool {
     if !h264_pred_i4x4_blk(ctx, mb_x, mb_y, blk_idx, av_l_mb, av_t_mb, av_tl_mb, av_tr_mb) { return false; }
 
-    var dummy_mask: u16 = 0;
     if has_res {
-        return h264_res_luma_block(ctx, br, rbsp, slice_id, mb_x, mb_y, blk_idx, qp_y, false, 0, dummy_mask);
+        return h264_res_luma_block(ctx, br, rbsp, pps, slice_id, mb_x, mb_y, blk_idx, qp_y, false, true, 0, cbf_mask);
     }
     let gx = mb_x * 4 + (H264_BLK4X4_X[blk_idx] >> 2);
     let gy = mb_y * 4 + (H264_BLK4X4_Y[blk_idx] >> 2);
@@ -199,6 +226,7 @@ fn h264_recon_i4x4_mb_luma(
     ctx:      H264FrameCtx&,
     br:       H264BitReader&,
     rbsp:     const u8[:],
+    pps:      const H264Pps&,
     slice_id: i32,
     mb_x:     i64,
     mb_y:     i64,
@@ -208,16 +236,46 @@ fn h264_recon_i4x4_mb_luma(
     av_t_mb:  bool,
     av_tl_mb: bool,
     av_tr_mb: bool,
+    cbf_mask: u16&,
 ) -> bool {
     for b8 in 4 {
         let has_res = (cbp_luma & (1 << (b8 as! i32))) != 0;
         for k in 4 {
             if !h264_recon_i4x4_block(
-                ctx, br, rbsp, slice_id, mb_x, mb_y, b8 * 4 + k, qp_y, has_res,
-                av_l_mb, av_t_mb, av_tl_mb, av_tr_mb,
+                ctx, br, rbsp, pps, slice_id, mb_x, mb_y, b8 * 4 + k, qp_y, has_res,
+                av_l_mb, av_t_mb, av_tl_mb, av_tr_mb, cbf_mask,
             ) {
                 return false;
             }
+        }
+    }
+    return true;
+}
+
+fn h264_recon_i8x8_mb_luma(
+    ctx:      H264FrameCtx&,
+    br:       H264BitReader&,
+    rbsp:     const u8[:],
+    pps:      const H264Pps&,
+    slice_id: i32,
+    mb_x:     i64,
+    mb_y:     i64,
+    qp_y:     i32,
+    cbp_luma: i32,
+    av_l_mb:  bool,
+    av_t_mb:  bool,
+    av_tl_mb: bool,
+    av_tr_mb: bool,
+    cbf_mask: u16&,
+) -> bool {
+    for blk8 in 4 {
+        if !h264_pred_i8x8_blk(ctx, mb_x, mb_y, blk8, av_l_mb, av_t_mb, av_tl_mb, av_tr_mb) { return false; }
+        if (cbp_luma & (1 << (blk8 as! i32))) != 0 {
+            if !h264_res_luma_t8x8_block(ctx, br, rbsp, pps, slice_id, mb_x, mb_y, blk8, qp_y, true, cbf_mask) {
+                return false;
+            }
+        } else {
+            h264_zero_luma_nz_block8x8(ctx, mb_x, mb_y, blk8);
         }
     }
     return true;
@@ -271,7 +329,7 @@ fn h264_decode_intra_chroma(
     if !h264_pred_chroma8x8(ctx.v[..], c_off, ctx.c_stride, chroma_mode, av_t_mb, av_l_mb, av_tl_mb) { return false; }
     let q_cb = h264_chroma_qp(qp_y, pps.chroma_qp_index_offset);
     let q_cr = h264_chroma_qp(qp_y, pps.second_chroma_qp_offset);
-    return h264_res_chroma(ctx, br, rbsp, slice_id, mb_x, mb_y, q_cb, q_cr, cbp_chroma);
+    return h264_res_chroma(ctx, br, rbsp, pps, slice_id, mb_x, mb_y, q_cb, q_cr, cbp_chroma, true);
 }
 
 fn h264_read_intra_qp(br: H264BitReader&, rbsp: const u8[:], is_i4: bool, cbp_luma: i32, cbp_chroma: i32, qp_y: i32&) -> bool {
@@ -280,6 +338,26 @@ fn h264_read_intra_qp(br: H264BitReader&, rbsp: const u8[:], is_i4: bool, cbp_lu
     if br.overread { return false; }
     qp_y = h264_wrap_qp(qp_y, dq);
     return true;
+}
+
+fn h264_cavlc_parse_nxn_pred(
+    ctx:     H264FrameCtx&,
+    br:      H264BitReader&,
+    rbsp:    const u8[:],
+    pps:     const H264Pps&,
+    mb_x:    i64,
+    mb_y:    i64,
+    av_l_mb: bool,
+    av_t_mb: bool,
+    is_t8x8: bool&,
+) -> bool {
+    is_t8x8 = false;
+    if pps.transform_8x8_mode {
+        is_t8x8 = h264_br_read_bit(br, rbsp) != 0;
+        if br.overread { return false; }
+    }
+    if is_t8x8 { return h264_parse_i8x8_modes(ctx, br, rbsp, mb_x, mb_y, av_l_mb, av_t_mb); }
+    return h264_parse_i4x4_modes(ctx, br, rbsp, mb_x, mb_y, av_l_mb, av_t_mb);
 }
 
 fn h264_decode_intra_mb(
@@ -303,27 +381,30 @@ fn h264_decode_intra_mb(
     let av_tl_mb = h264_intra_mb_avail(ctx, mb_x - 1, mb_y - 1, slice_id, constr);
     let av_tr_mb = h264_intra_mb_avail(ctx, mb_x + 1, mb_y - 1, slice_id, constr);
 
-    let is_i4 = intra_type == 0;
-    if is_i4 && !h264_parse_i4x4_modes(ctx, br, rbsp, mb_x, mb_y, slice_id, av_l_mb, av_t_mb) { return false; }
+    let is_nxn = intra_type == 0;
+    var is_t8x8 = false;
+    if is_nxn && !h264_cavlc_parse_nxn_pred(ctx, br, rbsp, pps, mb_x, mb_y, av_l_mb, av_t_mb, is_t8x8) { return false; }
     let chroma_mode = h264_br_read_ue(br, rbsp) as! i32;
     if br.overread || chroma_mode < 0 || chroma_mode > 3 { return false; }
 
     var cbp_luma:   i32 = 0;
     var cbp_chroma: i32 = 0;
     if !h264_setup_intra_cbp(ctx, br, rbsp, mb_x, mb_y, intra_type, av_l_mb, av_t_mb, av_tl_mb, cbp_luma, cbp_chroma) { return false; }
-    if !h264_read_intra_qp(br, rbsp, is_i4, cbp_luma, cbp_chroma, qp_y) { return false; }
+    if !h264_read_intra_qp(br, rbsp, is_nxn, cbp_luma, cbp_chroma, qp_y) { return false; }
 
-    var dummy_mask: u16 = 0;
-    let luma_ok = if is_i4 {
-        h264_recon_i4x4_mb_luma(ctx, br, rbsp, slice_id, mb_x, mb_y, qp_y, cbp_luma, av_l_mb, av_t_mb, av_tl_mb, av_tr_mb)
+    var cbf_mask: u16 = 0;
+    let luma_ok = if !is_nxn {
+        h264_res_luma(ctx, br, rbsp, pps, slice_id, mb_x, mb_y, qp_y, cbp_luma, true, true, false, cbf_mask)
+    } else if is_t8x8 {
+        h264_recon_i8x8_mb_luma(ctx, br, rbsp, pps, slice_id, mb_x, mb_y, qp_y, cbp_luma, av_l_mb, av_t_mb, av_tl_mb, av_tr_mb, cbf_mask)
     } else {
-        h264_res_luma(ctx, br, rbsp, slice_id, mb_x, mb_y, qp_y, cbp_luma, true, dummy_mask)
+        h264_recon_i4x4_mb_luma(ctx, br, rbsp, pps, slice_id, mb_x, mb_y, qp_y, cbp_luma, av_l_mb, av_t_mb, av_tl_mb, av_tr_mb, cbf_mask)
     };
     if !luma_ok { return false; }
     if !h264_decode_intra_chroma(ctx, br, rbsp, pps, mb_x, mb_y, chroma_mode, cbp_chroma, slice_id, qp_y, av_t_mb, av_l_mb, av_tl_mb) {
         return false;
     }
-    h264_set_mb_meta(ctx, mb_x, mb_y, slice_id, true, qp_y, 0, pps, sh);
+    h264_set_mb_meta(ctx, mb_x, mb_y, slice_id, true, is_t8x8, qp_y, cbf_mask, pps, sh);
     return true;
 }
 
@@ -503,10 +584,15 @@ fn h264_decode_p_8x8(
     mb_y:        i64,
     has_ref_idx: bool,
     slice_id:    i32,
+    no_sub_8x8:  bool&,
 ) -> bool {
     var sub_types: i32[4] = [0; 4];
     var refs:      i8[4]  = [0; 4];
-    for sb in 4 { sub_types[sb] = h264_br_read_ue(br, rbsp) as! i32; }
+    no_sub_8x8 = true;
+    for sb in 4 {
+        sub_types[sb] = h264_br_read_ue(br, rbsp) as! i32;
+        if sub_types[sb] != 0 { no_sub_8x8 = false; }
+    }
     let max_ref = sh.num_ref_l0_active - 1;
     if has_ref_idx && max_ref > 0 {
         for sb in 4 { refs[sb] = h264_read_te(br, rbsp, max_ref) as! i8; }
@@ -541,26 +627,32 @@ fn h264_decode_p_skip_mb(
     h264_zero_luma_nz_block8x8(ctx, mb_x, mb_y, 2);
     h264_zero_luma_nz_block8x8(ctx, mb_x, mb_y, 3);
     h264_zero_chroma_nz(ctx, mb_x, mb_y);
-    h264_set_mb_meta(ctx, mb_x, mb_y, slice_id, false, qp_y, 0, pps, sh);
+    h264_set_mb_meta(ctx, mb_x, mb_y, slice_id, false, false, qp_y, 0, pps, sh);
     return true;
 }
 
 fn h264_decode_p_residual(
-    ctx:      H264FrameCtx&,
-    br:       H264BitReader&,
-    rbsp:     const u8[:],
-    pps:      const H264Pps&,
-    sh:       const H264SliceHdr&,
-    mb_x:     i64,
-    mb_y:     i64,
-    slice_id: i32,
-    qp_y:     i32&,
+    ctx:        H264FrameCtx&,
+    br:         H264BitReader&,
+    rbsp:       const u8[:],
+    pps:        const H264Pps&,
+    sh:         const H264SliceHdr&,
+    mb_x:       i64,
+    mb_y:       i64,
+    slice_id:   i32,
+    no_sub_8x8: bool,
+    qp_y:       i32&,
 ) -> bool {
     let code_num = h264_br_read_ue(br, rbsp) as! i64;
     if br.overread || code_num < 0 || code_num >= 48 { return false; }
     let cbp:        i32 = H264_CBP_INTER[code_num];
     let cbp_luma:   i32 = cbp & 15;
     let cbp_chroma: i32 = cbp >> 4;
+    var is_t8x8 = false;
+    if pps.transform_8x8_mode && cbp_luma != 0 && no_sub_8x8 {
+        is_t8x8 = h264_br_read_bit(br, rbsp) != 0;
+        if br.overread { return false; }
+    }
     if cbp_luma != 0 || cbp_chroma != 0 {
         let dq = h264_br_read_se(br, rbsp);
         if br.overread { return false; }
@@ -568,12 +660,14 @@ fn h264_decode_p_residual(
     }
 
     var cbf_mask: u16 = 0;
-    if !h264_res_luma(ctx, br, rbsp, slice_id, mb_x, mb_y, qp_y, cbp_luma, false, cbf_mask) { return false; }
+    if !h264_res_luma(ctx, br, rbsp, pps, slice_id, mb_x, mb_y, qp_y, cbp_luma, false, false, is_t8x8, cbf_mask) {
+        return false;
+    }
     let q_cb = h264_chroma_qp(qp_y, pps.chroma_qp_index_offset);
     let q_cr = h264_chroma_qp(qp_y, pps.second_chroma_qp_offset);
-    if !h264_res_chroma(ctx, br, rbsp, slice_id, mb_x, mb_y, q_cb, q_cr, cbp_chroma) { return false; }
+    if !h264_res_chroma(ctx, br, rbsp, pps, slice_id, mb_x, mb_y, q_cb, q_cr, cbp_chroma, false) { return false; }
 
-    h264_set_mb_meta(ctx, mb_x, mb_y, slice_id, false, qp_y, cbf_mask, pps, sh);
+    h264_set_mb_meta(ctx, mb_x, mb_y, slice_id, false, is_t8x8, qp_y, cbf_mask, pps, sh);
     return true;
 }
 
@@ -591,13 +685,14 @@ fn h264_decode_p_inter_mb(
     qp_y:     i32&,
 ) -> bool {
     guard mb_type >= 0 && mb_type <= 4 else { return false; }
+    var no_sub_8x8 = true;
     let mc_ok = if mb_type <= 2 {
         h264_decode_p_16_or_split(ctx, dpb, br, rbsp, sh, mb_x, mb_y, mb_type, slice_id)
     } else {
-        h264_decode_p_8x8(ctx, dpb, br, rbsp, sh, mb_x, mb_y, mb_type == 3, slice_id)
+        h264_decode_p_8x8(ctx, dpb, br, rbsp, sh, mb_x, mb_y, mb_type == 3, slice_id, no_sub_8x8)
     };
     if !mc_ok { return false; }
-    return h264_decode_p_residual(ctx, br, rbsp, pps, sh, mb_x, mb_y, slice_id, qp_y);
+    return h264_decode_p_residual(ctx, br, rbsp, pps, sh, mb_x, mb_y, slice_id, no_sub_8x8, qp_y);
 }
 
 fn h264_decode_p_skip_run(

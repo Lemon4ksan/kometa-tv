@@ -7,6 +7,35 @@ const H264_SLICE_P: i32 = 0;
 const H264_SLICE_B: i32 = 1;
 const H264_SLICE_I: i32 = 2;
 
+const H264_PS_ZIGZAG_8X8: u8[64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+
+const H264_PS_DEF_4X4_INTRA: u8[16] = [
+    6, 13, 13, 20, 20, 20, 28, 28, 28, 28, 32, 32, 32, 37, 37, 42,
+];
+
+const H264_PS_DEF_4X4_INTER: u8[16] = [
+    10, 14, 14, 20, 20, 20, 24, 24, 24, 24, 27, 27, 27, 30, 30, 34,
+];
+
+const H264_PS_DEF_8X8_INTRA: u8[64] = [
+    6, 10, 10, 13, 11, 13, 16, 16, 16, 16, 18, 18, 18, 18, 18, 23,
+    23, 23, 23, 23, 23, 25, 25, 25, 25, 25, 25, 25, 27, 27, 27, 27,
+    27, 27, 27, 27, 29, 29, 29, 29, 29, 29, 29, 31, 31, 31, 31, 31,
+    31, 33, 33, 33, 33, 33, 36, 36, 36, 36, 38, 38, 38, 40, 40, 42,
+];
+
+const H264_PS_DEF_8X8_INTER: u8[64] = [
+    9, 13, 13, 15, 13, 15, 17, 17, 17, 17, 19, 19, 19, 19, 19, 21,
+    21, 21, 21, 21, 21, 22, 22, 22, 22, 22, 22, 22, 24, 24, 24, 24,
+    24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27,
+    27, 28, 28, 28, 28, 28, 30, 30, 30, 30, 32, 32, 32, 33, 33, 35,
+];
+
 struct H264Sps {
     valid:                 bool,
     profile_idc:           u8,
@@ -35,6 +64,9 @@ struct H264Sps {
     full_range:            bool,
     matrix_coeffs:         i32,
     num_reorder_frames:    i32,
+    has_scaling_matrix:    bool,
+    weight_scale_4x4:      u8[96],
+    weight_scale_8x8:      u8[128],
 }
 
 struct H264Pps {
@@ -54,6 +86,11 @@ struct H264Pps {
     constrained_intra_pred:     bool,
     redundant_pic_cnt_present:  bool,
     transform_8x8_mode:         bool,
+    has_scaling_matrix:         bool,
+    pic_scaling_matrix_present: bool,
+    pic_scaling_list_present:   bool[8],
+    weight_scale_4x4:           u8[96],
+    weight_scale_8x8:           u8[128],
 }
 
 struct H264RefListModOp {
@@ -107,7 +144,7 @@ struct H264SliceHdr {
     long_term_ref_flag:     bool,
     adaptive_marking:       bool,
     mmco_cnt:               i64,
-    mmco_ops:               H264MmcoOp[16],
+    mmco_ops:               H264MmcoOp[32],
     cabac_init_idc:         i32,
     slice_qp_y:             i32,
     disable_deblock_idc:    i32,
@@ -144,6 +181,9 @@ fn h264_empty_sps() -> H264Sps {
         full_range:            false,
         matrix_coeffs:         5,
         num_reorder_frames:    -1,
+        has_scaling_matrix:    false,
+        weight_scale_4x4:      [16; 96],
+        weight_scale_8x8:      [16; 128],
     };
 }
 
@@ -165,25 +205,140 @@ fn h264_empty_pps() -> H264Pps {
         constrained_intra_pred:     false,
         redundant_pic_cnt_present:  false,
         transform_8x8_mode:         false,
+        has_scaling_matrix:         false,
+        pic_scaling_matrix_present: false,
+        pic_scaling_list_present:   [false; 8],
+        weight_scale_4x4:           [16; 96],
+        weight_scale_8x8:           [16; 128],
     };
 }
 
-fn h264_skip_scaling_list(br: H264BitReader&, rbsp: const u8[:], size: i64) {
-    var last_scale: i32 = 8;
-    var next_scale: i32 = 8;
-    for _ in size {
-        if next_scale != 0 {
-            let delta = h264_br_read_se(br, rbsp);
-            next_scale = (last_scale + delta + 256) & 255;
-        }
-        if next_scale != 0 { last_scale = next_scale; }
+fn h264_ps_copy_u8(dst: u8[:], dst_off: i64, src: const u8[:], src_off: i64, n: i64) {
+    guard dst_off >= 0 && src_off >= 0 && n >= 0 else { return; }
+    guard dst_off + n <= dst.len && src_off + n <= src.len else { return; }
+    for k in n { dst[dst_off + k] = src[src_off + k]; }
+}
+
+fn h264_ps_copy_within(buf: u8[:], dst_off: i64, src_off: i64, n: i64) {
+    guard dst_off >= 0 && src_off >= 0 && n >= 0 else { return; }
+    guard dst_off + n <= buf.len && src_off + n <= buf.len else { return; }
+    for k in n { buf[dst_off + k] = buf[src_off + k]; }
+}
+
+fn h264_ps_fill_u8(dst: u8[:], val: u8) {
+    for k in dst.len { dst[k] = val; }
+}
+
+fn h264_ps_scan_to_raster(
+    scan:       const u8[:],
+    zigzag:     const u8[:],
+    dst_raster: u8[:],
+    dst_off:    i64,
+    size:       i64,
+) {
+    guard dst_off >= 0 && size >= 0 && dst_off + size <= dst_raster.len else { return; }
+    guard scan.len >= size && zigzag.len >= size else { return; }
+    for j in size {
+        let rpos: i64 = zigzag[j];
+        let idx = dst_off + rpos;
+        if idx >= 0 && idx < dst_raster.len { dst_raster[idx] = scan[j]; }
     }
 }
 
-fn h264_skip_scaling_matrix(br: H264BitReader&, rbsp: const u8[:], cnt: i64) {
+fn h264_ps_default_scan_for_idx(i: i64) -> const u8[:] {
+    if i < 3 { return H264_PS_DEF_4X4_INTRA[..]; }
+    if i < 6 { return H264_PS_DEF_4X4_INTER[..]; }
+    if (i & 1) == 0 { return H264_PS_DEF_8X8_INTRA[..]; }
+    return H264_PS_DEF_8X8_INTER[..];
+}
+
+fn h264_parse_scaling_list(
+    br:         H264BitReader&,
+    rbsp:       const u8[:],
+    dst_raster: u8[:],
+    dst_off:    i64,
+    idx:        i64,
+    size:       i64,
+) {
+    var scan:       u8[64] = [16; 64];
+    var last_scale: i32    = 8;
+    var next_scale: i32    = 8;
+    var use_default = false;
+    for j in size {
+        if j >= 64 { break; }
+        if next_scale != 0 {
+            let delta = h264_br_read_se(br, rbsp);
+            next_scale = (last_scale + delta + 256) & 255;
+            use_default = j == 0 && next_scale == 0;
+        }
+        let cur = if next_scale == 0 { last_scale } else { next_scale };
+        scan[j] = cur as! u8;
+        last_scale = cur;
+    }
+    let zigzag = if size == 16 { H264_ZIGZAG_4X4[..] } else { H264_PS_ZIGZAG_8X8[..] };
+    let src = if use_default { h264_ps_default_scan_for_idx(idx) } else { scan[..] };
+    h264_ps_scan_to_raster(src, zigzag, dst_raster, dst_off, size);
+}
+
+fn h264_apply_scaling_fallback_4x4(
+    w4:      u8[:],
+    i:       i64,
+    use_sps: bool,
+    sps_w4:  const u8[:],
+) {
+    if i == 0 {
+        if use_sps {
+            h264_ps_copy_u8(w4, 0, sps_w4, 0, 16);
+        } else {
+            h264_ps_scan_to_raster(H264_PS_DEF_4X4_INTRA[..], H264_ZIGZAG_4X4[..], w4, 0, 16);
+        }
+    } else if i == 3 {
+        if use_sps {
+            h264_ps_copy_u8(w4, 48, sps_w4, 48, 16);
+        } else {
+            h264_ps_scan_to_raster(H264_PS_DEF_4X4_INTER[..], H264_ZIGZAG_4X4[..], w4, 48, 16);
+        }
+    } else if i > 0 && i < 6 {
+        h264_ps_copy_within(w4, i * 16, (i - 1) * 16, 16);
+    }
+}
+
+fn h264_apply_scaling_fallback_8x8(
+    w8:      u8[:],
+    i:       i64,
+    use_sps: bool,
+    sps_w8:  const u8[:],
+) {
+    if i == 6 {
+        if use_sps {
+            h264_ps_copy_u8(w8, 0, sps_w8, 0, 64);
+        } else {
+            h264_ps_scan_to_raster(H264_PS_DEF_8X8_INTRA[..], H264_PS_ZIGZAG_8X8[..], w8, 0, 64);
+        }
+    } else if i == 7 {
+        if use_sps {
+            h264_ps_copy_u8(w8, 64, sps_w8, 64, 64);
+        } else {
+            h264_ps_scan_to_raster(H264_PS_DEF_8X8_INTER[..], H264_PS_ZIGZAG_8X8[..], w8, 64, 64);
+        }
+    }
+}
+
+fn h264_parse_sps_scaling_matrix(br: H264BitReader&, rbsp: const u8[:], cnt: i64, sps: H264Sps&) {
+    var dummy8: u8[64] = [16; 64];
     for i in cnt {
         if h264_br_read_bit(br, rbsp) != 0 {
-            h264_skip_scaling_list(br, rbsp, if i < 6 { 16 } else { 64 });
+            if i < 6 {
+                h264_parse_scaling_list(br, rbsp, sps.weight_scale_4x4[..], i * 16, i, 16);
+            } else if i < 8 {
+                h264_parse_scaling_list(br, rbsp, sps.weight_scale_8x8[..], (i - 6) * 64, i, 64);
+            } else {
+                h264_parse_scaling_list(br, rbsp, dummy8[..], 0, i, 64);
+            }
+        } else if i < 6 {
+            h264_apply_scaling_fallback_4x4(sps.weight_scale_4x4[..], i, false, H264_PS_DEF_4X4_INTRA[..]);
+        } else if i < 8 {
+            h264_apply_scaling_fallback_8x8(sps.weight_scale_8x8[..], i, false, H264_PS_DEF_8X8_INTRA[..]);
         }
     }
 }
@@ -196,8 +351,9 @@ fn h264_parse_sps_high_ext(br: H264BitReader&, rbsp: const u8[:], sps: H264Sps&)
     let bd_luma = h264_br_read_ue(br, rbsp);
     let bd_chroma = h264_br_read_ue(br, rbsp);
     let _qpprime = h264_br_read_bit(br, rbsp);
-    if h264_br_read_bit(br, rbsp) != 0 {
-        h264_skip_scaling_matrix(br, rbsp, if cf != 3 { 8 } else { 12 });
+    sps.has_scaling_matrix = h264_br_read_bit(br, rbsp) != 0;
+    if sps.has_scaling_matrix {
+        h264_parse_sps_scaling_matrix(br, rbsp, if cf != 3 { 8 } else { 12 }, sps);
     }
     sps.chroma_format_idc = cf;
     return cf == 1 && bd_luma == 0 && bd_chroma == 0;
@@ -358,6 +514,56 @@ fn h264_parse_sps(rbsp: const u8[:], sps: H264Sps&) -> bool {
     return true;
 }
 
+fn h264_parse_pps_scaling_matrix(br: H264BitReader&, rbsp: const u8[:], pps: H264Pps&) {
+    let cnt: i64 = if pps.transform_8x8_mode { 8 } else { 6 };
+    for i in cnt {
+        let present = h264_br_read_bit(br, rbsp) != 0;
+        pps.pic_scaling_list_present[i] = present;
+        if present {
+            if i < 6 {
+                h264_parse_scaling_list(br, rbsp, pps.weight_scale_4x4[..], i * 16, i, 16);
+            } else {
+                h264_parse_scaling_list(br, rbsp, pps.weight_scale_8x8[..], (i - 6) * 64, i, 64);
+            }
+        } else if i < 6 {
+            h264_apply_scaling_fallback_4x4(pps.weight_scale_4x4[..], i, false, H264_PS_DEF_4X4_INTRA[..]);
+        } else {
+            h264_apply_scaling_fallback_8x8(pps.weight_scale_8x8[..], i, false, H264_PS_DEF_8X8_INTRA[..]);
+        }
+    }
+}
+
+// Resolves PPS scaling matrices against `sps` using ITU-T H.264 Section 7.4.2.2 fallback rules.
+fn h264_resolve_pps_scaling(pps: H264Pps&, sps: const H264Sps&) {
+    if !pps.pic_scaling_matrix_present {
+        if sps.has_scaling_matrix {
+            h264_ps_copy_u8(pps.weight_scale_4x4[..], 0, sps.weight_scale_4x4[..], 0, 96);
+            h264_ps_copy_u8(pps.weight_scale_8x8[..], 0, sps.weight_scale_8x8[..], 0, 128);
+            pps.has_scaling_matrix = true;
+        } else {
+            h264_ps_fill_u8(pps.weight_scale_4x4[..], 16);
+            h264_ps_fill_u8(pps.weight_scale_8x8[..], 16);
+            pps.has_scaling_matrix = false;
+        }
+        return;
+    }
+    pps.has_scaling_matrix = true;
+    let cnt: i64 = if pps.transform_8x8_mode { 8 } else { 6 };
+    for i in cnt {
+        if !pps.pic_scaling_list_present[i] {
+            if i < 6 {
+                h264_apply_scaling_fallback_4x4(
+                    pps.weight_scale_4x4[..], i, sps.has_scaling_matrix, sps.weight_scale_4x4[..],
+                );
+            } else {
+                h264_apply_scaling_fallback_8x8(
+                    pps.weight_scale_8x8[..], i, sps.has_scaling_matrix, sps.weight_scale_8x8[..],
+                );
+            }
+        }
+    }
+}
+
 // Parses an H.264 Picture Parameter Set RBSP into `pps`.
 fn h264_parse_pps(rbsp: const u8[:], pps: H264Pps&) -> bool {
     pps = h264_empty_pps();
@@ -385,8 +591,10 @@ fn h264_parse_pps(rbsp: const u8[:], pps: H264Pps&) -> bool {
     pps.redundant_pic_cnt_present = h264_br_read_bit(br, rbsp) != 0;
     if h264_br_more_rbsp_data(br) {
         pps.transform_8x8_mode = h264_br_read_bit(br, rbsp) != 0;
-        if h264_br_read_bit(br, rbsp) != 0 {
-            h264_skip_scaling_matrix(br, rbsp, if pps.transform_8x8_mode { 8 } else { 6 });
+        pps.pic_scaling_matrix_present = h264_br_read_bit(br, rbsp) != 0;
+        if pps.pic_scaling_matrix_present {
+            pps.has_scaling_matrix = true;
+            h264_parse_pps_scaling_matrix(br, rbsp, pps);
         }
         pps.second_chroma_qp_offset = h264_br_read_se(br, rbsp);
     }
@@ -438,7 +646,7 @@ fn h264_empty_slice_hdr() -> H264SliceHdr {
         long_term_ref_flag:     false,
         adaptive_marking:       false,
         mmco_cnt:               0,
-        mmco_ops:               [H264MmcoOp { op: 0, p0: 0, p1: 0 }; 16],
+        mmco_ops:               [H264MmcoOp { op: 0, p0: 0, p1: 0 }; 32],
         cabac_init_idc:         0,
         slice_qp_y:             26,
         disable_deblock_idc:    0,
@@ -550,7 +758,7 @@ fn h264_parse_dec_ref_marking(
         if op == 3 {
             p1 = h264_br_read_ue(br, rbsp);
         }
-        if hdr.mmco_cnt < 16 {
+        if hdr.mmco_cnt < hdr.mmco_ops.len {
             hdr.mmco_ops[hdr.mmco_cnt] = H264MmcoOp { op: op, p0: p0, p1: p1 };
             hdr.mmco_cnt += 1;
         }

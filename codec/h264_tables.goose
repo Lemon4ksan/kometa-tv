@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Static specification tables for ITU-T H.264 / AVC (Baseline & Main profiles):
-// zigzag scan orders, MB 4x4 block coordinates, quantization/chroma-QP mapping,
+// Static specification tables for ITU-T H.264 / AVC (Baseline, Main, and High profiles):
+// zigzag scan orders, MB 4x4/8x8 block coordinates, quantization/scaling/chroma-QP tables,
 // deblocking filter thresholds (Tables 8-16, 8-17), and CAVLC VLC codebooks
 // (Tables 9-5, 9-7, 9-8, 9-9a, 9-10).
 namespace kometa_video;
@@ -28,6 +28,24 @@ const H264_BLK4X4_Y: u8[16] = [
     0, 0, 4, 4, 0, 0, 4, 4,
     8, 8, 12, 12, 8, 8, 12, 12,
 ];
+
+// 8x8 progressive zig-zag scan (ITU-T H.264 Table 8-14) mapping scan pos 0..63 -> raster index row*8+col.
+const H264_ZIGZAG_8X8: u8[64] = [
+    0, 1, 8, 16, 9, 2, 3, 10,
+    17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34,
+    27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36,
+    29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46,
+    53, 60, 61, 54, 47, 55, 62, 63,
+];
+
+// Horizontal pixel offset (0, 8) within a 16x16 macroblock for luma8x8BlkIdx 0..3.
+const H264_BLK8X8_X: u8[4] = [0, 8, 0, 8];
+
+// Vertical pixel offset (0, 8) within a 16x16 macroblock for luma8x8BlkIdx 0..3.
+const H264_BLK8X8_Y: u8[4] = [0, 0, 8, 8];
 
 // ---- quantization & scaling tables -----------------------------------------
 
@@ -56,6 +74,63 @@ const H264_POS_PARITY_CAT: u8[16] = [
     2, 1, 2, 1,
     0, 2, 0, 2,
     2, 1, 2, 1,
+];
+
+// ITU-T H.264 Table 8-14 normAdjust8x8[qp%6][cat] where cat is 0..5 for (r%4, c%4).
+const H264_DEQUANT_8X8_NORM: u8[36] = [
+    20, 18, 32, 19, 25, 24,
+    22, 19, 35, 21, 28, 26,
+    26, 23, 42, 24, 33, 31,
+    28, 25, 45, 26, 35, 33,
+    32, 28, 51, 30, 40, 38,
+    36, 32, 58, 34, 46, 43,
+];
+
+// Maps 8x8 raster position r*8+c (0..63) -> parity category 0..5 in H264_DEQUANT_8X8_NORM:
+// 0=(0,0), 1=(odd,odd), 2=(2,2), 3=(0,odd)|(odd,0), 4=(0,2)|(2,0), 5=(2,odd)|(odd,2).
+const H264_POS_PARITY_CAT_8X8: u8[64] = [
+    0, 3, 4, 3, 0, 3, 4, 3,
+    3, 1, 5, 1, 3, 1, 5, 1,
+    4, 5, 2, 5, 4, 5, 2, 5,
+    3, 1, 5, 1, 3, 1, 5, 1,
+    0, 3, 4, 3, 0, 3, 4, 3,
+    3, 1, 5, 1, 3, 1, 5, 1,
+    4, 5, 2, 5, 4, 5, 2, 5,
+    3, 1, 5, 1, 3, 1, 5, 1,
+];
+
+// Default 4x4 intra scaling list in scan order (ITU-T H.264 Table 7-3).
+const H264_DEF_SCALE_4X4_INTRA: u8[16] = [
+    6, 13, 13, 20, 20, 20, 28, 28, 28, 28, 32, 32, 32, 37, 37, 42,
+];
+
+// Default 4x4 inter scaling list in scan order (ITU-T H.264 Table 7-3).
+const H264_DEF_SCALE_4X4_INTER: u8[16] = [
+    10, 14, 14, 20, 20, 20, 24, 24, 24, 24, 27, 27, 27, 30, 30, 34,
+];
+
+// Default 8x8 intra scaling list in scan order (ITU-T H.264 Table 7-4).
+const H264_DEF_SCALE_8X8_INTRA: u8[64] = [
+    6, 10, 10, 13, 11, 13, 16, 16,
+    16, 16, 18, 18, 18, 18, 18, 23,
+    23, 23, 23, 23, 23, 25, 25, 25,
+    25, 25, 25, 25, 27, 27, 27, 27,
+    27, 27, 27, 27, 29, 29, 29, 29,
+    29, 29, 29, 31, 31, 31, 31, 31,
+    31, 33, 33, 33, 33, 33, 36, 36,
+    36, 36, 38, 38, 38, 40, 40, 42,
+];
+
+// Default 8x8 inter scaling list in scan order (ITU-T H.264 Table 7-4).
+const H264_DEF_SCALE_8X8_INTER: u8[64] = [
+    9, 13, 13, 15, 13, 15, 17, 17,
+    17, 17, 19, 19, 19, 19, 19, 21,
+    21, 21, 21, 21, 21, 22, 22, 22,
+    22, 22, 22, 22, 24, 24, 24, 24,
+    24, 24, 24, 24, 25, 25, 25, 25,
+    25, 25, 25, 27, 27, 27, 27, 27,
+    27, 28, 28, 28, 28, 28, 30, 30,
+    30, 30, 32, 32, 32, 33, 33, 35,
 ];
 
 // ---- deblocking filter tables (Tables 8-16 & 8-17) -------------------------

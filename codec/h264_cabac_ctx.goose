@@ -15,6 +15,7 @@ root struct H264CabacMbCtx {
     mb_is_i16:        bool[>..] = [],
     mb_is_ipcm:       bool[>..] = [],
     mb_is_b_dir:      bool[>..] = [],
+    mb_t8x8:          bool[>..] = [],
     chroma_mode:      u8[>..]   = [],
     cbp_luma:         u8[>..]   = [],
     cbp_chroma:       u8[>..]   = [],
@@ -53,6 +54,8 @@ fn h264_cabac_ctx_prepare(cc: H264CabacMbCtx&, mb_w: i64, mb_h: i64) -> bool {
     cc.mb_is_ipcm.resize(n_mb, false);
     cc.mb_is_b_dir.resize(0);
     cc.mb_is_b_dir.resize(n_mb, false);
+    cc.mb_t8x8.resize(0);
+    cc.mb_t8x8.resize(n_mb, false);
     cc.chroma_mode.resize(0);
     cc.chroma_mode.resize(n_mb, 0);
     cc.cbp_luma.resize(0);
@@ -116,6 +119,11 @@ fn h264_cabac_cond_mb_type_i(ctx: const H264FrameCtx&, cc: const H264CabacMbCtx&
 fn h264_cabac_cond_mb_type_b(cc: const H264CabacMbCtx&, nb: i64) -> i64 {
     if nb < 0 { return 0; }
     return if cc.mb_skip[nb] || cc.mb_is_b_dir[nb] { 0 } else { 1 };
+}
+
+fn h264_cabac_cond_t8x8(cc: const H264CabacMbCtx&, nb: i64) -> i64 {
+    if nb < 0 || nb >= cc.mb_t8x8.len { return 0; }
+    return if cc.mb_t8x8[nb] { 1 } else { 0 };
 }
 
 fn h264_cabac_cond_chroma(ctx: const H264FrameCtx&, cc: const H264CabacMbCtx&, nb: i64) -> i64 {

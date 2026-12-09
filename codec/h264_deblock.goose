@@ -9,15 +9,16 @@ namespace kometa_video;
 
 // Per-macroblock metadata needed by the H.264 deblocking filter pass.
 struct H264MbDeblockInfo {
-    slice_id:     i32  = 0,
-    qp_y:         i8   = 26,
-    qp_cb:        i8   = 26,
-    qp_cr:        i8   = 26,
-    disable_idc:  i8   = 0,
-    filter_off_a: i8   = 0,
-    filter_off_b: i8   = 0,
-    is_intra:     bool = false,
-    cbf_4x4_mask: u16  = 0, // Bit `(by * 4 + bx)` = 1 if 4x4 block has non-zero coded coeffs.
+    slice_id:      i32  = 0,
+    qp_y:          i8   = 26,
+    qp_cb:         i8   = 26,
+    qp_cr:         i8   = 26,
+    disable_idc:   i8   = 0,
+    filter_off_a:  i8   = 0,
+    filter_off_b:  i8   = 0,
+    is_intra:      bool = false,
+    transform_8x8: bool = false,
+    cbf_4x4_mask:  u16  = 0, // Bit `(by * 4 + bx)` = 1 if 4x4 block has non-zero coded coeffs.
 }
 
 fn h264_abs_diff_u8(a: u8, b: u8) -> i32 {
@@ -314,14 +315,14 @@ fn h264_edge_enabled(
     mb_w:     i64,
     mb_info:  const H264MbDeblockInfo[:],
 ) -> bool {
-    if edge_idx > 0 { return true; }
-    if is_vert && mb_x == 0 { return false; }
-    if !is_vert && mb_y == 0 { return false; }
     let q_idx = mb_y * mb_w + mb_x;
-    let p_idx = if is_vert { q_idx - 1 } else { q_idx - mb_w };
-    guard q_idx < mb_info.len && p_idx >= 0 && p_idx < mb_info.len else { return false; }
+    guard q_idx >= 0 && q_idx < mb_info.len else { return false; }
     let qm = mb_info[q_idx];
     if qm.disable_idc == 1 { return false; }
+    if edge_idx > 0 { return !((edge_idx & 1) != 0 && qm.transform_8x8); }
+    if (is_vert && mb_x == 0) || (!is_vert && mb_y == 0) { return false; }
+    let p_idx = if is_vert { q_idx - 1 } else { q_idx - mb_w };
+    guard p_idx >= 0 && p_idx < mb_info.len else { return false; }
     if qm.disable_idc == 2 && qm.slice_id != mb_info[p_idx].slice_id { return false; }
     return true;
 }

@@ -505,14 +505,16 @@ fn h264_b_temporal_block(
 ) -> H264Mv, H264Mv {
     let col_slot = if dpb.l1_len > 0 { dpb.l1_list[0] } else { -1 };
     let cm = h264_dpb_col_mv_at(dpb, col_slot, col_gx, col_gy);
-    if col_slot < 0 || cm.ref_uid < 0 {
+    let col_s: i64 = col_slot;
+    if col_s < 0 || col_s >= dpb.num_slots || col_s >= 17 || cm.ref_uid < 0 {
         return H264Mv { x: 0, y: 0, ref_idx: 0, ref_id: -1 }, H264Mv { x: 0, y: 0, ref_idx: 0, ref_id: -1 };
     }
     let r0 = h264_b_temporal_find_l0(dpb, cm.ref_uid);
     let r0_slot = dpb.l0_list[r0];
-    let poc_col = dpb.slots[col_slot].poc;
-    let poc_0 = if r0_slot >= 0 { dpb.slots[r0_slot].poc } else { cm.ref_poc };
-    if (r0_slot >= 0 && dpb.slots[r0_slot].is_long) || poc_col == poc_0 {
+    let r0_s: i64 = r0_slot;
+    let poc_col = dpb.slots[col_s].poc;
+    let poc_0 = if r0_s >= 0 && r0_s < 17 { dpb.slots[r0_s].poc } else { cm.ref_poc };
+    if dpb.slots[col_s].is_long || poc_col == poc_0 {
         return H264Mv { x: cm.x, y: cm.y, ref_idx: r0, ref_id: -1 }, H264Mv { x: 0, y: 0, ref_idx: 0, ref_id: -1 };
     }
 

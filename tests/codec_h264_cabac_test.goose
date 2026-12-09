@@ -15,8 +15,8 @@ struct TestCabacEnc {
     first_flag: bool    = true,
     buf:        u32     = 0,
     buf_bits:   i32     = 0,
-    state:      u8[276] = [0; 276],
-    mps:        u8[276] = [0; 276],
+    state:      u8[436] = [0; 436],
+    mps:        u8[436] = [0; 436],
 }
 
 fn enc_put_bit(e: TestCabacEnc&, dst: u8[>..]&, bit: u32) {
@@ -157,6 +157,10 @@ fn test_context_init() {
     kometa_video::h264_cabac_init_contexts(c, kometa_video::H264_SLICE_P, 2, 0);
     // ctxIdx 11: pb2 m=29, n=16, qp=0 -> pre=16 -> state=47, mps=0
     assert(c.state[11] == 47 && c.mps[11] == 0);
+
+    // ctxIdx 399 (transform_size_8x8_flag): I m=31, n=21, qp=23 -> ((31*23)>>4)+21 = 44+21 = 65 -> state=1, mps=1
+    kometa_video::h264_cabac_init_contexts(c, kometa_video::H264_SLICE_I, 0, 23);
+    assert(c.state[399] == 1 && c.mps[399] == 1);
 }
 
 fn test_cabac_roundtrip() {
