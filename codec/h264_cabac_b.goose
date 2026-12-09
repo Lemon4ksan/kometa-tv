@@ -269,11 +269,16 @@ fn h264_cabac_b_init_direct_8x8(
     direct_8x8_inf: bool,
     mv_l1:          H264Mv[:],
 ) -> bool {
+    guard sub_types.len >= 4 else { return false; }
     var has_dir = false;
+    var all_dir = true;
     for sb in 4 {
-        if sub_types[sb] == 0 { has_dir = true; }
+        if sub_types[sb] == 0 { has_dir = true; } else { all_dir = false; }
     }
     if !has_dir { return true; }
+    if all_dir {
+        return h264_b_direct_mb(ctx, dpb, pps, sh, cur_poc, mb_x, mb_y, slice_id, direct_8x8_inf, mv_l1);
+    }
     let sbase = if sh.direct_spatial_mv_pred {
         h264_b_spatial_direct_base(ctx, ctx.mv_grid[..], mv_l1, mb_x, mb_y, slice_id)
     } else {
@@ -535,7 +540,7 @@ fn h264_decode_cabac_b_slice(
     let total_mb = ctx.mb_w * ctx.mb_h;
     var mb_addr = sh.first_mb_in_slice;
     guard mb_addr >= 0 && mb_addr < total_mb else { return false; }
-    if mb_addr == 0 || cc.mb_w != ctx.mb_w || cc.mb_h != ctx.mb_h {
+    if mb_addr == 0 || cc.mb_w != ctx.mb_w || cc.mb_h != ctx.mb_h || cc.has_l1.len == 0 {
         if !h264_cabac_ctx_prepare(cc, ctx.mb_w, ctx.mb_h) { return false; }
     }
     cc.prev_qp_delta_nz = false;

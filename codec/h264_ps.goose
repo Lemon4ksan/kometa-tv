@@ -697,6 +697,14 @@ fn h264_parse_weight_entry(
     return wp;
 }
 
+fn h264_weight_is_identity(wp: H264WeightParam, def_lw: i16, def_cw: i16, chroma_present: bool) -> bool {
+    if wp.luma_w != def_lw || wp.luma_o != 0 { return false; }
+    if chroma_present && (wp.cb_w != def_cw || wp.cb_o != 0 || wp.cr_w != def_cw || wp.cr_o != 0) {
+        return false;
+    }
+    return true;
+}
+
 fn h264_parse_weight_list(
     br:             H264BitReader&,
     rbsp:           const u8[:],
@@ -705,11 +713,14 @@ fn h264_parse_weight_list(
     def_cw:         i16,
     chroma_present: bool,
     out:            H264WeightParam[:],
-) {
+) -> bool {
+    var all_id = true;
     for i in ref_cnt {
         let wp = h264_parse_weight_entry(br, rbsp, def_lw, def_cw, chroma_present);
         if i < out.len { out[i] = wp; }
+        if !h264_weight_is_identity(wp, def_lw, def_cw, chroma_present) { all_id = false; }
     }
+    return all_id;
 }
 
 fn h264_parse_pred_weight_table(
@@ -722,15 +733,16 @@ fn h264_parse_pred_weight_table(
     var cwd: i32 = 0;
     if chroma_present { cwd = h264_br_read_ue(br, rbsp) as! i32; }
     guard lwd >= 0 && lwd <= 7 && cwd >= 0 && cwd <= 7 else { return false; }
-    hdr.has_explicit_weights = true;
     hdr.luma_log2_denom = lwd;
     hdr.chroma_log2_denom = cwd;
     let def_lw = ((1 as! i32) << (lwd as! u32)) as! i16;
     let def_cw = ((1 as! i32) << (cwd as! u32)) as! i16;
-    h264_parse_weight_list(br, rbsp, hdr.num_ref_l0_active, def_lw, def_cw, chroma_present, hdr.l0_weights[..]);
+    let l0_id = h264_parse_weight_list(br, rbsp, hdr.num_ref_l0_active, def_lw, def_cw, chroma_present, hdr.l0_weights[..]);
+    var l1_id = true;
     if hdr.slice_type == H264_SLICE_B {
-        h264_parse_weight_list(br, rbsp, hdr.num_ref_l1_active, def_lw, def_cw, chroma_present, hdr.l1_weights[..]);
+        l1_id = h264_parse_weight_list(br, rbsp, hdr.num_ref_l1_active, def_lw, def_cw, chroma_present, hdr.l1_weights[..]);
     }
+    hdr.has_explicit_weights = !(l0_id && l1_id);
     return !br.overread;
 }
 

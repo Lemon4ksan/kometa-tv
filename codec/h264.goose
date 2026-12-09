@@ -19,6 +19,7 @@ root struct H264Decoder {
     mbs_done:       i64          = 0,
     mv_l1_grid:     H264Mv[>..]  = [],
     has_b_slice:    bool         = false,
+    l1_ready:       bool         = false,
     reorder_limit:  i32          = 0,
 }
 
@@ -39,6 +40,7 @@ fn h264_init(dec: H264Decoder&, dpb: H264Dpb&) {
     dec.mbs_done = 0;
     dec.mv_l1_grid.clear();
     dec.has_b_slice = false;
+    dec.l1_ready = false;
     dec.reorder_limit = 0;
 }
 
@@ -80,6 +82,19 @@ fn h264_sps_reorder_limit(sps: const H264Sps&) -> i32 {
     return if sps.max_num_ref_frames > 0 { sps.max_num_ref_frames } else { 2 };
 }
 
+fn h264_prepare_mv_l1_grid(dec: H264Decoder&, n4: i64) {
+    guard n4 >= 0 else { return; }
+    if dec.l1_ready && dec.mv_l1_grid.len == n4 { return; }
+    let z = H264Mv {};
+    if dec.mv_l1_grid.len == n4 {
+        for i in n4 { dec.mv_l1_grid[i] = z; }
+    } else {
+        dec.mv_l1_grid.resize(0);
+        dec.mv_l1_grid.resize(n4, z);
+    }
+    dec.l1_ready = true;
+}
+
 fn h264_begin_picture(
     dec: H264Decoder&,
     dpb: H264Dpb&,
@@ -91,12 +106,10 @@ fn h264_begin_picture(
     if !h264_dpb_configure(dpb, sps.mb_width, sps.mb_height, sps.max_num_ref_frames) {
         return VideoError.InvalidDimensions;
     }
-    let n4 = sps.mb_width * sps.mb_height * 16;
-    dec.mv_l1_grid.resize(0);
-    dec.mv_l1_grid.resize(n4, H264Mv {});
     dec.in_frame = true;
     dec.frame_keyframe = sh.is_idr;
     dec.has_b_slice = false;
+    dec.l1_ready = false;
     dec.reorder_limit = h264_sps_reorder_limit(sps);
     dec.frame_poc = h264_calc_poc(dpb, sps, sh);
     dec.mbs_done = 0;
@@ -116,6 +129,7 @@ fn h264_dispatch_slice(
     var slice_ok = false;
     if sh.slice_type == H264_SLICE_B {
         if !pps.entropy_coding_mode { return false; }
+        h264_prepare_mv_l1_grid(dec, sps.mb_width * sps.mb_height * 16);
         dec.has_b_slice = true;
         var cabac = H264Cabac {};
         var cc = H264CabacMbCtx {};

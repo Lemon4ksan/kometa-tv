@@ -37,7 +37,7 @@ fn h264_deblock_tap_normal(
     tc0:     i32,
     is_luma: bool,
 ) {
-    guard edge >= 3 * step && edge + 2 * step < plane.len else { return; }
+    guard step > 0 && edge >= 3 * step && edge + 2 * step < plane.len else { return; }
     let p2_u = plane[edge - 3 * step];
     let p1_u = plane[edge - 2 * step];
     let p0_u = plane[edge - step];
@@ -108,7 +108,7 @@ fn h264_deblock_tap_strong(
     beta:    i32,
     is_luma: bool,
 ) {
-    guard edge >= 4 * step && edge + 3 * step < plane.len else { return; }
+    guard step > 0 && edge >= 4 * step && edge + 3 * step < plane.len else { return; }
     let p0_u = plane[edge - step];
     let q0_u = plane[edge];
     let p1_u = plane[edge - 2 * step];
@@ -239,7 +239,7 @@ fn h264_edge_inter_bs(
     let s4 = mb_w * 4;
     let q_mvi = q_gy * s4 + q_gx;
     let p_mvi = p_gy * s4 + p_gx;
-    guard q_mvi < mv_grid.len && p_mvi >= 0 && p_mvi < mv_grid.len else { return 0; }
+    guard q_mvi >= 0 && q_mvi < mv_grid.len && p_mvi >= 0 && p_mvi < mv_grid.len else { return 0; }
     if use_l1 && q_mvi < mv_l1.len && p_mvi < mv_l1.len {
         return if h264_mv_pair_differs(mv_grid[p_mvi], mv_l1[p_mvi], mv_grid[q_mvi], mv_l1[q_mvi]) { 1 } else { 0 };
     }
@@ -248,6 +248,21 @@ fn h264_edge_inter_bs(
 
 // Computes boundary strength bS (0..4) for segment `seg` (0..3) of edge `edge_idx` (0..3).
 // For vertical edges (`is_vert=true`), edge `edge_idx` sits at column `bx=edge_idx`, row `by=seg`.
+fn h264_edge_intra_bs(edge_idx: i64) -> i32 {
+    return if edge_idx == 0 { 4 } else { 3 };
+}
+
+fn h264_edge_bs_coords(mb_x: i64, mb_y: i64, edge_idx: i64, seg: i64, is_vert: bool) -> i64, i64, i64, i64 {
+    if is_vert {
+        let qx = mb_x * 4 + edge_idx;
+        let qy = mb_y * 4 + seg;
+        return qx, qy, qx - 1, qy;
+    }
+    let qx = mb_x * 4 + seg;
+    let qy = mb_y * 4 + edge_idx;
+    return qx, qy, qx, qy - 1;
+}
+
 fn h264_edge_bs_ex(
     mb_x:     i64,
     mb_y:     i64,
@@ -260,19 +275,15 @@ fn h264_edge_bs_ex(
     mv_l1:    const H264Mv[:],
     use_l1:   bool,
 ) -> i32 {
-    let q_bx = if is_vert { edge_idx } else { seg };
-    let q_by = if is_vert { seg } else { edge_idx };
-    let q_gx = mb_x * 4 + q_bx;
-    let q_gy = mb_y * 4 + q_by;
-    let p_gx = if is_vert { q_gx - 1 } else { q_gx };
-    let p_gy = if is_vert { q_gy } else { q_gy - 1 };
+    let q_gx, q_gy, p_gx, p_gy = h264_edge_bs_coords(mb_x, mb_y, edge_idx, seg, is_vert);
+    if p_gx < 0 || p_gy < 0 { return 0; }
     let q_mb_idx = mb_y * mb_w + mb_x;
-    let p_mb_idx = (p_gy / 4) * mb_w + (p_gx / 4);
-    guard q_mb_idx < mb_info.len && p_mb_idx >= 0 && p_mb_idx < mb_info.len else { return 0; }
+    let p_mb_idx = (p_gy >> 2) * mb_w + (p_gx >> 2);
+    guard q_mb_idx >= 0 && q_mb_idx < mb_info.len && p_mb_idx >= 0 && p_mb_idx < mb_info.len else { return 0; }
 
     let qm = mb_info[q_mb_idx];
     let pm = mb_info[p_mb_idx];
-    if qm.is_intra || pm.is_intra { return if edge_idx == 0 { 4 } else { 3 }; }
+    if qm.is_intra || pm.is_intra { return h264_edge_intra_bs(edge_idx); }
     return h264_edge_inter_bs(pm, qm, q_gx, q_gy, p_gx, p_gy, mb_w, mv_grid, mv_l1, use_l1);
 }
 
@@ -289,6 +300,55 @@ fn h264_edge_bs(
     return h264_edge_bs_ex(mb_x, mb_y, edge_idx, seg, is_vert, mb_w, mb_info, mv_grid, mv_grid, false);
 }
 
+fn h264_edge_bs_axis(
+    pm:      H264MbDeblockInfo,
+    qm:      H264MbDeblockInfo,
+    qx0:     i64,
+    qy0:     i64,
+    sx:      i64,
+    sy:      i64,
+    dx:      i64,
+    dy:      i64,
+    mb_w:    i64,
+    mv_grid: const H264Mv[:],
+    mv_l1:   const H264Mv[:],
+    use_l1:  bool,
+    bs_out:  i32[:],
+) {
+    guard bs_out.len >= 4 else { return; }
+    for seg in 4 {
+        let q_gx = qx0 + seg * sx;
+        let q_gy = qy0 + seg * sy;
+        bs_out[seg] = h264_edge_inter_bs(pm, qm, q_gx, q_gy, q_gx + dx, q_gy + dy, mb_w, mv_grid, mv_l1, use_l1);
+    }
+}
+
+fn h264_edge_bs_pair(
+    pm:       H264MbDeblockInfo,
+    qm:       H264MbDeblockInfo,
+    mb_x:     i64,
+    mb_y:     i64,
+    edge_idx: i64,
+    is_vert:  bool,
+    mb_w:     i64,
+    mv_grid:  const H264Mv[:],
+    mv_l1:    const H264Mv[:],
+    use_l1:   bool,
+    bs_out:   i32[:],
+) {
+    guard bs_out.len >= 4 else { return; }
+    if qm.is_intra || pm.is_intra {
+        let iv = h264_edge_intra_bs(edge_idx);
+        for seg in 4 { bs_out[seg] = iv; }
+        return;
+    }
+    if is_vert {
+        h264_edge_bs_axis(pm, qm, mb_x * 4 + edge_idx, mb_y * 4, 0, 1, -1, 0, mb_w, mv_grid, mv_l1, use_l1, bs_out);
+        return;
+    }
+    h264_edge_bs_axis(pm, qm, mb_x * 4, mb_y * 4 + edge_idx, 1, 0, 0, -1, mb_w, mv_grid, mv_l1, use_l1, bs_out);
+}
+
 fn h264_edge_bs_array(
     mb_x:     i64,
     mb_y:     i64,
@@ -302,9 +362,19 @@ fn h264_edge_bs_array(
     bs_out:   i32[:],
 ) {
     guard bs_out.len >= 4 else { return; }
-    for seg in 4 {
-        bs_out[seg] = h264_edge_bs_ex(mb_x, mb_y, edge_idx, seg, is_vert, mb_w, mb_info, mv_grid, mv_l1, use_l1);
+    let p_gx0 = mb_x * 4 + (if is_vert { edge_idx - 1 } else { 0 });
+    let p_gy0 = mb_y * 4 + (if is_vert { 0 } else { edge_idx - 1 });
+    if p_gx0 < 0 || p_gy0 < 0 {
+        for seg in 4 { bs_out[seg] = 0; }
+        return;
     }
+    let q_idx = mb_y * mb_w + mb_x;
+    let p_idx = (p_gy0 >> 2) * mb_w + (p_gx0 >> 2);
+    guard q_idx >= 0 && q_idx < mb_info.len && p_idx >= 0 && p_idx < mb_info.len else {
+        for seg in 4 { bs_out[seg] = 0; }
+        return;
+    }
+    h264_edge_bs_pair(mb_info[p_idx], mb_info[q_idx], mb_x, mb_y, edge_idx, is_vert, mb_w, mv_grid, mv_l1, use_l1, bs_out);
 }
 
 fn h264_edge_enabled(
@@ -379,12 +449,13 @@ fn h264_deblock_mb_edge(
     if !h264_edge_enabled(mb_x, mb_y, edge, is_vert, mb_w, mb_info) { return; }
     let q_idx = mb_y * mb_w + mb_x;
     let p_idx = if edge > 0 { q_idx } else if is_vert { q_idx - 1 } else { q_idx - mb_w };
-    guard q_idx < mb_info.len && p_idx >= 0 && p_idx < mb_info.len else { return; }
+    guard q_idx >= 0 && q_idx < mb_info.len && p_idx >= 0 && p_idx < mb_info.len else { return; }
 
     let qm = mb_info[q_idx];
     let pm = mb_info[p_idx];
     var bs: i32[4] = [0; 4];
-    h264_edge_bs_array(mb_x, mb_y, edge, is_vert, mb_w, mb_info, mv_grid, mv_l1, use_l1, bs[..]);
+    h264_edge_bs_pair(pm, qm, mb_x, mb_y, edge, is_vert, mb_w, mv_grid, mv_l1, use_l1, bs[..]);
+    if (bs[0] | bs[1] | bs[2] | bs[3]) == 0 { return; }
 
     let y_edge, y_step, y_along = h264_edge_geom(mb_x, mb_y, edge * 4, 16, y_str, is_vert);
     let pm_qy: i32 = pm.qp_y;
@@ -456,6 +527,9 @@ fn h264_deblock_frame_b(
     mv_grid: const H264Mv[:],
     mv_l1:   const H264Mv[:],
 ) {
+    guard mb_w > 0 && mb_h > 0 && mb_info.len >= mb_w * mb_h && mv_grid.len >= mb_w * mb_h * 16 && mv_l1.len >= mb_w * mb_h * 16 else {
+        return;
+    }
     for mb_y in mb_h {
         for mb_x in mb_w {
             h264_deblock_mb_pass_ex(

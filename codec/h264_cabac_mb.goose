@@ -793,7 +793,7 @@ fn h264_decode_cabac_ip_slice(
     var mb_addr = sh.first_mb_in_slice;
     guard mb_addr >= 0 && mb_addr < total_mb else { return false; }
     if mb_addr == 0 || cc.mb_w != ctx.mb_w || cc.mb_h != ctx.mb_h {
-        if !h264_cabac_ctx_prepare(cc, ctx.mb_w, ctx.mb_h) { return false; }
+        if !h264_cabac_ctx_prepare_ex(cc, ctx.mb_w, ctx.mb_h, false) { return false; }
     }
     cc.prev_qp_delta_nz = false;
     if !h264_cabac_init(c, rbsp, br.bit_pos >> 3, sh.slice_type, sh.cabac_init_idc, sh.slice_qp_y) { return false; }

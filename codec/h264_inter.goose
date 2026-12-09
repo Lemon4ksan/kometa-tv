@@ -37,6 +37,49 @@ fn h264_clamp_coord(v: i64, limit: i64) -> i64 {
     return v;
 }
 
+fn h264_mc_valid_args(
+    dst:       const u8[:],
+    dst_off:   i64,
+    dst_str:   i64,
+    ref_plane: const u8[:],
+    ref_w:     i64,
+    ref_h:     i64,
+    ref_str:   i64,
+    w:         i64,
+    h:         i64,
+    min_dim:   i64,
+    max_dim:   i64,
+) -> bool {
+    guard w >= min_dim && w <= max_dim && h >= min_dim && h <= max_dim else { return false; }
+    guard dst_off >= 0 && dst_str >= w && dst_off + (h - 1) * dst_str + w <= dst.len else { return false; }
+    guard ref_w > 0 && ref_h > 0 && ref_str >= ref_w && (ref_h - 1) * ref_str + ref_w <= ref_plane.len else {
+        return false;
+    }
+    return true;
+}
+
+fn h264_mc_copy_plane_inbounds(
+    dst:     u8[:],
+    dst_off: i64,
+    dst_str: i64,
+    src:     const u8[:],
+    src_off: i64,
+    src_str: i64,
+    w:       i64,
+    h:       i64,
+) {
+    guard w >= 1 && h >= 1 && dst_off >= 0 && src_off >= 0 && dst_str >= w && src_str >= w else { return; }
+    guard dst_off + (h - 1) * dst_str + w <= dst.len else { return; }
+    guard src_off + (h - 1) * src_str + w <= src.len else { return; }
+    for r in h {
+        let doff = dst_off + r * dst_str;
+        let soff = src_off + r * src_str;
+        let drow = dst[doff..(doff + w)];
+        let srow = src[soff..(soff + w)];
+        for c in w { drow[c] = srow[c]; }
+    }
+}
+
 // Reads a clamped `(w + 5) x (h + 5)` integer reference luma patch centered at `(ix - 2, iy - 2)`.
 fn h264_load_luma_ref_patch(
     ref_plane: const u8[:],
@@ -54,97 +97,325 @@ fn h264_load_luma_ref_patch(
     guard ref_w > 0 && ref_h > 0 && ref_str >= ref_w && (ref_h - 1) * ref_str + ref_w <= ref_plane.len else { return; }
     guard pw * ph <= patch.len else { return; }
     for pr in ph {
-        let sy = h264_clamp_coord(iy + pr - 2, ref_h);
-        let srow = sy * ref_str;
-        let drow = pr * pw;
+        let sy_raw = iy + pr - 2;
+        let sy = if sy_raw < 0 { 0 } else if sy_raw >= ref_h { ref_h - 1 } else { sy_raw };
+        let srow = ref_plane[(sy * ref_str)..(sy * ref_str + ref_w)];
+        let drow = patch[(pr * pw)..(pr * pw + pw)];
         for pc in pw {
-            let sx = h264_clamp_coord(ix + pc - 2, ref_w);
-            patch[drow + pc] = ref_plane[srow + sx];
+            let sx_raw = ix + pc - 2;
+            let sx = if sx_raw < 0 { 0 } else if sx_raw >= ref_w { ref_w - 1 } else { sx_raw };
+            drow[pc] = srow[sx];
         }
     }
 }
 
-// Horizontal 6-tap `[1, -5, 20, 20, -5, 1]` at unrounded precision around patch sample `(r, c)`.
-fn h264_tap6_h_raw(patch: const u8[:], pw: i64, r: i64, c: i64) -> i32 {
-    let p = r * pw + c;
-    let a: i32 = patch[p - 2];
-    let b: i32 = patch[p - 1];
-    let d: i32 = patch[p];
-    let e: i32 = patch[p + 1];
-    let f: i32 = patch[p + 2];
-    let g: i32 = patch[p + 3];
-    return a - 5 * b + 20 * d + 20 * e - 5 * f + g;
+fn h264_avg2_row(drow: u8[:], a: const u8[:], b: const u8[:], w: i64) {
+    guard w >= 1 && drow.len >= w && a.len >= w && b.len >= w else { return; }
+    for c in w { drow[c] = avg2_u8(a[c], b[c]); }
 }
 
-// Vertical 6-tap `[1, -5, 20, 20, -5, 1]` at unrounded precision around patch sample `(r, c)`.
-fn h264_tap6_v_raw(patch: const u8[:], pw: i64, r: i64, c: i64) -> i32 {
-    let p = r * pw + c;
-    let a: i32 = patch[p - 2 * pw];
-    let b: i32 = patch[p - pw];
-    let d: i32 = patch[p];
-    let e: i32 = patch[p + pw];
-    let f: i32 = patch[p + 2 * pw];
-    let g: i32 = patch[p + 3 * pw];
-    return a - 5 * b + 20 * d + 20 * e - 5 * f + g;
+inline fn h264_tap6_i32(p0: i32, p1: i32, p2: i32, p3: i32, p4: i32, p5: i32) -> i32 {
+    return p0 - 5 * p1 + 20 * p2 + 20 * p3 - 5 * p4 + p5;
 }
 
-fn h264_round_h(patch: const u8[:], pw: i64, r: i64, c: i64) -> u8 {
-    return clamp_u8((h264_tap6_h_raw(patch, pw, r, c) + 16) >> 5);
+fn h264_luma_h_tap_row(out: u8[:], srow: const u8[:], w: i64) {
+    guard w >= 1 && out.len >= w && srow.len >= w + 5 else { return; }
+    for c in w {
+        let p0: i32 = srow[c];
+        let p1: i32 = srow[c + 1];
+        let p2: i32 = srow[c + 2];
+        let p3: i32 = srow[c + 3];
+        let p4: i32 = srow[c + 4];
+        let p5: i32 = srow[c + 5];
+        out[c] = clamp_u8((h264_tap6_i32(p0, p1, p2, p3, p4, p5) + 16) >> 5);
+    }
 }
 
-fn h264_round_v(patch: const u8[:], pw: i64, r: i64, c: i64) -> u8 {
-    return clamp_u8((h264_tap6_v_raw(patch, pw, r, c) + 16) >> 5);
+fn h264_luma_v_tap_row(
+    out: u8[:],
+    s0:  const u8[:],
+    s1:  const u8[:],
+    s2:  const u8[:],
+    s3:  const u8[:],
+    s4:  const u8[:],
+    s5:  const u8[:],
+    w:   i64,
+) {
+    guard w >= 1 && out.len >= w && s0.len >= w && s1.len >= w && s2.len >= w else { return; }
+    guard s3.len >= w && s4.len >= w && s5.len >= w else { return; }
+    for c in w {
+        let p0: i32 = s0[c];
+        let p1: i32 = s1[c];
+        let p2: i32 = s2[c];
+        let p3: i32 = s3[c];
+        let p4: i32 = s4[c];
+        let p5: i32 = s5[c];
+        out[c] = clamp_u8((h264_tap6_i32(p0, p1, p2, p3, p4, p5) + 16) >> 5);
+    }
 }
 
-fn h264_round_j(patch: const u8[:], pw: i64, r: i64, c: i64) -> u8 {
-    let h_m2 = h264_tap6_h_raw(patch, pw, r - 2, c);
-    let h_m1 = h264_tap6_h_raw(patch, pw, r - 1, c);
-    let h_0 = h264_tap6_h_raw(patch, pw, r, c);
-    let h_p1 = h264_tap6_h_raw(patch, pw, r + 1, c);
-    let h_p2 = h264_tap6_h_raw(patch, pw, r + 2, c);
-    let h_p3 = h264_tap6_h_raw(patch, pw, r + 3, c);
-    let sum = h_m2 - 5 * h_m1 + 20 * h_0 + 20 * h_p1 - 5 * h_p2 + h_p3;
-    return clamp_u8((sum + 512) >> 10);
+fn h264_mc_luma_h(
+    dst:     u8[:],
+    dst_off: i64,
+    dst_str: i64,
+    src:     const u8[:],
+    s_base:  i64,
+    src_str: i64,
+    w:       i64,
+    h:       i64,
+    dx:      i64,
+) {
+    guard w >= 1 && w <= 16 && h >= 1 && dst_off >= 0 && s_base >= 0 else { return; }
+    guard dst_str >= w && src_str >= w + 5 else { return; }
+    guard dst_off + (h - 1) * dst_str + w <= dst.len && s_base + (h - 1) * src_str + w + 5 <= src.len else {
+        return;
+    }
+    var tmp: u8[16] = [0; 16];
+    let int_off: i64 = if dx == 1 { 2 } else { 3 };
+    for r in h {
+        let doff = dst_off + r * dst_str;
+        let soff = s_base + r * src_str;
+        let drow = dst[doff..(doff + w)];
+        let srow = src[soff..(soff + w + 5)];
+        if dx == 2 {
+            h264_luma_h_tap_row(drow, srow, w);
+        } else {
+            h264_luma_h_tap_row(tmp[..], srow, w);
+            h264_avg2_row(drow, srow[int_off..(int_off + w)], tmp[..], w);
+        }
+    }
 }
 
-fn h264_subpel_hv_line(patch: const u8[:], pw: i64, pr: i64, pc: i64, frac: i64, is_vert: bool) -> u8 {
-    let half = if is_vert { h264_round_v(patch, pw, pr, pc) } else { h264_round_h(patch, pw, pr, pc) };
-    if frac == 2 { return half; }
-    let int_px = if frac == 1 {
-        patch[pr * pw + pc]
-    } else if is_vert {
-        patch[(pr + 1) * pw + pc]
-    } else {
-        patch[pr * pw + pc + 1]
-    };
-    return avg2_u8(int_px, half);
+fn h264_mc_luma_v(
+    dst:     u8[:],
+    dst_off: i64,
+    dst_str: i64,
+    src:     const u8[:],
+    s_base:  i64,
+    src_str: i64,
+    w:       i64,
+    h:       i64,
+    dy:      i64,
+) {
+    guard w >= 1 && w <= 16 && h >= 1 && dst_off >= 0 && s_base >= 0 else { return; }
+    guard dst_str >= w && src_str >= w else { return; }
+    guard dst_off + (h - 1) * dst_str + w <= dst.len && s_base + (h + 4) * src_str + w <= src.len else {
+        return;
+    }
+    var tmp: u8[16] = [0; 16];
+    for r in h {
+        let doff = dst_off + r * dst_str;
+        let ro = s_base + r * src_str;
+        let drow = dst[doff..(doff + w)];
+        let s2 = src[(ro + 2 * src_str)..(ro + 2 * src_str + w)];
+        let s3 = src[(ro + 3 * src_str)..(ro + 3 * src_str + w)];
+        if dy == 2 {
+            h264_luma_v_tap_row(drow, src[ro..(ro + w)], src[(ro + src_str)..(ro + src_str + w)], s2, s3, src[(ro + 4 * src_str)..(ro + 4 * src_str + w)], src[(ro + 5 * src_str)..(ro + 5 * src_str + w)], w);
+        } else {
+            h264_luma_v_tap_row(tmp[..], src[ro..(ro + w)], src[(ro + src_str)..(ro + src_str + w)], s2, s3, src[(ro + 4 * src_str)..(ro + 4 * src_str + w)], src[(ro + 5 * src_str)..(ro + 5 * src_str + w)], w);
+            h264_avg2_row(drow, if dy == 1 { s2 } else { s3 }, tmp[..], w);
+        }
+    }
 }
 
-fn h264_subpel_diag(patch: const u8[:], pw: i64, pr: i64, pc: i64, dx: i64, dy: i64) -> u8 {
+fn h264_luma_fill_h_raw(src: const u8[:], s_base: i64, src_str: i64, w: i64, h: i64, h_raw: i32[:]) {
+    guard w >= 1 && w <= 16 && h >= 1 && h <= 16 && s_base >= 0 && src_str >= w + 5 else { return; }
+    guard s_base + (h + 4) * src_str + w + 5 <= src.len && (h + 5) * w <= h_raw.len else { return; }
+    for rr in (h + 5) {
+        let srow = src[(s_base + rr * src_str)..(s_base + rr * src_str + w + 5)];
+        let hrow = h_raw[(rr * w)..(rr * w + w)];
+        for c in w {
+            let p0: i32 = srow[c];
+            let p1: i32 = srow[c + 1];
+            let p2: i32 = srow[c + 2];
+            let p3: i32 = srow[c + 3];
+            let p4: i32 = srow[c + 4];
+            let p5: i32 = srow[c + 5];
+            hrow[c] = h264_tap6_i32(p0, p1, p2, p3, p4, p5);
+        }
+    }
+}
+
+fn h264_luma_2d_j_row(
+    out: u8[:],
+    h0:  const i32[:],
+    h1:  const i32[:],
+    h2:  const i32[:],
+    h3:  const i32[:],
+    h4:  const i32[:],
+    h5:  const i32[:],
+    w:   i64,
+) {
+    guard w >= 1 && out.len >= w && h0.len >= w && h1.len >= w && h2.len >= w else { return; }
+    guard h3.len >= w && h4.len >= w && h5.len >= w else { return; }
+    for c in w {
+        let sum = h264_tap6_i32(h0[c], h1[c], h2[c], h3[c], h4[c], h5[c]);
+        out[c] = clamp_u8((sum + 512) >> 10);
+    }
+}
+
+fn h264_luma_2d_avg_h_row(drow: u8[:], jrow: const u8[:], hrow: const i32[:], w: i64) {
+    guard w >= 1 && drow.len >= w && jrow.len >= w && hrow.len >= w else { return; }
+    for c in w { drow[c] = avg2_u8(jrow[c], clamp_u8((hrow[c] + 16) >> 5)); }
+}
+
+fn h264_mc_luma_2d_j_step(
+    drow:    u8[:],
+    src:     const u8[:],
+    ro:      i64,
+    src_str: i64,
+    h_raw:   const i32[:],
+    r:       i64,
+    w:       i64,
+    dx:      i64,
+    dy:      i64,
+) {
+    let vo = ro + (if dx == 1 { 2 } else { 3 });
+    guard w >= 1 && drow.len >= w && vo >= 0 && vo + 5 * src_str + w <= src.len else { return; }
+    guard (r + 5) * w + w <= h_raw.len else { return; }
+    let h0 = h_raw[(r * w)..(r * w + w)];
+    let h1 = h_raw[((r + 1) * w)..((r + 1) * w + w)];
+    let h2 = h_raw[((r + 2) * w)..((r + 2) * w + w)];
+    let h3 = h_raw[((r + 3) * w)..((r + 3) * w + w)];
+    let h4 = h_raw[((r + 4) * w)..((r + 4) * w + w)];
+    let h5 = h_raw[((r + 5) * w)..((r + 5) * w + w)];
+    if dx == 2 && dy == 2 {
+        h264_luma_2d_j_row(drow, h0, h1, h2, h3, h4, h5, w);
+        return;
+    }
+    var jtmp: u8[16] = [0; 16];
+    h264_luma_2d_j_row(jtmp[..], h0, h1, h2, h3, h4, h5, w);
     if dy == 2 {
-        let j = h264_round_j(patch, pw, pr, pc);
-        if dx == 2 { return j; }
-        let hm = if dx == 1 { h264_round_v(patch, pw, pr, pc) } else { h264_round_v(patch, pw, pr, pc + 1) };
-        return avg2_u8(j, hm);
+        var vtmp: u8[16] = [0; 16];
+        h264_luma_v_tap_row(vtmp[..], src[vo..(vo + w)], src[(vo + src_str)..(vo + src_str + w)], src[(vo + 2 * src_str)..(vo + 2 * src_str + w)], src[(vo + 3 * src_str)..(vo + 3 * src_str + w)], src[(vo + 4 * src_str)..(vo + 4 * src_str + w)], src[(vo + 5 * src_str)..(vo + 5 * src_str + w)], w);
+        h264_avg2_row(drow, jtmp[..], vtmp[..], w);
+    } else {
+        h264_luma_2d_avg_h_row(drow, jtmp[..], if dy == 1 { h2 } else { h3 }, w);
     }
-    if dx == 2 {
-        let j = h264_round_j(patch, pw, pr, pc);
-        let bs = if dy == 1 { h264_round_h(patch, pw, pr, pc) } else { h264_round_h(patch, pw, pr + 1, pc) };
-        return avg2_u8(j, bs);
-    }
-    // Corner quarter-pel positions: (1,1)=e, (3,1)=g, (1,3)=p, (3,3)=r.
-    let hr = if dy == 1 { pr } else { pr + 1 };
-    let vc = if dx == 1 { pc } else { pc + 1 };
-    return avg2_u8(h264_round_h(patch, pw, hr, pc), h264_round_v(patch, pw, pr, vc));
 }
 
-fn h264_luma_subpel_sample(patch: const u8[:], pw: i64, y: i64, x: i64, dx: i64, dy: i64) -> u8 {
-    let pr = y + 2;
-    let pc = x + 2;
-    if dx == 0 && dy == 0 { return patch[pr * pw + pc]; }
-    if dy == 0 { return h264_subpel_hv_line(patch, pw, pr, pc, dx, false); }
-    if dx == 0 { return h264_subpel_hv_line(patch, pw, pr, pc, dy, true); }
-    return h264_subpel_diag(patch, pw, pr, pc, dx, dy);
+fn h264_mc_luma_2d_j(
+    dst:     u8[:],
+    dst_off: i64,
+    dst_str: i64,
+    src:     const u8[:],
+    s_base:  i64,
+    src_str: i64,
+    w:       i64,
+    h:       i64,
+    dx:      i64,
+    dy:      i64,
+) {
+    guard w >= 1 && w <= 16 && h >= 1 && h <= 16 && dst_off >= 0 && s_base >= 0 else { return; }
+    guard dst_str >= w && src_str >= w + 5 else { return; }
+    guard dst_off + (h - 1) * dst_str + w <= dst.len && s_base + (h + 4) * src_str + w + 5 <= src.len else {
+        return;
+    }
+    var h_raw: i32[336] = [0; 336];
+    h264_luma_fill_h_raw(src, s_base, src_str, w, h, h_raw[..]);
+    for r in h {
+        let doff = dst_off + r * dst_str;
+        let ro = s_base + r * src_str;
+        h264_mc_luma_2d_j_step(dst[doff..(doff + w)], src, ro, src_str, h_raw[..], r, w, dx, dy);
+    }
+}
+
+fn h264_mc_luma_2d_corner(
+    dst:     u8[:],
+    dst_off: i64,
+    dst_str: i64,
+    src:     const u8[:],
+    s_base:  i64,
+    src_str: i64,
+    w:       i64,
+    h:       i64,
+    dx:      i64,
+    dy:      i64,
+) {
+    guard w >= 1 && w <= 16 && h >= 1 && dst_off >= 0 && s_base >= 0 else { return; }
+    guard dst_str >= w && src_str >= w + 5 else { return; }
+    guard dst_off + (h - 1) * dst_str + w <= dst.len && s_base + (h + 4) * src_str + w + 5 <= src.len else {
+        return;
+    }
+    var htmp: u8[16] = [0; 16];
+    var vtmp: u8[16] = [0; 16];
+    let hr_off: i64 = if dy == 1 { 2 } else { 3 };
+    let vc_off: i64 = if dx == 1 { 2 } else { 3 };
+    for r in h {
+        let doff = dst_off + r * dst_str;
+        let ro = s_base + r * src_str;
+        let hro = s_base + (r + hr_off) * src_str;
+        let vo = ro + vc_off;
+        h264_luma_h_tap_row(htmp[..], src[hro..(hro + w + 5)], w);
+        h264_luma_v_tap_row(vtmp[..], src[vo..(vo + w)], src[(vo + src_str)..(vo + src_str + w)], src[(vo + 2 * src_str)..(vo + 2 * src_str + w)], src[(vo + 3 * src_str)..(vo + 3 * src_str + w)], src[(vo + 4 * src_str)..(vo + 4 * src_str + w)], src[(vo + 5 * src_str)..(vo + 5 * src_str + w)], w);
+        h264_avg2_row(dst[doff..(doff + w)], htmp[..], vtmp[..], w);
+    }
+}
+
+fn h264_mc_luma_2d(
+    dst:     u8[:],
+    dst_off: i64,
+    dst_str: i64,
+    src:     const u8[:],
+    s_base:  i64,
+    src_str: i64,
+    w:       i64,
+    h:       i64,
+    dx:      i64,
+    dy:      i64,
+) {
+    if dx == 2 || dy == 2 {
+        h264_mc_luma_2d_j(dst, dst_off, dst_str, src, s_base, src_str, w, h, dx, dy);
+        return;
+    }
+    h264_mc_luma_2d_corner(dst, dst_off, dst_str, src, s_base, src_str, w, h, dx, dy);
+}
+
+fn h264_mc_luma_dispatch(
+    dst:     u8[:],
+    dst_off: i64,
+    dst_str: i64,
+    src:     const u8[:],
+    src_off: i64,
+    src_str: i64,
+    w:       i64,
+    h:       i64,
+    dx:      i64,
+    dy:      i64,
+) {
+    if dx == 0 && dy == 0 {
+        h264_mc_copy_plane_inbounds(dst, dst_off, dst_str, src, src_off, src_str, w, h);
+    } else if dy == 0 {
+        h264_mc_luma_h(dst, dst_off, dst_str, src, src_off - 2, src_str, w, h, dx);
+    } else if dx == 0 {
+        h264_mc_luma_v(dst, dst_off, dst_str, src, src_off - 2 * src_str, src_str, w, h, dy);
+    } else {
+        h264_mc_luma_2d(dst, dst_off, dst_str, src, src_off - 2 * src_str - 2, src_str, w, h, dx, dy);
+    }
+}
+
+fn h264_mc_luma_try_inbounds(
+    dst:       u8[:],
+    dst_off:   i64,
+    dst_str:   i64,
+    ref_plane: const u8[:],
+    ref_w:     i64,
+    ref_h:     i64,
+    ref_str:   i64,
+    ix:        i64,
+    iy:        i64,
+    dx:        i64,
+    dy:        i64,
+    w:         i64,
+    h:         i64,
+) -> bool {
+    let pad_l: i64 = if dx != 0 { 2 } else { 0 };
+    let pad_r: i64 = if dx != 0 { 3 } else { 0 };
+    let pad_t: i64 = if dy != 0 { 2 } else { 0 };
+    let pad_b: i64 = if dy != 0 { 3 } else { 0 };
+    if ix < pad_l || iy < pad_t || ix + w + pad_r > ref_w || iy + h + pad_b > ref_h { return false; }
+    h264_mc_luma_dispatch(dst, dst_off, dst_str, ref_plane, iy * ref_str + ix, ref_str, w, h, dx, dy);
+    return true;
 }
 
 // Writes `w x h` quarter-pel luma motion-compensated block (`w, h` in `4, 8, 16`) to `dst`.
@@ -163,35 +434,202 @@ fn h264_mc_luma(
     w:         i64,
     h:         i64,
 ) {
-    guard w >= 4 && w <= 16 && h >= 4 && h <= 16 && dst_str >= w && dst_off >= 0 else { return; }
-    guard dst_off + (h - 1) * dst_str + w <= dst.len else { return; }
-    guard ref_w > 0 && ref_h > 0 && ref_str >= ref_w && (ref_h - 1) * ref_str + ref_w <= ref_plane.len else {
-        return;
-    }
-
+    guard h264_mc_valid_args(dst, dst_off, dst_str, ref_plane, ref_w, ref_h, ref_str, w, h, 4, 16) else { return; }
     let ix = blk_x + (mv_x >> 2);
     let iy = blk_y + (mv_y >> 2);
     let dx = (mv_x & 3) as! i64;
     let dy = (mv_y & 3) as! i64;
-
-    if dx == 0 && dy == 0 && ix >= 0 && iy >= 0 && ix + w <= ref_w && iy + h <= ref_h {
-        for r in h {
-            let sro = (iy + r) * ref_str + ix;
-            let dro = dst_off + r * dst_str;
-            for c in w { dst[dro + c] = ref_plane[sro + c]; }
-        }
+    if h264_mc_luma_try_inbounds(dst, dst_off, dst_str, ref_plane, ref_w, ref_h, ref_str, ix, iy, dx, dy, w, h) {
         return;
     }
-
     let pw = w + 5;
     var patch: u8[484] = [0; 484];
     h264_load_luma_ref_patch(ref_plane, ref_w, ref_h, ref_str, ix, iy, w, h, patch[..]);
+    h264_mc_luma_dispatch(dst, dst_off, dst_str, patch[..], 2 * pw + 2, pw, w, h, dx, dy);
+}
+
+fn h264_mc_chroma_h_inbounds(
+    dst:     u8[:],
+    dst_off: i64,
+    dst_str: i64,
+    src:     const u8[:],
+    src_off: i64,
+    src_str: i64,
+    w:       i64,
+    h:       i64,
+    dx:      i32,
+) {
+    guard w >= 1 && h >= 1 && dst_off >= 0 && src_off >= 0 && dst_str >= w && src_str >= w + 1 else { return; }
+    guard dst_off + (h - 1) * dst_str + w <= dst.len && src_off + (h - 1) * src_str + w + 1 <= src.len else {
+        return;
+    }
+    let w0: i32 = 8 - dx;
     for r in h {
-        let dro = dst_off + r * dst_str;
+        let doff = dst_off + r * dst_str;
+        let soff = src_off + r * src_str;
+        let drow = dst[doff..(doff + w)];
+        let srow = src[soff..(soff + w + 1)];
         for c in w {
-            dst[dro + c] = h264_luma_subpel_sample(patch[..], pw, r, c, dx, dy);
+            let p0: i32 = srow[c];
+            let p1: i32 = srow[c + 1];
+            drow[c] = ((w0 * p0 + dx * p1 + 4) >> 3) as! u8;
         }
     }
+}
+
+fn h264_mc_chroma_v_inbounds(
+    dst:     u8[:],
+    dst_off: i64,
+    dst_str: i64,
+    src:     const u8[:],
+    src_off: i64,
+    src_str: i64,
+    w:       i64,
+    h:       i64,
+    dy:      i32,
+) {
+    guard w >= 1 && h >= 1 && dst_off >= 0 && src_off >= 0 && dst_str >= w && src_str >= w else { return; }
+    guard dst_off + (h - 1) * dst_str + w <= dst.len && src_off + h * src_str + w <= src.len else { return; }
+    let w0: i32 = 8 - dy;
+    for r in h {
+        let doff = dst_off + r * dst_str;
+        let s0 = src_off + r * src_str;
+        let s1 = s0 + src_str;
+        let drow = dst[doff..(doff + w)];
+        let r0 = src[s0..(s0 + w)];
+        let r1 = src[s1..(s1 + w)];
+        for c in w {
+            let p0: i32 = r0[c];
+            let p1: i32 = r1[c];
+            drow[c] = ((w0 * p0 + dy * p1 + 4) >> 3) as! u8;
+        }
+    }
+}
+
+fn h264_mc_chroma_2d_inbounds(
+    dst:     u8[:],
+    dst_off: i64,
+    dst_str: i64,
+    src:     const u8[:],
+    src_off: i64,
+    src_str: i64,
+    w:       i64,
+    h:       i64,
+    dx:      i32,
+    dy:      i32,
+) {
+    guard w >= 1 && h >= 1 && dst_off >= 0 && src_off >= 0 && dst_str >= w && src_str >= w + 1 else { return; }
+    guard dst_off + (h - 1) * dst_str + w <= dst.len && src_off + h * src_str + w + 1 <= src.len else { return; }
+    let w00 = (8 - dx) * (8 - dy);
+    let w10 = dx * (8 - dy);
+    let w01 = (8 - dx) * dy;
+    let w11 = dx * dy;
+    for r in h {
+        let doff = dst_off + r * dst_str;
+        let s0 = src_off + r * src_str;
+        let s1 = s0 + src_str;
+        let drow = dst[doff..(doff + w)];
+        let r0 = src[s0..(s0 + w + 1)];
+        let r1 = src[s1..(s1 + w + 1)];
+        for c in w {
+            let p00: i32 = r0[c];
+            let p10: i32 = r0[c + 1];
+            let p01: i32 = r1[c];
+            let p11: i32 = r1[c + 1];
+            drow[c] = ((w00 * p00 + w10 * p10 + w01 * p01 + w11 * p11 + 32) >> 6) as! u8;
+        }
+    }
+}
+
+fn h264_mc_chroma_clamped_row(
+    drow:  u8[:],
+    r0:    const u8[:],
+    r1:    const u8[:],
+    ix:    i64,
+    ref_w: i64,
+    w:     i64,
+    w00:   i32,
+    w10:   i32,
+    w01:   i32,
+    w11:   i32,
+) {
+    guard w >= 1 && ref_w >= 1 && drow.len >= w && r0.len >= ref_w && r1.len >= ref_w else { return; }
+    for c in w {
+        let x0 = if ix + c < 0 { 0 } else if ix + c >= ref_w { ref_w - 1 } else { ix + c };
+        let x1 = if ix + c + 1 < 0 { 0 } else if ix + c + 1 >= ref_w { ref_w - 1 } else { ix + c + 1 };
+        let p00: i32 = r0[x0];
+        let p10: i32 = r0[x1];
+        let p01: i32 = r1[x0];
+        let p11: i32 = r1[x1];
+        drow[c] = ((w00 * p00 + w10 * p10 + w01 * p01 + w11 * p11 + 32) >> 6) as! u8;
+    }
+}
+
+fn h264_mc_chroma_clamped(
+    dst:       u8[:],
+    dst_off:   i64,
+    dst_str:   i64,
+    ref_plane: const u8[:],
+    ref_w:     i64,
+    ref_h:     i64,
+    ref_str:   i64,
+    ix:        i64,
+    iy:        i64,
+    dx:        i32,
+    dy:        i32,
+    w:         i64,
+    h:         i64,
+) {
+    guard w >= 1 && h >= 1 && dst_off >= 0 && dst_str >= w && dst_off + (h - 1) * dst_str + w <= dst.len else {
+        return;
+    }
+    guard ref_w > 0 && ref_h > 0 && ref_str >= ref_w && (ref_h - 1) * ref_str + ref_w <= ref_plane.len else {
+        return;
+    }
+    let w00 = (8 - dx) * (8 - dy);
+    let w10 = dx * (8 - dy);
+    let w01 = (8 - dx) * dy;
+    let w11 = dx * dy;
+    for r in h {
+        let ry0 = if iy + r < 0 { 0 } else if iy + r >= ref_h { ref_h - 1 } else { iy + r };
+        let ry1 = if iy + r + 1 < 0 { 0 } else if iy + r + 1 >= ref_h { ref_h - 1 } else { iy + r + 1 };
+        let y0 = ry0 * ref_str;
+        let y1 = ry1 * ref_str;
+        let dro = dst_off + r * dst_str;
+        h264_mc_chroma_clamped_row(dst[dro..(dro + w)], ref_plane[y0..(y0 + ref_w)], ref_plane[y1..(y1 + ref_w)], ix, ref_w, w, w00, w10, w01, w11);
+    }
+}
+
+fn h264_mc_chroma_try_inbounds(
+    dst:       u8[:],
+    dst_off:   i64,
+    dst_str:   i64,
+    ref_plane: const u8[:],
+    ref_w:     i64,
+    ref_h:     i64,
+    ref_str:   i64,
+    ix:        i64,
+    iy:        i64,
+    dx:        i32,
+    dy:        i32,
+    w:         i64,
+    h:         i64,
+) -> bool {
+    if ix < 0 || iy < 0 { return false; }
+    let need_x = ix + w + (if dx != 0 { 1 } else { 0 });
+    let need_y = iy + h + (if dy != 0 { 1 } else { 0 });
+    if need_x > ref_w || need_y > ref_h { return false; }
+    let soff = iy * ref_str + ix;
+    if dx == 0 && dy == 0 {
+        h264_mc_copy_plane_inbounds(dst, dst_off, dst_str, ref_plane, soff, ref_str, w, h);
+    } else if dy == 0 {
+        h264_mc_chroma_h_inbounds(dst, dst_off, dst_str, ref_plane, soff, ref_str, w, h, dx);
+    } else if dx == 0 {
+        h264_mc_chroma_v_inbounds(dst, dst_off, dst_str, ref_plane, soff, ref_str, w, h, dy);
+    } else {
+        h264_mc_chroma_2d_inbounds(dst, dst_off, dst_str, ref_plane, soff, ref_str, w, h, dx, dy);
+    }
+    return true;
 }
 
 // Writes `w x h` 1/8-pel chroma bilinear prediction (`w, h` in `2, 4, 8`) to `dst`.
@@ -210,35 +648,15 @@ fn h264_mc_chroma(
     w:         i64,
     h:         i64,
 ) {
-    guard w >= 1 && w <= 8 && h >= 1 && h <= 8 && dst_str >= w && dst_off >= 0 else { return; }
-    guard dst_off + (h - 1) * dst_str + w <= dst.len else { return; }
-    guard ref_w > 0 && ref_h > 0 && ref_str >= ref_w && (ref_h - 1) * ref_str + ref_w <= ref_plane.len else {
-        return;
-    }
-
+    guard h264_mc_valid_args(dst, dst_off, dst_str, ref_plane, ref_w, ref_h, ref_str, w, h, 1, 8) else { return; }
     let ix = blk_x + (mv_x >> 3);
     let iy = blk_y + (mv_y >> 3);
     let dx: i32 = mv_x & 7;
     let dy: i32 = mv_y & 7;
-    let w00 = (8 - dx) * (8 - dy);
-    let w10 = dx * (8 - dy);
-    let w01 = (8 - dx) * dy;
-    let w11 = dx * dy;
-
-    for r in h {
-        let y0 = h264_clamp_coord(iy + r, ref_h) * ref_str;
-        let y1 = h264_clamp_coord(iy + r + 1, ref_h) * ref_str;
-        let dro = dst_off + r * dst_str;
-        for c in w {
-            let x0 = h264_clamp_coord(ix + c, ref_w);
-            let x1 = h264_clamp_coord(ix + c + 1, ref_w);
-            let p00: i32 = ref_plane[y0 + x0];
-            let p10: i32 = ref_plane[y0 + x1];
-            let p01: i32 = ref_plane[y1 + x0];
-            let p11: i32 = ref_plane[y1 + x1];
-            dst[dro + c] = ((w00 * p00 + w10 * p10 + w01 * p01 + w11 * p11 + 32) >> 6) as! u8;
-        }
+    if h264_mc_chroma_try_inbounds(dst, dst_off, dst_str, ref_plane, ref_w, ref_h, ref_str, ix, iy, dx, dy, w, h) {
+        return;
     }
+    h264_mc_chroma_clamped(dst, dst_off, dst_str, ref_plane, ref_w, ref_h, ref_str, ix, iy, dx, dy, w, h);
 }
 
 // Local 4x4 block Z-scan decode order `0..15` for `(lx, ly)` in `0..3` x `0..3`.
@@ -272,8 +690,8 @@ fn h264_read_mv_neighbor(
     mb_slice_id: const i32[:],
     mv_grid:     const H264Mv[:],
 ) -> H264Mv, bool {
-    let mb_x = if gx < 0 { -1 } else { gx / 4 };
-    let mb_y = if gy < 0 { -1 } else { gy / 4 };
+    let mb_x = if gx < 0 { -1 } else { gx >> 2 };
+    let mb_y = if gy < 0 { -1 } else { gy >> 2 };
     let same_mb = mb_x == cur_mb_x && mb_y == cur_mb_y;
     if same_mb {
         let tz = h264_zorder_4x4(gx & 3, gy & 3);
@@ -317,8 +735,8 @@ fn h264_predict_mv(
     mb_slice_id: const i32[:],
     mv_grid:     const H264Mv[:],
 ) -> i16, i16 {
-    let cur_mb_x = gx / 4;
-    let cur_mb_y = gy / 4;
+    let cur_mb_x = gx >> 2;
+    let cur_mb_y = gy >> 2;
     let cur_z = h264_zorder_4x4(gx & 3, gy & 3);
 
     let mva, av_a = h264_read_mv_neighbor(gx - 1, gy, cur_mb_x, cur_mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid);
