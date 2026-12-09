@@ -107,6 +107,8 @@ root struct AvSession {
     audio_eos:              bool                       = true,
     seek_preroll_us:        i64                        = -1,
     has_preroll_last:       bool                       = false,
+    cur_gop_kidx:           i64                        = -1,
+    last_video_pts_us:      i64                        = -1,
     mp4_moov_off:           i64                        = 0,
     mp4_moov_len:           i64                        = 0,
     webm_first_cluster_off: i64                        = 0,
@@ -136,6 +138,8 @@ fn av_fail_video(s: AvSession&, err: kometa_video::VideoError) -> AvStatus {
     s.video_eos = true;
     s.video_draining = false;
     s.video_flushing = false;
+    s.cur_gop_kidx = -1;
+    s.last_video_pts_us = -1;
     if s.need_owner == AvNeedOwner.VideoIo {
         s.need_owner = AvNeedOwner.None;
         s.need = AvNeed { .. };
@@ -237,6 +241,8 @@ fn av_reset(
     s.audio_eos = true;
     s.seek_preroll_us = -1;
     s.has_preroll_last = false;
+    s.cur_gop_kidx = -1;
+    s.last_video_pts_us = -1;
     av_clock_init(s.clock, false, 0);
     guard file_size > 0 else { return av_fail(s); }
     s.phase = AvPhase.ProbeHead;
@@ -800,14 +806,16 @@ fn av_handle_decoded_frame(s: AvSession&, frm: const kometa_video::VideoFrame&) 
     }
     s.seek_preroll_us = -1;
     s.has_preroll_last = false;
+    s.last_video_pts_us = frm.pts_us;
     return true, AvStatus.VideoFrame;
 }
 
-fn av_finish_flush_eos(s: AvSession&) -> bool, AvStatus {
+fn av_finish_flush_eos(s: AvSession&, frm: const kometa_video::VideoFrame&) -> bool, AvStatus {
     s.video_eos = true;
     if s.has_preroll_last {
         s.seek_preroll_us = -1;
         s.has_preroll_last = false;
+        if frm.width > 0 { s.last_video_pts_us = frm.pts_us; }
         return true, AvStatus.VideoFrame;
     }
     return true, AvStatus.Eos;
@@ -828,7 +836,7 @@ fn av_drain_or_flush_step(
         guard kometa_video::ok(err) else { return true, av_fail_video(s, err); }
         if got { return av_handle_decoded_frame(s, frm); }
         s.video_draining = false;
-        if s.video_flushing { return av_finish_flush_eos(s); }
+        if s.video_flushing { return av_finish_flush_eos(s, frm); }
         return false, AvStatus.Ok;
     }
     if s.video_flushing {
@@ -836,7 +844,7 @@ fn av_drain_or_flush_step(
         let err = s.dec.flush_frame(vid, frm, got);
         guard kometa_video::ok(err) else { return true, av_fail_video(s, err); }
         if got { return av_handle_decoded_frame(s, frm); }
-        return av_finish_flush_eos(s);
+        return av_finish_flush_eos(s, frm);
     }
     return false, AvStatus.Ok;
 }
@@ -857,6 +865,41 @@ fn av_after_video_decode(s: AvSession&, frm: const kometa_video::VideoFrame&, go
     return false, AvStatus.Ok;
 }
 
+// Returns true when every NAL unit in 4-byte length-prefixed `pkt` is a non-reference coded slice.
+fn av_h264_pkt_is_nonref_avcc(pkt: const u8[:]) -> bool {
+    guard pkt.len >= 5 else { return false; }
+    var pos: i64 = 0;
+    var saw_slice = false;
+    while pos < pkt.len {
+        guard pos + 4 <= pkt.len else { return false; }
+        let nlen: i64 = av_be_u32(pkt, pos);
+        let nal_start = pos + 4;
+        guard nlen > 0 && nal_start < pkt.len && nlen <= pkt.len - nal_start else { return false; }
+        let hdr = pkt[nal_start];
+        guard (hdr & 0x80) == 0 && (hdr & 0x1F) == 1 && (hdr & 0x60) == 0 else { return false; }
+        saw_slice = true;
+        pos = nal_start + nlen;
+    }
+    return saw_slice;
+}
+
+fn av_should_skip_nonref_mp4(
+    s:         const AvSession&,
+    pkt:       const kometa_tv::VideoPacket&,
+    local_off: i64,
+) -> bool {
+    guard s.seek_preroll_us >= 0 && s.info.video_codec == kometa_tv::VideoCodec.H264 else { return false; }
+    guard !pkt.keyframe && s.mp4.info.nal_len_size == 4 else { return false; }
+    guard pkt.pts_us >= 0 else { return false; }
+    let dur = if pkt.duration_us > 0 { pkt.duration_us } else { 0 };
+    let pkt_end = av_clock_add_sat_i64(pkt.pts_us, dur);
+    guard pkt_end < s.seek_preroll_us else { return false; }
+    guard local_off >= 0 && pkt.data_len >= 0 && local_off + pkt.data_len <= s.video_io_buf.len else {
+        return false;
+    }
+    return av_h264_pkt_is_nonref_avcc(av_slice_range(s.video_io_buf[..], local_off, pkt.data_len));
+}
+
 fn av_step_mp4_nonfrag(
     s:   AvSession&,
     vid: kometa_tv::VideoCodecWork&,
@@ -867,7 +910,8 @@ fn av_step_mp4_nonfrag(
         s.video_flushing = true;
         return false, AvStatus.Ok;
     }
-    let pkt = s.mp4.samples[s.mp4.pos];
+    let sample_idx = s.mp4.pos;
+    let pkt = s.mp4.samples[sample_idx];
     guard pkt.data_off >= 0 && pkt.data_len >= 0 && pkt.data_off <= s.file_size - pkt.data_len else {
         return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream);
     }
@@ -879,7 +923,11 @@ fn av_step_mp4_nonfrag(
     guard local_off >= 0 && local_off + pkt.data_len <= s.video_io_buf.len else {
         return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream);
     }
-    s.mp4.pos += 1;
+    s.mp4.pos = sample_idx + 1;
+    if av_should_skip_nonref_mp4(s, pkt, local_off) {
+        s.video_draining = false;
+        return false, AvStatus.Ok;
+    }
     var got = false;
     let derr = s.dec.decode_packet(
         vid,
@@ -890,6 +938,7 @@ fn av_step_mp4_nonfrag(
         pkt.duration_us,
     );
     guard kometa_video::ok(derr) else { return true, av_fail_video(s, derr); }
+    if pkt.keyframe { s.cur_gop_kidx = sample_idx; }
     return av_after_video_decode(s, frm, got);
 }
 
@@ -937,6 +986,54 @@ fn av_step_video_once(
         return av_step_mp4_nonfrag(s, vid, frm);
     }
     return av_step_streaming_video(s, vid, frm);
+}
+
+fn av_flush_draining_frame(
+    s:   AvSession&,
+    vid: kometa_tv::VideoCodecWork&,
+    out: kometa_video::VideoFrame&,
+) -> bool, AvStatus {
+    var got = false;
+    let ferr = s.dec.flush_frame(vid, out, got);
+    guard kometa_video::ok(ferr) else { return true, av_fail_video(s, ferr); }
+    s.video_draining = false;
+    if !got { return false, AvStatus.Ok; }
+    return av_handle_decoded_frame(s, out);
+}
+
+fn av_step_video_slice_iter(
+    s:                 AvSession&,
+    vid:               kometa_tv::VideoCodecWork&,
+    out:               kometa_video::VideoFrame&,
+    flush_if_draining: bool,
+) -> bool, AvStatus {
+    let done, st = av_step_video_once(s, vid, out);
+    if done { return true, st; }
+    if flush_if_draining && s.video_draining {
+        let fdone, fst = av_flush_draining_frame(s, vid, out);
+        if fdone { return true, fst; }
+    }
+    if s.video_eos && !s.video_draining && !s.video_flushing { return true, AvStatus.Eos; }
+    return false, AvStatus.Ok;
+}
+
+// Advances video demuxing and decoding by at most `max_steps` iterations, optionally flushing a buffered keyframe.
+fn av_step_video_slice(
+    s:                 AvSession&,
+    vid:               kometa_tv::VideoCodecWork&,
+    out:               kometa_video::VideoFrame&,
+    max_steps:         i64,
+    flush_if_draining: bool,
+) -> AvStatus {
+    guard s.ready && s.phase == AvPhase.Streaming else { return AvStatus.Error; }
+    if s.video_error { return AvStatus.Error; }
+    if s.video_eos && !s.video_draining && !s.video_flushing { return AvStatus.Eos; }
+    let steps = if max_steps > 0 { max_steps } else { 1 };
+    for _ in steps {
+        let done, st = av_step_video_slice_iter(s, vid, out, flush_if_draining);
+        if done { return st; }
+    }
+    return AvStatus.Ok;
 }
 
 // Advances video demuxing and decoding until a frame is ready in `out`, input is needed, or EOS.
@@ -992,22 +1089,69 @@ fn av_seek_webm(s: AvSession&, tgt: i64) {
     s.seek_preroll_us = tgt;
 }
 
-fn av_seek_video(s: AvSession&, vid: kometa_tv::VideoCodecWork&, tgt: i64) {
+fn av_mp4_pkt_in_io_buf(s: const AvSession&, kidx: i64) -> bool {
+    guard kidx >= 0 && kidx < s.mp4.samples.len else { return false; }
+    let pkt = s.mp4.samples[kidx];
+    let win_end = s.video_io_start + s.video_io_buf.len;
+    return pkt.data_off >= s.video_io_start && pkt.data_len >= 0 && pkt.data_off <= win_end - pkt.data_len;
+}
+
+fn av_reset_video_decode_flags(s: AvSession&, vid: kometa_tv::VideoCodecWork&, keep_io: bool) {
     s.video_eos = false;
     s.video_flushing = false;
     s.video_draining = false;
     s.video_error = false;
     s.video_err = kometa_video::VideoError.Ok;
-    s.video_io_buf.clear();
-    s.video_io_start = 0;
     s.has_preroll_last = false;
     s.seek_preroll_us = -1;
+    s.cur_gop_kidx = -1;
+    s.last_video_pts_us = -1;
+    if !keep_io {
+        s.video_io_buf.clear();
+        s.video_io_start = 0;
+    }
     s.dec.reset(vid);
+}
+
+fn av_seek_mp4_to_kidx(
+    s:          AvSession&,
+    vid:        kometa_tv::VideoCodecWork&,
+    kidx:       i64,
+    preroll_us: i64,
+) {
+    if kidx < 0 {
+        av_reset_video_decode_flags(s, vid, false);
+        s.video_eos = true;
+        return;
+    }
+    let keep_io = av_mp4_pkt_in_io_buf(s, kidx);
+    av_reset_video_decode_flags(s, vid, keep_io);
+    s.mp4.pos = kidx;
+    s.seek_preroll_us = preroll_us;
+    s.cur_gop_kidx = kidx;
+}
+
+fn av_can_fast_fwd_mp4(s: const AvSession&, kidx: i64, tgt: i64) -> bool {
+    guard kidx >= 0 && kidx == s.cur_gop_kidx else { return false; }
+    guard s.last_video_pts_us >= 0 && tgt > s.last_video_pts_us else { return false; }
+    guard s.mp4.pos > kidx && (s.mp4.pos < s.mp4.samples.len || s.video_draining) else { return false; }
+    guard s.seek_preroll_us < 0 || tgt >= s.seek_preroll_us else { return false; }
+    return !s.video_error && !s.video_eos && !s.video_flushing;
+}
+
+fn av_seek_video(s: AvSession&, vid: kometa_tv::VideoCodecWork&, tgt: i64) {
     if s.info.container == AvContainer.Mp4 && !s.mp4.is_fragmented {
         let kidx = kometa_tv::mp4_find_seek_sample(s.mp4, tgt);
-        if kidx < 0 { s.video_eos = true; }
-        else { s.mp4.pos = kidx; s.seek_preroll_us = tgt; }
-    } else if s.info.container == AvContainer.Mp4 {
+        if av_can_fast_fwd_mp4(s, kidx, tgt) {
+            s.seek_preroll_us = tgt;
+            s.has_preroll_last = false;
+            return;
+        }
+        av_seek_mp4_to_kidx(s, vid, kidx, tgt);
+        return;
+    }
+    av_reset_video_decode_flags(s, vid, false);
+    if s.info.container == AvContainer.Mp4 {
         s.mp4.samples.clear();
         s.mp4.pos = 0;
         s.mp4.moof_scan_pos = 0;
@@ -1021,6 +1165,43 @@ fn av_seek_video(s: AvSession&, vid: kometa_tv::VideoCodecWork&, tgt: i64) {
     } else if s.info.container == AvContainer.AnnexBH264 {
         s.annexb_pos = 0;
     }
+}
+
+// Returns the target keyframe sample index for non-fragmented MP4 seeks, or `-1` otherwise.
+fn av_peek_seek_keyframe(s: const AvSession&, target_us: i64) -> i64 {
+    guard s.ready && s.phase == AvPhase.Streaming else { return -1; }
+    guard s.info.container == AvContainer.Mp4 && !s.mp4.is_fragmented else { return -1; }
+    let tgt = if target_us > 0 { target_us } else { 0 };
+    return kometa_tv::mp4_find_seek_sample(s.mp4, tgt);
+}
+
+fn av_can_reuse_keyframe_gop(s: const AvSession&, kidx: i64) -> bool {
+    guard kidx >= 0 && kidx == s.cur_gop_kidx && s.mp4.pos > kidx else { return false; }
+    return s.seek_preroll_us < 0 && !s.video_error && !s.video_eos && !s.video_flushing;
+}
+
+// Seeks video only (without touching audio) to the keyframe covering `target_us`, returning `(kidx, seeked)`.
+fn av_seek_video_keyframe(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    target_us: i64,
+) -> i64, bool {
+    guard s.ready && s.phase == AvPhase.Streaming else { return -1, false; }
+    let tgt = if target_us > 0 { target_us } else { 0 };
+    if s.need_owner == AvNeedOwner.VideoIo { av_clear_need(s); }
+    if s.info.container == AvContainer.Mp4 && !s.mp4.is_fragmented {
+        let kidx = kometa_tv::mp4_find_seek_sample(s.mp4, tgt);
+        if av_can_reuse_keyframe_gop(s, kidx) { return kidx, false; }
+        av_seek_mp4_to_kidx(s, vid, kidx, -1);
+        return kidx, kidx >= 0;
+    }
+    if s.info.container == AvContainer.Webm && s.info.seekable {
+        av_reset_video_decode_flags(s, vid, false);
+        av_seek_webm(s, tgt);
+        s.seek_preroll_us = -1;
+        return 0, true;
+    }
+    return -1, false;
 }
 
 // Seeks both video and audio tracks to `target_us` microseconds, returning `NeedRead` if I/O is needed.

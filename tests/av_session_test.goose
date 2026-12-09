@@ -519,6 +519,206 @@ fn build_vp9_moov_end_video_only(out: u8[>..]&, pad_bytes: i64) {
     push_box(out, "moov", moov[..]);
 }
 
+fn crc32_update(crc: u32, data: const u8[:], stride: i64, w: i64, h: i64) -> u32 {
+    var c = crc;
+    for r in h {
+        let off = r * stride;
+        for col in w {
+            let b: u32 = data[off + col];
+            c ^= b;
+            for _ in 8 {
+                let mask: u32 = if (c & 1) != 0 { 0xEDB88320 } else { 0 };
+                c = (c >> 1) ^ mask;
+            }
+        }
+    }
+    return c;
+}
+
+fn frame_yuv_crc32(f: const kometa_video::VideoFrame&) -> u32 {
+    var crc: u32 = 0xFFFFFFFF;
+    crc = crc32_update(crc, f.y_data[..], f.y_stride, f.width, f.height);
+    crc = crc32_update(crc, f.u_data[..], f.uv_stride, f.chroma_width, f.chroma_height);
+    crc = crc32_update(crc, f.v_data[..], f.uv_stride, f.chroma_width, f.chroma_height);
+    return ~crc;
+}
+
+fn push_avcc_nal_hex(pkt: u8[>..]&, hex: const u8[:]) {
+    var raw: u8[>..] = [];
+    hex_append(raw, hex);
+    push_be32(pkt, raw.len as! u32);
+    pkt.append(raw[..]);
+}
+
+fn load_h264_b_avcc_sample(idx: i64, pkt: u8[>..]&) {
+    pkt.clear();
+    if idx == 0 {
+        var idr: u8[>..] = [];
+        hex_append(idr, "658884009f660a3143dc8d780bf72cc2581b4b922ca200c1d6e52c9e0670e296f5ee122d04a20eda022e5232");
+        hex_append(idr, "4aed759a433ca4f1d5801fe51607459e8ce002ebdaf0afa329ed8d5c6bbed075b5ac39608de2386da7df7f");
+        hex_append(idr, "bc31448d2052628db8c583e56ec44c1749e51ad3b1d009377ffb70626c301e5cf83369445ab59adfa5908b");
+        hex_append(idr, "d6f8fc51127c8e47829ca1f8f1306567f5c428b7df3488821895802653e919235d9c650162edc2d6105e6c");
+        hex_append(idr, "778ba0ca907a449da6dc64d4e06e92b0e961cb895db544feba8326313e79e40dd39d3fee26047d1bb22965");
+        hex_append(idr, "6fa177587f1a13eeea6eab1c90307eac598c87922c1358c3519f2335385c25ef21808df2b459583fa9ef2a");
+        hex_append(idr, "15d5c596e812bba1ce88ef464946c230cca6d47de5b1aea33f7c65011733771098bacf807dc2ea6e4fd806");
+        hex_append(idr, "1ecfb2756dc59f4a1ff12ecb29d7bf4fe7f4ed3665800d9e612a3917c0bb0397dfc08e90d30b5debc3e75b");
+        hex_append(idr, "f8860c44a60627a0546381d20dd70b34dfd6f9d6e2ed8c861cf3ba6b8d97be1c713c4119188edf725ffe74");
+        hex_append(idr, "799686d7b53d8c5f7f55de69a0b2855b8e730342e5312de3e8d13fc0640310110a30619403b546e1369b59");
+        hex_append(idr, "eee42c7584c8f6d489007d310fcd9b54d5826416d3c51faf14b6b3a1f54de9245c61c99aeaf63befeeec9d");
+        hex_append(idr, "96d3dc1b5d2fede6d7c97f44e74ddd292334b85806689644fc8b8cabb7d9831568c58b933df95189723a7a");
+        hex_append(idr, "0c4522c6f4f6d83209108a165d146ca9c012316ed471eb3ea3c7175b1c43e9f8f547bee6e4bd0ca390b5ec");
+        hex_append(idr, "a1b96ba870e669870f1530000703f0154755198151c7b65b046d2910e6b4c66fbf91179306b37ef7733015");
+        hex_append(idr, "cbe4b4518689e676ec212cf26563c73d9a2aa5ac1d3b276fa32f0c6a14e521ebd6cc6feeeee2246abbd1fc");
+        hex_append(idr, "1ca2dae060310928081f12b18ec3f8e3b590bcdb5ef816c611dbe96ca993c844c011dfbe2860b38c4bb088");
+        hex_append(idr, "d1b3870a6b5ca87fcaf25e921705ec5285138edd945c1f8d283a115f852a1cfd99b22f0775b6f08a8e8e61");
+        hex_append(idr, "f9c4aa17f7a3a70db884423825c8756e48e97565271cc20951");
+        push_be32(pkt, idr.len as! u32);
+        pkt.append(idr[..]);
+    } else if idx == 1 {
+        push_avcc_nal_hex(pkt, "419a236c447f05f4");
+    } else if idx == 2 {
+        push_avcc_nal_hex(pkt, "419e417888ff5941");
+    } else if idx == 3 {
+        push_avcc_nal_hex(pkt, "019e626a467f6240");
+    } else if idx == 4 {
+        push_avcc_nal_hex(pkt, "419a6549a84168994c14f19fc505a9793c4bad10b0bd961fdc0af95fac22a0ebc8c74417ab7395fe4e8d9562731508746cd2dafacf82e74a3a243890c4a274f16dd841");
+    } else {
+        push_avcc_nal_hex(pkt, "019e846a467fbbecab0f3458c84be1c50e3aec66e6a745");
+    }
+}
+
+fn build_avc1_avcc(avcc: u8[>..]&) {
+    var sps: u8[>..] = [];
+    var pps: u8[>..] = [];
+    hex_append(sps, "6764000aacd9447b011000000300100000030320f1225960");
+    hex_append(pps, "68ebe3cb22c0");
+    avcc.push(1);
+    avcc.push(0x64);
+    avcc.push(0x00);
+    avcc.push(0x0A);
+    avcc.push(0xFF);
+    avcc.push(0xE1);
+    push_be16(avcc, sps.len as! u16);
+    avcc.append(sps[..]);
+    avcc.push(1);
+    push_be16(avcc, pps.len as! u16);
+    avcc.append(pps[..]);
+}
+
+fn build_avc1_stbl(stbl: u8[>..]&, mdat_off: u32, szs: const u32[6]&) {
+    var entry: u8[>..] = [];
+    for _ in 6 { entry.push(0); }
+    push_be16(entry, 1);
+    for _ in 16 { entry.push(0); }
+    push_be16(entry, 64);
+    push_be16(entry, 48);
+    push_be32(entry, 0x00480000);
+    push_be32(entry, 0x00480000);
+    push_be32(entry, 0);
+    push_be16(entry, 1);
+    for _ in 32 { entry.push(0); }
+    push_be16(entry, 24);
+    push_be16(entry, 0xFFFF);
+    var avcc: u8[>..] = [];
+    build_avc1_avcc(avcc);
+    push_box(entry, "avcC", avcc[..]);
+    var avc1: u8[>..] = [];
+    push_box(avc1, "avc1", entry[..]);
+    var stsd: u8[>..] = [];
+    push_be32(stsd, 0);
+    push_be32(stsd, 1);
+    stsd.append(avc1[..]);
+    push_box(stbl, "stsd", stsd[..]);
+
+    var stts: u8[>..] = [];
+    push_be32(stts, 0);
+    push_be32(stts, 1);
+    push_be32(stts, 6);
+    push_be32(stts, 40);
+    push_box(stbl, "stts", stts[..]);
+
+    const CTTS_OFF: u32[6] = [80, 160, 40, 40, 130, 40];
+    var ctts: u8[>..] = [];
+    push_be32(ctts, 0);
+    push_be32(ctts, 6);
+    for i in 6 {
+        push_be32(ctts, 1);
+        push_be32(ctts, CTTS_OFF[i]);
+    }
+    push_box(stbl, "ctts", ctts[..]);
+
+    var stsc: u8[>..] = [];
+    push_be32(stsc, 0);
+    push_be32(stsc, 1);
+    push_be32(stsc, 1);
+    push_be32(stsc, 6);
+    push_be32(stsc, 1);
+    push_box(stbl, "stsc", stsc[..]);
+
+    var stsz: u8[>..] = [];
+    push_be32(stsz, 0);
+    push_be32(stsz, 0);
+    push_be32(stsz, 6);
+    for i in 6 { push_be32(stsz, szs[i]); }
+    push_box(stbl, "stsz", stsz[..]);
+
+    var stco: u8[>..] = [];
+    push_be32(stco, 0);
+    push_be32(stco, 1);
+    push_be32(stco, mdat_off);
+    push_box(stbl, "stco", stco[..]);
+
+    var stss: u8[>..] = [];
+    push_be32(stss, 0);
+    push_be32(stss, 1);
+    push_be32(stss, 1);
+    push_box(stbl, "stss", stss[..]);
+}
+
+fn build_h264_b_mp4(out: u8[>..]&) {
+    out.clear();
+    var ftyp: u8[>..] = [];
+    ftyp.append("isom");
+    push_be32(ftyp, 0);
+    push_box(out, "ftyp", ftyp[..]);
+    var mdat_body: u8[>..] = [];
+    var pkt:       u8[>..] = [];
+    var szs:       u32[6]  = [0; 6];
+    let mdat_data_off: u32 = (out.len + 8) as! u32;
+    for i in 6 {
+        load_h264_b_avcc_sample(i, pkt);
+        szs[i] = pkt.len as! u32;
+        mdat_body.append(pkt[..]);
+    }
+    push_box(out, "mdat", mdat_body[..]);
+
+    var stbl: u8[>..] = [];
+    build_avc1_stbl(stbl, mdat_data_off, szs);
+    var minf: u8[>..] = [];
+    push_box(minf, "stbl", stbl[..]);
+    var mdhd: u8[>..] = [];
+    for _ in 3 { push_be32(mdhd, 0); }
+    push_be32(mdhd, 1000);
+    push_be32(mdhd, 330);
+    var hdlr: u8[>..] = [];
+    push_be32(hdlr, 0);
+    push_be32(hdlr, 0);
+    hdlr.append("vide");
+    var mdia: u8[>..] = [];
+    push_box(mdia, "mdhd", mdhd[..]);
+    push_box(mdia, "hdlr", hdlr[..]);
+    push_box(mdia, "minf", minf[..]);
+    var tkhd: u8[>..] = [];
+    for _ in 12 { tkhd.push(0); }
+    push_be32(tkhd, 1);
+    var trak: u8[>..] = [];
+    push_box(trak, "tkhd", tkhd[..]);
+    push_box(trak, "mdia", mdia[..]);
+    var moov: u8[>..] = [];
+    push_box(moov, "trak", trak[..]);
+    push_box(out, "moov", moov[..]);
+}
+
 fn test_av_open_memory_errors() {
     var vid = make_video_work();
     var work = make_work();
@@ -786,6 +986,194 @@ fn test_video_error_isolation_seek() {
     assert(ast2 == kometa_av::AvStatus.AudioPcm && nf2 > 0);
 }
 
+fn test_h264_nonref_avcc_helper() {
+    var pkt: u8[>..] = [];
+    assert(!kometa_av::av_h264_pkt_is_nonref_avcc(pkt[..]));
+
+    // 4-byte length + non-ref non-IDR slice (nal_hdr = 0x01).
+    push_avcc_nal_hex(pkt, "019e626a");
+    assert(kometa_av::av_h264_pkt_is_nonref_avcc(pkt[..]));
+
+    // Multiple non-ref slices in one AU packet -> still true.
+    push_avcc_nal_hex(pkt, "019e846a");
+    assert(kometa_av::av_h264_pkt_is_nonref_avcc(pkt[..]));
+
+    // Reference non-IDR (0x41), IDR (0x65), SPS (0x67), PPS (0x68), forbidden bit (0x81) -> false.
+    var p_ref: u8[>..] = [];
+    push_avcc_nal_hex(p_ref, "419a236c");
+    assert(!kometa_av::av_h264_pkt_is_nonref_avcc(p_ref[..]));
+
+    var p_idr: u8[>..] = [];
+    push_avcc_nal_hex(p_idr, "65888400");
+    assert(!kometa_av::av_h264_pkt_is_nonref_avcc(p_idr[..]));
+
+    var p_sps: u8[>..] = [];
+    push_avcc_nal_hex(p_sps, "6764000a");
+    assert(!kometa_av::av_h264_pkt_is_nonref_avcc(p_sps[..]));
+
+    var p_pps: u8[>..] = [];
+    push_avcc_nal_hex(p_pps, "68ebe3cb");
+    assert(!kometa_av::av_h264_pkt_is_nonref_avcc(p_pps[..]));
+
+    // Mixed non-ref slice + SEI -> false; truncated length or zero length -> false.
+    pkt.clear();
+    push_avcc_nal_hex(pkt, "06050100");
+    push_avcc_nal_hex(pkt, "019e626a");
+    assert(!kometa_av::av_h264_pkt_is_nonref_avcc(pkt[..]));
+
+    const MAL_TRUNC: u8[6] = [0, 0, 0, 5, 0x01, 0xAA];
+    const MAL_ZERO:  u8[5] = [0, 0, 0, 0, 0x01];
+    const MAL_FORB:  u8[6] = [0, 0, 0, 2, 0x81, 0xAA];
+    assert(!kometa_av::av_h264_pkt_is_nonref_avcc(MAL_TRUNC[..]));
+    assert(!kometa_av::av_h264_pkt_is_nonref_avcc(MAL_ZERO[..]));
+    assert(!kometa_av::av_h264_pkt_is_nonref_avcc(MAL_FORB[..]));
+
+    // Verify sample 3 and 5 from H.264 B-pyramid stream are non-ref, while 0/1/2/4 are ref.
+    for i in 6 {
+        load_h264_b_avcc_sample(i, pkt);
+        let expect = i == 3 || i == 5;
+        assert(kometa_av::av_h264_pkt_is_nonref_avcc(pkt[..]) == expect);
+    }
+}
+
+fn step_slice_mem(
+    s:                 kometa_av::AvSession&,
+    vid:               kometa_tv::VideoCodecWork&,
+    frm:               kometa_video::VideoFrame&,
+    raw:               const u8[:],
+    max_steps:         i64,
+    flush_if_draining: bool,
+) -> kometa_av::AvStatus {
+    for _ in 8 {
+        let st = kometa_av::av_step_video_slice(s, vid, frm, max_steps, flush_if_draining);
+        if st == kometa_av::AvStatus.NeedRead {
+            var w = kometa_av::AvWork { frame: frm, audio_ds: g_audio_ds, audio_dec: g_audio_dec };
+            assert(pump_mem_needs(s, vid, w, raw, st) == kometa_av::AvStatus.Ok);
+            continue;
+        }
+        return st;
+    }
+    return kometa_av::AvStatus.Ok;
+}
+
+fn test_h264_reordered_scrub_and_seek() {
+    var vid = make_video_work();
+    var work = make_work();
+    var sess = kometa_av::AvSession { .. };
+    var mp4: u8[>..] = [];
+    build_h264_b_mp4(mp4);
+
+    assert(kometa_av::av_open_memory(sess, vid, work, mp4[..]) == kometa_av::AvStatus.Ready);
+    var seq_pts: i64[6] = [0; 6];
+    var seq_crc: u32[6] = [0; 6];
+    for i in 6 {
+        assert(step_video_mem(sess, vid, work.frame, mp4[..]) == kometa_av::AvStatus.VideoFrame);
+        seq_pts[i] = work.frame.pts_us;
+        seq_crc[i] = frame_yuv_crc32(work.frame);
+        if i > 0 { assert(seq_pts[i] > seq_pts[i - 1]); }
+    }
+    assert(step_video_mem(sess, vid, work.frame, mp4[..]) == kometa_av::AvStatus.Eos);
+
+    // Keyframe seek + av_step_video_slice(..., flush_if_draining=true) yields frame 0 after 1 sample
+    // without corrupting DPB references for frames 1..5.
+    assert(kometa_av::av_peek_seek_keyframe(sess, 180_000) == 0);
+    let k0, seeked0 = kometa_av::av_seek_video_keyframe(sess, vid, 180_000);
+    assert(k0 == 0 && seeked0 && sess.cur_gop_kidx == 0);
+    assert(step_slice_mem(sess, vid, work.frame, mp4[..], 16, true) == kometa_av::AvStatus.VideoFrame);
+    assert(sess.mp4.pos == 1);
+    assert(work.frame.pts_us == seq_pts[0] && frame_yuv_crc32(work.frame) == seq_crc[0]);
+    assert(sess.last_video_pts_us == seq_pts[0]);
+
+    for i in 1..6 {
+        assert(step_video_mem(sess, vid, work.frame, mp4[..]) == kometa_av::AvStatus.VideoFrame);
+        assert(work.frame.pts_us == seq_pts[i] && frame_yuv_crc32(work.frame) == seq_crc[i]);
+    }
+    assert(step_video_mem(sess, vid, work.frame, mp4[..]) == kometa_av::AvStatus.Eos);
+
+    // Same-GOP forward seek preserves cur_gop_kidx & mp4.pos and yields exact frame.
+    let k1, seeked1 = kometa_av::av_seek_video_keyframe(sess, vid, 0);
+    assert(k1 == 0 && seeked1);
+    assert(step_slice_mem(sess, vid, work.frame, mp4[..], 16, true) == kometa_av::AvStatus.VideoFrame);
+    let k_same, seeked_same = kometa_av::av_seek_video_keyframe(sess, vid, seq_pts[3]);
+    assert(k_same == 0 && !seeked_same);
+    assert(kometa_av::av_seek_us(sess, vid, work, seq_pts[3]) == kometa_av::AvStatus.Ok);
+    assert(sess.cur_gop_kidx == 0 && sess.mp4.pos >= 1);
+    assert(step_video_mem(sess, vid, work.frame, mp4[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == seq_pts[3] && frame_yuv_crc32(work.frame) == seq_crc[3]);
+
+    // Full seek preroll skipping non-ref frames outputs exact same YUV frame as sequential decoding.
+    assert(kometa_av::av_open_memory(sess, vid, work, mp4[..]) == kometa_av::AvStatus.Ready);
+    assert(kometa_av::av_seek_us(sess, vid, work, seq_pts[5]) == kometa_av::AvStatus.Ok);
+    assert(step_video_mem(sess, vid, work.frame, mp4[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == seq_pts[5] && frame_yuv_crc32(work.frame) == seq_crc[5]);
+}
+
+fn step_slice_file(
+    s:                 kometa_av::AvSession&,
+    vid:               kometa_tv::VideoCodecWork&,
+    frm:               kometa_video::VideoFrame&,
+    path:              const u8[:],
+    read_sum:          i64&,
+    max_steps:         i64,
+    flush_if_draining: bool,
+) -> kometa_av::AvStatus {
+    for _ in 8 {
+        let st = kometa_av::av_step_video_slice(s, vid, frm, max_steps, flush_if_draining);
+        if st == kometa_av::AvStatus.NeedRead {
+            var w = kometa_av::AvWork { frame: frm, audio_ds: g_audio_ds, audio_dec: g_audio_dec };
+            assert(pump_file_needs(s, vid, w, path, st, read_sum) == kometa_av::AvStatus.Ok);
+            continue;
+        }
+        return st;
+    }
+    return kometa_av::AvStatus.Ok;
+}
+
+fn test_real_mp4_scrub_and_seek() -> bool {
+    var vid = make_video_work();
+    var work = make_work();
+    var path: u8[>..] = [];
+    if !find_fixture("sample_av.mp4", path) { return false; }
+
+    var sess = kometa_av::AvSession { .. };
+    var read_sum: i64 = 0;
+    let _info = open_real_clip(sess, path[..], vid, work, read_sum);
+
+    // Sequential reference up to 1_200_000 us.
+    var exp_pts: i64 = -1;
+    var exp_crc: u32 = 0;
+    for _ in 80 {
+        assert(step_video_file(sess, vid, work.frame, path[..], read_sum) == kometa_av::AvStatus.VideoFrame);
+        if work.frame.pts_us >= 1_200_000 {
+            exp_pts = work.frame.pts_us;
+            exp_crc = frame_yuv_crc32(work.frame);
+            break;
+        }
+    }
+    assert(exp_pts >= 1_200_000);
+
+    // Full seek preroll from start matches sequential YUV CRC32.
+    var sst = kometa_av::av_seek_us(sess, vid, work, 1_200_000);
+    if sst == kometa_av::AvStatus.NeedRead { sst = pump_file_needs(sess, vid, work, path[..], sst, read_sum); }
+    assert(sst == kometa_av::AvStatus.Ok);
+    assert(step_video_file(sess, vid, work.frame, path[..], read_sum) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == exp_pts && frame_yuv_crc32(work.frame) == exp_crc);
+
+    // Keyframe scrub preview + same-GOP forward seek preserves cur_gop_kidx.
+    let k0 = kometa_av::av_peek_seek_keyframe(sess, 0);
+    let k_s, _ = kometa_av::av_seek_video_keyframe(sess, vid, 0);
+    assert(k0 == 0 && k_s == 0 && sess.cur_gop_kidx == 0);
+    assert(step_slice_file(sess, vid, work.frame, path[..], read_sum, 16, true) == kometa_av::AvStatus.VideoFrame);
+    assert(sess.mp4.pos == 1);
+    let prev_k = sess.cur_gop_kidx;
+    var sst2 = kometa_av::av_seek_us(sess, vid, work, 200_000);
+    if sst2 == kometa_av::AvStatus.NeedRead { sst2 = pump_file_needs(sess, vid, work, path[..], sst2, read_sum); }
+    assert(sst2 == kometa_av::AvStatus.Ok && sess.cur_gop_kidx == prev_k);
+    assert(step_video_file(sess, vid, work.frame, path[..], read_sum) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us >= 200_000);
+    return true;
+}
+
 fn run_all_tests() {
     test_av_open_memory_errors();
     test_synthetic_ivf_and_video_only();
@@ -793,10 +1181,13 @@ fn run_all_tests() {
     test_synthetic_annexb();
     test_video_error_isolation_frame0();
     test_video_error_isolation_seek();
+    test_h264_nonref_avcc_helper();
+    test_h264_reordered_scrub_and_seek();
     var real_cnt: i64 = 0;
     if test_real_mp4_clip("sample_av.mp4", false) { real_cnt += 1; }
     if test_real_mp4_clip("sample_moov_end.mp4", true) { real_cnt += 1; }
     if test_real_webm_clip() { real_cnt += 1; }
+    if test_real_mp4_scrub_and_seek() { real_cnt += 1; }
     print("real fixtures tested: ", real_cnt, "\n");
     print("av session tests ok\n");
 }
