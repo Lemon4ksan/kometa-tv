@@ -6,21 +6,55 @@
 namespace kometa_video;
 
 root struct H264FrameCtx {
-    mb_w:        i64                    = 0,
-    mb_h:        i64                    = 0,
-    y_stride:    i64                    = 0,
-    c_stride:    i64                    = 0,
-    y:           u8[>..]                = [],
-    u:           u8[>..]                = [],
-    v:           u8[>..]                = [],
-    mb_slice_id: i32[>..]               = [],
-    mb_is_intra: bool[>..]              = [],
-    mb_deblock:  H264MbDeblockInfo[>..] = [],
-    i4_modes:    u8[>..]                = [],
-    nz_y:        u8[>..]                = [],
-    nz_cb:       u8[>..]                = [],
-    nz_cr:       u8[>..]                = [],
-    mv_grid:     H264Mv[>..]            = [],
+    mb_w:             i64                    = 0,
+    mb_h:             i64                    = 0,
+    y_stride:         i64                    = 0,
+    c_stride:         i64                    = 0,
+    y:                u8[>..]                = [],
+    u:                u8[>..]                = [],
+    v:                u8[>..]                = [],
+    mb_slice_id:      i32[>..]               = [],
+    mb_is_intra:      bool[>..]              = [],
+    mb_deblock:       H264MbDeblockInfo[>..] = [],
+    i4_modes:         u8[>..]                = [],
+    nz_y:             u8[>..]                = [],
+    nz_cb:            u8[>..]                = [],
+    nz_cr:            u8[>..]                = [],
+    mv_grid:          H264Mv[>..]            = [],
+    cabac_mb_w:       i64                    = 0,
+    cabac_mb_h:       i64                    = 0,
+    cabac_prepared:   bool                   = false,
+    cabac_l1_ready:   bool                   = false,
+    mb_skip:          bool[>..]              = [],
+    mb_is_i4x4:       bool[>..]              = [],
+    mb_is_i16:        bool[>..]              = [],
+    mb_is_ipcm:       bool[>..]              = [],
+    mb_is_b_dir:      bool[>..]              = [],
+    mb_t8x8:          bool[>..]              = [],
+    chroma_mode:      u8[>..]                = [],
+    cbp_luma:         u8[>..]                = [],
+    cbp_chroma:       u8[>..]                = [],
+    cbf_luma_dc:      u8[>..]                = [],
+    cbf_y:            u16[>..]               = [],
+    cbf_cb_dc:        u8[>..]                = [],
+    cbf_cr_dc:        u8[>..]                = [],
+    cbf_cb_ac:        u8[>..]                = [],
+    cbf_cr_ac:        u8[>..]                = [],
+    mvd_l0_x:         i16[>..]               = [],
+    mvd_l0_y:         i16[>..]               = [],
+    mvd_l1_x:         i16[>..]               = [],
+    mvd_l1_y:         i16[>..]               = [],
+    has_l0:           bool[>..]              = [],
+    has_l1:           bool[>..]              = [],
+    ref_l0_gt0:       bool[>..]              = [],
+    ref_l1_gt0:       bool[>..]              = [],
+    prev_qp_delta_nz: bool                   = false,
+}
+
+fn h264_ensure_buf<T>(buf: T[>..]&, len: i64, val: T) {
+    guard len >= 0 else { return; }
+    if buf.len == len { return; }
+    codec_reset_buf(buf, len, val);
 }
 
 fn h264_frame_ctx_prepare(ctx: H264FrameCtx&, mb_w: i64, mb_h: i64) -> bool {
@@ -39,13 +73,15 @@ fn h264_frame_ctx_prepare(ctx: H264FrameCtx&, mb_w: i64, mb_h: i64) -> bool {
         fill_plane(ctx.u, c_sz, 128);
         fill_plane(ctx.v, c_sz, 128);
     }
+    ctx.cabac_prepared = false;
+    ctx.cabac_l1_ready = false;
     codec_reset_buf(ctx.mb_slice_id, n_mb, -1);
-    codec_reset_buf(ctx.mb_is_intra, n_mb, false);
+    h264_ensure_buf(ctx.mb_is_intra, n_mb, false);
     codec_reset_buf(ctx.mb_deblock, n_mb, H264MbDeblockInfo {});
     codec_reset_buf(ctx.i4_modes, n_mb * 16, 2);
-    codec_reset_buf(ctx.nz_y, n_mb * 16, 0);
-    codec_reset_buf(ctx.nz_cb, n_mb * 4, 0);
-    codec_reset_buf(ctx.nz_cr, n_mb * 4, 0);
+    h264_ensure_buf(ctx.nz_y, n_mb * 16, 0);
+    h264_ensure_buf(ctx.nz_cb, n_mb * 4, 0);
+    h264_ensure_buf(ctx.nz_cr, n_mb * 4, 0);
     codec_reset_buf(ctx.mv_grid, n_mb * 16, H264Mv {});
     return true;
 }
@@ -131,8 +167,7 @@ fn h264_apply_luma_4x4_res(
         cbf_mask = cbf_mask | (1 << ((by * 4 + bx) as! i32));
         var scaled: i32[16] = [0; 16];
         scaled[0] = dc_y_val;
-        let ws_off: i64 = if is_intra { 0 } else { 48 };
-        let ws = pps.weight_scale_4x4[ws_off..(ws_off + 16)];
+        let ws = if is_intra { pps.weight_scale_4x4[0..16] } else { pps.weight_scale_4x4[48..64] };
         h264_dequant_4x4_ws(scan, scaled[..], qp_y, is_i16, ws);
         h264_idct4x4_add_inplace(ctx.y[..], pix_off, ctx.y_stride, scaled[..]);
     } else if is_i16 && dc_y_val != 0 {
@@ -255,8 +290,7 @@ fn h264_res_luma_t8x8_block(
     }
     if !any_nz { return true; }
     var scaled: i32[64] = [0; 64];
-    let ws_off: i64 = if is_intra { 0 } else { 64 };
-    let ws = pps.weight_scale_8x8[ws_off..(ws_off + 64)];
+    let ws = if is_intra { pps.weight_scale_8x8[0..64] } else { pps.weight_scale_8x8[64..128] };
     h264_dequant_8x8(levels8[..], scaled[..], qp_y, ws);
     let x8: i64 = H264_BLK8X8_X[b8];
     let y8: i64 = H264_BLK8X8_Y[b8];
@@ -420,10 +454,8 @@ fn h264_res_chroma(
     if !h264_read_cavlc_block(br, rbsp, -1, 4, dc_cb_scan[..], tc_cb) { return false; }
     if !h264_read_cavlc_block(br, rbsp, -1, 4, dc_cr_scan[..], tc_cr) { return false; }
 
-    let cb_off: i64 = if is_intra { 16 } else { 64 };
-    let cr_off: i64 = if is_intra { 32 } else { 80 };
-    let ws_cb = pps.weight_scale_4x4[cb_off..(cb_off + 16)];
-    let ws_cr = pps.weight_scale_4x4[cr_off..(cr_off + 16)];
+    let ws_cb = if is_intra { pps.weight_scale_4x4[16..32] } else { pps.weight_scale_4x4[64..80] };
+    let ws_cr = if is_intra { pps.weight_scale_4x4[32..48] } else { pps.weight_scale_4x4[80..96] };
     var dc_cb: i32[4] = [0; 4];
     var dc_cr: i32[4] = [0; 4];
     if tc_cb > 0 { h264_hadamard2x2_dc_ws(dc_cb_scan[..], dc_cb[..], qp_cb, ws_cb[0]); }

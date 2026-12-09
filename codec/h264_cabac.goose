@@ -6,20 +6,26 @@
 // Software implementation of ITU-T H.264; no patent licenses are implied or granted.
 namespace kometa_video;
 
-root struct H264Cabac {
-    range:     i32     = 510,
-    offset:    i32     = 0,
-    byte_pos:  i64     = 0,
-    cur_byte:  u32     = 0,
-    bits_left: i32     = 0,
-    overread:  bool    = false,
-    state:     u8[436] = [0; 436],
-    mps:       u8[436] = [0; 436],
+struct H264Cabac {
+    range:             i32     = 510,
+    offset:            i32     = 0,
+    byte_pos:          i64     = 0,
+    cur_byte:          u32     = 0,
+    bits_left:         i32     = 0,
+    overread:          bool    = false,
+    state:             u8[436] = [0; 436],
+    mps:               u8[436] = [0; 436],
+    cached_valid:      bool    = false,
+    cached_slice_type: i32     = 0,
+    cached_init_idc:   i32     = 0,
+    cached_qp:         i32     = 0,
+    cached_state:      u8[436] = [0; 436],
+    cached_mps:        u8[436] = [0; 436],
 }
 
 fn h264_cabac_read_bit(c: H264Cabac&, rbsp: const u8[:]) -> i32 {
     if c.bits_left == 0 {
-        if c.byte_pos >= rbsp.len {
+        if c.byte_pos < 0 || c.byte_pos >= rbsp.len {
             c.overread = true;
             return 0;
         }
@@ -54,6 +60,7 @@ fn h264_cabac_reinit_engine(c: H264Cabac&, rbsp: const u8[:], start_byte: i64) -
 }
 
 fn h264_cabac_mn(slice_type: i32, cabac_init_idc: i32, i: i64) -> i32, i32 {
+    guard i >= 0 && i < 276 else { return 0, 0; }
     if slice_type == H264_SLICE_I { return H264_CABAC_I_M[i], H264_CABAC_I_N[i]; }
     if cabac_init_idc == 1 { return H264_CABAC_PB1_M[i], H264_CABAC_PB1_N[i]; }
     if cabac_init_idc == 2 { return H264_CABAC_PB2_M[i], H264_CABAC_PB2_N[i]; }
@@ -61,6 +68,7 @@ fn h264_cabac_mn(slice_type: i32, cabac_init_idc: i32, i: i64) -> i32, i32 {
 }
 
 fn h264_cabac_8x8_mn(slice_type: i32, cabac_init_idc: i32, i: i64) -> i32, i32 {
+    guard i >= 0 && i < 37 else { return 0, 0; }
     if slice_type == H264_SLICE_I { return H264_CABAC_8X8_I_M[i], H264_CABAC_8X8_I_N[i]; }
     if cabac_init_idc == 1 { return H264_CABAC_8X8_PB1_M[i], H264_CABAC_8X8_PB1_N[i]; }
     if cabac_init_idc == 2 { return H264_CABAC_8X8_PB2_M[i], H264_CABAC_8X8_PB2_N[i]; }
@@ -68,6 +76,7 @@ fn h264_cabac_8x8_mn(slice_type: i32, cabac_init_idc: i32, i: i64) -> i32, i32 {
 }
 
 fn h264_cabac_init_ctx_entry(c: H264Cabac&, idx: i64, m: i32, n: i32, qp: i32) {
+    guard idx >= 0 && idx < H264_CABAC_NUM_CTX else { return; }
     var pre = ((m * qp) >> 4) + n;
     if pre < 1 { pre = 1; } else if pre > 126 { pre = 126; }
     if pre <= 63 {
@@ -101,7 +110,20 @@ fn h264_cabac_init(
     cabac_init_idc: i32,
     slice_qp_y:     i32,
 ) -> bool {
-    h264_cabac_init_contexts(c, slice_type, cabac_init_idc, slice_qp_y);
+    let qp = clamp(slice_qp_y, 0, 51);
+    if c.cached_valid && c.cached_slice_type == slice_type &&
+        c.cached_init_idc == cabac_init_idc && c.cached_qp == qp {
+        c.state = c.cached_state;
+        c.mps = c.cached_mps;
+    } else {
+        h264_cabac_init_contexts(c, slice_type, cabac_init_idc, qp);
+        c.cached_valid = true;
+        c.cached_slice_type = slice_type;
+        c.cached_init_idc = cabac_init_idc;
+        c.cached_qp = qp;
+        c.cached_state = c.state;
+        c.cached_mps = c.mps;
+    }
     return h264_cabac_reinit_engine(c, rbsp, start_byte);
 }
 
@@ -111,7 +133,11 @@ fn h264_cabac_dec_bin(c: H264Cabac&, rbsp: const u8[:], ctx_idx: i64) -> i32 {
         c.overread = true;
         return 0;
     }
-    let st = c.state[ctx_idx] as! i64;
+    let st: i64 = c.state[ctx_idx];
+    guard st >= 0 && st < 64 else {
+        c.overread = true;
+        return 0;
+    }
     let mps:       i32 = c.mps[ctx_idx];
     let q_range:   i64 = (c.range >> 6) & 3;
     let range_lps: i32 = H264_CABAC_RANGE_LPS[st * 4 + q_range];
@@ -340,7 +366,7 @@ fn h264_cabac_dec_abs_m1(
     num_gt1: i32,
 ) -> i32 {
     guard cat >= 0 && cat <= 5 else { return 0; }
-    let base: i64 = if cat == 5 { 426 } else { 227 + H264_ABS_CTX_OFF[cat] };
+    let base: i64 = if cat < 5 { 227 + H264_ABS_CTX_OFF[cat] } else { 426 };
     let inc0: i32 = if num_gt1 != 0 { 0 } else {
         let t = 1 + num_eq1;
         if t > 4 { 4 } else { t }
@@ -366,19 +392,18 @@ fn h264_cabac_dec_sig_map(
     sig_map:   u8[:],
 ) -> i64 {
     guard cat >= 0 && cat <= 5 && max_coeff > 0 && max_coeff <= 64 && sig_map.len >= max_coeff else { return 0; }
-    let sig_base:  i64 = if cat == 5 { 402 } else { 105 + H264_SIG_CTX_OFF[cat] };
-    let last_base: i64 = if cat == 5 { 417 } else { 166 + H264_LAST_CTX_OFF[cat] };
-    var i: i64 = 0;
-    while i < max_coeff - 1 {
+    let sig_base:  i64 = if cat < 5 { 105 + H264_SIG_CTX_OFF[cat] } else { 402 };
+    let last_base: i64 = if cat < 5 { 166 + H264_LAST_CTX_OFF[cat] } else { 417 };
+    let limit = max_coeff - 1;
+    for i in limit {
         let inc_sig, inc_last = h264_cabac_sig_inc(cat, i);
         if h264_cabac_dec_bin(c, rbsp, sig_base + inc_sig) != 0 {
             sig_map[i] = 1;
             if h264_cabac_dec_bin(c, rbsp, last_base + inc_last) != 0 { return i; }
         }
-        i += 1;
     }
-    sig_map[i] = 1;
-    return i;
+    sig_map[limit] = 1;
+    return limit;
 }
 
 fn h264_cabac_dec_levels(
@@ -390,10 +415,12 @@ fn h264_cabac_dec_levels(
     levels:    i32[:],
     start_pos: i64,
 ) {
+    let n = last_idx + 1;
+    guard start_pos >= 0 && n > 0 && n <= sig_map.len && start_pos + n <= levels.len else { return; }
     var num_eq1: i32 = 0;
     var num_gt1: i32 = 0;
-    var i = last_idx;
-    while i >= 0 {
+    for step in n {
+        let i = n - 1 - step;
         if sig_map[i] != 0 {
             let abs_m1 = h264_cabac_dec_abs_m1(c, rbsp, cat, num_eq1, num_gt1);
             let sign = h264_cabac_dec_bypass(c, rbsp);
@@ -401,7 +428,6 @@ fn h264_cabac_dec_levels(
             levels[start_pos + i] = if sign != 0 { -val } else { val };
             if abs_m1 == 0 { num_eq1 += 1; } else { num_gt1 += 1; }
         }
-        i -= 1;
     }
 }
 
@@ -418,9 +444,10 @@ fn h264_cabac_dec_residual_block(
 ) -> bool {
     guard cat >= 0 && cat <= 5 && max_coeff > 0 && max_coeff <= 64 else { return false; }
     guard start_pos >= 0 && start_pos + max_coeff <= levels.len else { return false; }
-    for k in max_coeff { levels[start_pos + k] = 0; }
-    if cat != 5 {
-        if h264_cabac_dec_bin(c, rbsp, 85 + H264_CBF_CTX_OFF[cat] + cbf_inc) == 0 {
+    fill(levels[start_pos..start_pos + max_coeff], 0);
+    if cat < 5 {
+        let cbf_off: i64 = H264_CBF_CTX_OFF[cat];
+        if h264_cabac_dec_bin(c, rbsp, 85 + cbf_off + cbf_inc) == 0 {
             return false;
         }
     }
