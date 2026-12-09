@@ -11,4 +11,5 @@ import kometa from "../vendor/kometa-fm";
 import etch from "../vendor/goose-etch";
 import raven from "../vendor/goose-raven";
 
+import .icons;
 import .hud;

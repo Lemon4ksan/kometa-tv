@@ -102,6 +102,8 @@ root struct AvSession {
     video_eos:              bool                       = false,
     video_flushing:         bool                       = false,
     video_draining:         bool                       = false,
+    video_error:            bool                       = false,
+    video_err:              kometa_video::VideoError   = kometa_video::VideoError.Ok,
     audio_eos:              bool                       = true,
     seek_preroll_us:        i64                        = -1,
     has_preroll_last:       bool                       = false,
@@ -125,6 +127,21 @@ fn av_fail(s: AvSession&) -> AvStatus {
     s.phase = AvPhase.Error;
     s.need_owner = AvNeedOwner.None;
     s.need = AvNeed { .. };
+    return AvStatus.Error;
+}
+
+fn av_fail_video(s: AvSession&, err: kometa_video::VideoError) -> AvStatus {
+    s.video_error = true;
+    s.video_err = err;
+    s.video_eos = true;
+    s.video_draining = false;
+    s.video_flushing = false;
+    if s.need_owner == AvNeedOwner.VideoIo {
+        s.need_owner = AvNeedOwner.None;
+        s.need = AvNeed { .. };
+    }
+    s.phase = AvPhase.Streaming;
+    s.ready = true;
     return AvStatus.Error;
 }
 
@@ -170,6 +187,11 @@ fn av_info(s: const AvSession&) -> AvMediaInfo {
     return s.info;
 }
 
+// Returns whether the video track entered an isolated error state and its `VideoError`.
+fn av_video_error(s: const AvSession&) -> bool, kometa_video::VideoError {
+    return s.video_error, s.video_err;
+}
+
 fn av_reset_cursors(s: AvSession&, vid: kometa_tv::VideoCodecWork&, work: AvWork&) {
     s.dec.reset(vid);
     s.dec.codec = kometa_tv::VideoCodec.Unknown;
@@ -210,6 +232,8 @@ fn av_reset(
     s.video_eos = false;
     s.video_flushing = false;
     s.video_draining = false;
+    s.video_error = false;
+    s.video_err = kometa_video::VideoError.Ok;
     s.audio_eos = true;
     s.seek_preroll_us = -1;
     s.has_preroll_last = false;
@@ -801,7 +825,7 @@ fn av_drain_or_flush_step(
         } else {
             s.dec.drain_frame(vid, frm, got)
         };
-        guard kometa_video::ok(err) else { return true, av_fail(s); }
+        guard kometa_video::ok(err) else { return true, av_fail_video(s, err); }
         if got { return av_handle_decoded_frame(s, frm); }
         s.video_draining = false;
         if s.video_flushing { return av_finish_flush_eos(s); }
@@ -810,7 +834,7 @@ fn av_drain_or_flush_step(
     if s.video_flushing {
         var got = false;
         let err = s.dec.flush_frame(vid, frm, got);
-        guard kometa_video::ok(err) else { return true, av_fail(s); }
+        guard kometa_video::ok(err) else { return true, av_fail_video(s, err); }
         if got { return av_handle_decoded_frame(s, frm); }
         return av_finish_flush_eos(s);
     }
@@ -838,14 +862,14 @@ fn av_step_mp4_nonfrag(
     vid: kometa_tv::VideoCodecWork&,
     frm: kometa_video::VideoFrame&,
 ) -> bool, AvStatus {
-    guard s.mp4.pos >= 0 else { return true, av_fail(s); }
+    guard s.mp4.pos >= 0 else { return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream); }
     if s.mp4.pos >= s.mp4.samples.len {
         s.video_flushing = true;
         return false, AvStatus.Ok;
     }
     let pkt = s.mp4.samples[s.mp4.pos];
     guard pkt.data_off >= 0 && pkt.data_len >= 0 && pkt.data_off <= s.file_size - pkt.data_len else {
-        return true, av_fail(s);
+        return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream);
     }
     let win_end = s.video_io_start + s.video_io_buf.len;
     if pkt.data_off < s.video_io_start || pkt.data_off + pkt.data_len > win_end {
@@ -853,7 +877,7 @@ fn av_step_mp4_nonfrag(
     }
     let local_off = pkt.data_off - s.video_io_start;
     guard local_off >= 0 && local_off + pkt.data_len <= s.video_io_buf.len else {
-        return true, av_fail(s);
+        return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream);
     }
     s.mp4.pos += 1;
     var got = false;
@@ -865,7 +889,7 @@ fn av_step_mp4_nonfrag(
         pkt.pts_us,
         pkt.duration_us,
     );
-    guard kometa_video::ok(derr) else { return true, av_fail(s); }
+    guard kometa_video::ok(derr) else { return true, av_fail_video(s, derr); }
     return av_after_video_decode(s, frm, got);
 }
 
@@ -881,12 +905,12 @@ fn av_step_streaming_video(
     }
     if pst == kometa_tv::DemuxStatus.NeedMoreInput {
         let buf_end = s.video_io_start + s.video_io_buf.len;
-        if buf_end >= s.file_size { return true, av_fail(s); }
+        if buf_end >= s.file_size { return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream); }
         let nst = av_set_need(s, AvNeedOwner.VideoIo, buf_end, 1, AV_VIDEO_IO_WIN);
         av_compact_streaming(s, 1);
         return true, nst;
     }
-    guard pst.ok() else { return true, av_fail(s); }
+    guard pst.ok() else { return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream); }
     var got = false;
     let derr = s.dec.decode_packet(
         vid,
@@ -896,7 +920,7 @@ fn av_step_streaming_video(
         pkt.pts_us,
         pkt.duration_us,
     );
-    guard kometa_video::ok(derr) else { return true, av_fail(s); }
+    guard kometa_video::ok(derr) else { return true, av_fail_video(s, derr); }
     let h, dst = av_after_video_decode(s, frm, got);
     av_compact_streaming(s, AV_COMPACT_THRESH);
     return h, dst;
@@ -918,6 +942,7 @@ fn av_step_video_once(
 // Advances video demuxing and decoding until a frame is ready in `out`, input is needed, or EOS.
 fn av_step_video(s: AvSession&, vid: kometa_tv::VideoCodecWork&, out: kometa_video::VideoFrame&) -> AvStatus {
     guard s.ready && s.phase == AvPhase.Streaming else { return AvStatus.Error; }
+    if s.video_error { return AvStatus.Error; }
     if s.video_eos && !s.video_draining && !s.video_flushing { return AvStatus.Eos; }
     loop {
         let done, st = av_step_video_once(s, vid, out);
@@ -971,6 +996,8 @@ fn av_seek_video(s: AvSession&, vid: kometa_tv::VideoCodecWork&, tgt: i64) {
     s.video_eos = false;
     s.video_flushing = false;
     s.video_draining = false;
+    s.video_error = false;
+    s.video_err = kometa_video::VideoError.Ok;
     s.video_io_buf.clear();
     s.video_io_start = 0;
     s.has_preroll_last = false;

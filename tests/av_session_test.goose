@@ -178,6 +178,23 @@ fn step_audio_file(
     }
 }
 
+fn step_audio_mem(
+    s:    kometa_av::AvSession&,
+    vid:  kometa_tv::VideoCodecWork&,
+    work: kometa_av::AvWork&,
+    raw:  const u8[:],
+) -> i64, kometa_av::AvStatus {
+    loop {
+        let n, st = kometa_av::av_step_audio(s, work, g_pcm[..]);
+        if st == kometa_av::AvStatus.NeedRead {
+            let fst = pump_mem_needs(s, vid, work, raw, st);
+            assert(fst == kometa_av::AvStatus.Ok);
+            continue;
+        }
+        return n, st;
+    }
+}
+
 fn push_be32(out: u8[>..]&, v: u32) {
     out.push(((v >> 24) & 0xFF) as! u8);
     out.push(((v >> 16) & 0xFF) as! u8);
@@ -341,6 +358,64 @@ fn build_vp9_webm_video_only(out: u8[>..]&) {
     load_vp9_pkt(3, pkt);
     ebml_write_simple_block(c2, 1, 40, false, pkt[..]);
     ebml_write_elem(out, 0x1F43B675, c2[..]);
+}
+
+fn build_corrupt_vp9_webm_av(out: u8[>..]&, corrupt_second: bool) {
+    out.clear();
+    var ebml_body: u8[>..] = [];
+    ebml_write_elem(ebml_body, 0x4282, "webm");
+    ebml_write_elem(out, 0x1A45DFA3, ebml_body[..]);
+    ebml_push_id(out, 0x18538067);
+    out.push(0xFF);
+
+    var info_body: u8[>..] = [];
+    const TC_SCALE: u8[3] = [0x0F, 0x42, 0x40];
+    ebml_write_elem(info_body, 0x2AD7B1, TC_SCALE[..]);
+    ebml_write_elem(out, 0x1549A966, info_body[..]);
+
+    var vid_box: u8[>..] = [];
+    ebml_write_u16_be(vid_box, 0xB0, 32);
+    ebml_write_u16_be(vid_box, 0xBA, 32);
+    var t1: u8[>..] = [];
+    ebml_write_u8(t1, 0xD7, 1);
+    ebml_write_u8(t1, 0x83, 1);
+    ebml_write_elem(t1, 0x86, "V_VP9");
+    ebml_write_elem(t1, 0xE0, vid_box[..]);
+
+    const OPUS_HEAD: u8[19] = [
+        'O', 'p', 'u', 's', 'H', 'e', 'a', 'd',
+        1, 2, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0,
+    ];
+    var aud_box: u8[>..] = [];
+    ebml_write_u8(aud_box, 0x9F, 2);
+    var t2: u8[>..] = [];
+    ebml_write_u8(t2, 0xD7, 2);
+    ebml_write_u8(t2, 0x83, 2);
+    ebml_write_elem(t2, 0x86, "A_OPUS");
+    ebml_write_elem(t2, 0x63A2, OPUS_HEAD[..]);
+    ebml_write_elem(t2, 0xE1, aud_box[..]);
+
+    var tracks: u8[>..] = [];
+    ebml_write_elem(tracks, 0xAE, t1[..]);
+    ebml_write_elem(tracks, 0xAE, t2[..]);
+    ebml_write_elem(out, 0x1654AE6B, tracks[..]);
+
+    const BAD_VP9:  u8[4] = [0xFF, 0xFF, 0xFF, 0xFF];
+    const OPUS_SIL: u8[3] = [0xFC, 0xFF, 0xFE];
+    var pkt: u8[>..] = [];
+    var c1:  u8[>..] = [];
+    ebml_write_u8(c1, 0xE7, 0);
+    if corrupt_second {
+        load_vp9_pkt(0, pkt);
+        ebml_write_simple_block(c1, 1, 0, true, pkt[..]);
+        ebml_write_simple_block(c1, 1, 40, false, BAD_VP9[..]);
+    } else {
+        ebml_write_simple_block(c1, 1, 0, true, BAD_VP9[..]);
+    }
+    for i in 5 {
+        ebml_write_simple_block(c1, 2, (i * 20) as! i16, true, OPUS_SIL[..]);
+    }
+    ebml_write_elem(out, 0x1F43B675, c1[..]);
 }
 
 fn build_vp9_stbl(stbl: u8[>..]&, mdat_off: u32, szs: const u32[4]&) {
@@ -652,11 +727,72 @@ fn test_synthetic_annexb() {
     assert(step_video_mem(sess, vid, work.frame, au[..]) == kometa_av::AvStatus.Eos);
 }
 
+fn test_video_error_isolation_frame0() {
+    var vid = make_video_work();
+    var work = make_work();
+    var sess = kometa_av::AvSession { .. };
+    var webm0: u8[>..] = [];
+    build_corrupt_vp9_webm_av(webm0, false);
+
+    assert(kometa_av::av_open_memory(sess, vid, work, webm0[..]) == kometa_av::AvStatus.Ready);
+    let info = kometa_av::av_info(sess);
+    assert(info.has_video && info.has_audio && info.sample_rate == 48_000);
+    let init_verr, init_err = kometa_av::av_video_error(sess);
+    assert(!init_verr && init_err == kometa_video::VideoError.Ok);
+
+    // Frame-0 corrupt VP9 packet fails video without tearing down audio or Streaming phase.
+    assert(step_video_mem(sess, vid, work.frame, webm0[..]) == kometa_av::AvStatus.Error);
+    let has_verr, verr = kometa_av::av_video_error(sess);
+    assert(has_verr && verr == kometa_video::VideoError.InvalidHeader);
+    assert(sess.phase == kometa_av::AvPhase.Streaming && sess.ready && sess.video_eos);
+    assert(!sess.video_draining && !sess.video_flushing);
+    assert(kometa_av::av_step_video(sess, vid, work.frame) == kometa_av::AvStatus.Error);
+
+    // Audio continues decoding normally after isolated video error.
+    for _ in 3 {
+        let nf, ast = step_audio_mem(sess, vid, work, webm0[..]);
+        assert(ast == kometa_av::AvStatus.AudioPcm && nf > 0);
+    }
+
+    // av_reset clears video error state cleanly.
+    assert(kometa_av::av_reset(sess, vid, work, webm0.len) == kometa_av::AvStatus.NeedRead);
+    let rst_verr, rst_err = kometa_av::av_video_error(sess);
+    assert(!rst_verr && rst_err == kometa_video::VideoError.Ok);
+}
+
+fn test_video_error_isolation_seek() {
+    var vid = make_video_work();
+    var work = make_work();
+    var sess = kometa_av::AvSession { .. };
+    var webm1: u8[>..] = [];
+    build_corrupt_vp9_webm_av(webm1, true);
+    assert(kometa_av::av_open_memory(sess, vid, work, webm1[..]) == kometa_av::AvStatus.Ready);
+    assert(step_video_mem(sess, vid, work.frame, webm1[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(step_video_mem(sess, vid, work.frame, webm1[..]) == kometa_av::AvStatus.Error);
+    let mid_verr, mid_err = kometa_av::av_video_error(sess);
+    assert(mid_verr && mid_err == kometa_video::VideoError.InvalidHeader);
+    let nf1, ast1 = step_audio_mem(sess, vid, work, webm1[..]);
+    assert(ast1 == kometa_av::AvStatus.AudioPcm && nf1 > 0);
+
+    var sst = kometa_av::av_seek_us(sess, vid, work, 0);
+    if sst == kometa_av::AvStatus.NeedRead {
+        sst = pump_mem_needs(sess, vid, work, webm1[..], sst);
+    }
+    assert(sst == kometa_av::AvStatus.Ok);
+    let post_verr, post_err = kometa_av::av_video_error(sess);
+    assert(!post_verr && post_err == kometa_video::VideoError.Ok);
+    assert(step_video_mem(sess, vid, work.frame, webm1[..]) == kometa_av::AvStatus.VideoFrame);
+    let nf2, ast2 = step_audio_mem(sess, vid, work, webm1[..]);
+    assert(ast2 == kometa_av::AvStatus.AudioPcm && nf2 > 0);
+}
+
 fn run_all_tests() {
     test_av_open_memory_errors();
     test_synthetic_ivf_and_video_only();
     test_synthetic_webm_and_mp4_moov_end();
     test_synthetic_annexb();
+    test_video_error_isolation_frame0();
+    test_video_error_isolation_seek();
     var real_cnt: i64 = 0;
     if test_real_mp4_clip("sample_av.mp4", false) { real_cnt += 1; }
     if test_real_mp4_clip("sample_moov_end.mp4", true) { real_cnt += 1; }
