@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Lemon4ksan
 
-"""Differential conformance oracle comparing pure-Goose VP8/VP9/H.264/AV1 + IVF/WebM/MP4
-against local reference `ffmpeg` raw YUV frames."""
+"""Differential conformance oracle comparing pure-Goose VP8/VP9/H.264/AV1 + IVF/WebM/MKV/MP4
+and animated GIF/APNG/WebP against local reference `ffmpeg` raw frames."""
 
 from __future__ import annotations
 
@@ -28,6 +28,10 @@ class OracleCase:
     frames: int
     extra_args: list[str]
     pix_fmt: str = "yuv420p"
+    mux_fmt: str = ""
+    enc_pix_fmt: str = ""
+    audio_src: str = ""
+    audio_args: list[str] = dataclasses.field(default_factory=list)
 
 
 CASES: list[OracleCase] = [
@@ -35,7 +39,7 @@ CASES: list[OracleCase] = [
         name="vp8_ivf_317x193_life",
         fmt="ivf",
         codec="libvpx",
-        lavfi_src="life=s=317x193:rate=25:mold=10",
+        lavfi_src="life=s=317x193:rate=25:mold=10:seed=14",
         width=317,
         height=193,
         frames=15,
@@ -338,7 +342,7 @@ CASES: list[OracleCase] = [
         name="vp9_ivf_317x193_life",
         fmt="ivf",
         codec="libvpx-vp9",
-        lavfi_src="life=s=317x193:rate=25:mold=10",
+        lavfi_src="life=s=317x193:rate=25:mold=10:seed=14",
         width=317,
         height=193,
         frames=14,
@@ -399,11 +403,11 @@ CASES: list[OracleCase] = [
         name="av1_ivf_317x193_life",
         fmt="ivf",
         codec="libaom-av1",
-        lavfi_src="life=s=317x193:rate=25:mold=10",
+        lavfi_src="life=s=317x193:rate=25:mold=10:seed=14",
         width=317,
         height=193,
         frames=10,
-        extra_args=["-cpu-used", "8", "-crf", "30", "-b:v", "0"],
+        extra_args=["-threads", "1", "-cpu-used", "8", "-crf", "30", "-b:v", "0"],
     ),
     OracleCase(
         name="av1_ivf_lossless",
@@ -413,7 +417,7 @@ CASES: list[OracleCase] = [
         width=96,
         height=64,
         frames=6,
-        extra_args=["-cpu-used", "8", "-aom-params", "lossless=1"],
+        extra_args=["-threads", "1", "-cpu-used", "8", "-aom-params", "lossless=1"],
     ),
     OracleCase(
         name="av1_webm_altref",
@@ -423,7 +427,10 @@ CASES: list[OracleCase] = [
         width=128,
         height=96,
         frames=12,
-        extra_args=["-cpu-used", "8", "-auto-alt-ref", "1", "-lag-in-frames", "8", "-aq-mode", "1", "-crf", "28", "-b:v", "0"],
+        extra_args=[
+            "-threads", "1", "-cpu-used", "8", "-auto-alt-ref", "1", "-lag-in-frames", "8",
+            "-aq-mode", "1", "-crf", "28", "-b:v", "0",
+        ],
     ),
     OracleCase(
         name="av1_ivf_multitile",
@@ -433,7 +440,7 @@ CASES: list[OracleCase] = [
         width=512,
         height=128,
         frames=5,
-        extra_args=["-cpu-used", "8", "-tiles", "2x2", "-crf", "30", "-b:v", "0"],
+        extra_args=["-threads", "1", "-cpu-used", "8", "-tiles", "2x2", "-crf", "30", "-b:v", "0"],
     ),
     OracleCase(
         name="av1_mp4_multikf",
@@ -443,7 +450,7 @@ CASES: list[OracleCase] = [
         width=162,
         height=122,
         frames=10,
-        extra_args=["-cpu-used", "8", "-g", "5", "-crf", "28", "-b:v", "0"],
+        extra_args=["-threads", "1", "-cpu-used", "8", "-g", "5", "-crf", "28", "-b:v", "0"],
     ),
     OracleCase(
         name="av1_fmp4_empty_av1c",
@@ -453,7 +460,10 @@ CASES: list[OracleCase] = [
         width=160,
         height=120,
         frames=8,
-        extra_args=["-cpu-used", "8", "-g", "4", "-crf", "28", "-b:v", "0", "-movflags", "frag_keyframe+empty_moov+default_base_moof"],
+        extra_args=[
+            "-threads", "1", "-cpu-used", "8", "-g", "4", "-crf", "28", "-b:v", "0",
+            "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+        ],
     ),
     OracleCase(
         name="av1_ivf_scc_intrabc_palette",
@@ -463,7 +473,10 @@ CASES: list[OracleCase] = [
         width=256,
         height=128,
         frames=4,
-        extra_args=["-cpu-used", "8", "-usage", "allintra", "-crf", "24", "-b:v", "0", "-enable-intrabc", "1", "-enable-palette", "1"],
+        extra_args=[
+            "-threads", "1", "-cpu-used", "8", "-usage", "allintra", "-crf", "24", "-b:v", "0",
+            "-enable-intrabc", "1", "-enable-palette", "1",
+        ],
     ),
     OracleCase(
         name="av1_ivf_yuv422p",
@@ -473,7 +486,7 @@ CASES: list[OracleCase] = [
         width=128,
         height=96,
         frames=6,
-        extra_args=["-cpu-used", "8", "-crf", "26", "-b:v", "0"],
+        extra_args=["-threads", "1", "-cpu-used", "8", "-crf", "26", "-b:v", "0"],
         pix_fmt="yuv422p",
     ),
     OracleCase(
@@ -484,7 +497,7 @@ CASES: list[OracleCase] = [
         width=96,
         height=64,
         frames=6,
-        extra_args=["-cpu-used", "8", "-profile:v", "1", "-crf", "26", "-b:v", "0"],
+        extra_args=["-threads", "1", "-cpu-used", "8", "-profile:v", "1", "-crf", "26", "-b:v", "0"],
         pix_fmt="yuv444p",
     ),
     OracleCase(
@@ -495,8 +508,105 @@ CASES: list[OracleCase] = [
         width=96,
         height=64,
         frames=6,
-        extra_args=["-cpu-used", "8", "-crf", "26", "-b:v", "0"],
+        extra_args=["-threads", "1", "-cpu-used", "8", "-crf", "26", "-b:v", "0"],
         pix_fmt="gray",
+    ),
+    # Wave 2: MKV container (H.264, VP9, AV1, audio track alongside H.264)
+    OracleCase(
+        name="h264_mkv_cabac_high",
+        fmt="mkv",
+        mux_fmt="matroska",
+        codec="libx264",
+        lavfi_src="life=s=160x120:rate=25:mold=10",
+        width=160,
+        height=120,
+        frames=16,
+        extra_args=["-profile:v", "high", "-coder", "1", "-bf", "2", "-x264-params", "8x8dct=1", "-crf", "20"],
+    ),
+    OracleCase(
+        name="vp9_mkv_multikf",
+        fmt="mkv",
+        mux_fmt="matroska",
+        codec="libvpx-vp9",
+        lavfi_src="testsrc2=s=128x96:rate=25",
+        width=128,
+        height=96,
+        frames=12,
+        extra_args=["-g", "5", "-crf", "26", "-b:v", "0"],
+    ),
+    OracleCase(
+        name="av1_mkv_altref",
+        fmt="mkv",
+        mux_fmt="matroska",
+        codec="libaom-av1",
+        lavfi_src="mandelbrot=s=128x96:rate=25",
+        width=128,
+        height=96,
+        frames=10,
+        extra_args=[
+            "-threads", "1", "-cpu-used", "8", "-auto-alt-ref", "1", "-lag-in-frames", "6",
+            "-crf", "28", "-b:v", "0",
+        ],
+    ),
+    OracleCase(
+        name="mkv_laced_audio_h264",
+        fmt="mkv",
+        mux_fmt="matroska",
+        codec="libx264",
+        lavfi_src="testsrc2=s=128x96:rate=25",
+        width=128,
+        height=96,
+        frames=12,
+        extra_args=["-profile:v", "main", "-bf", "2", "-crf", "22"],
+        audio_src="sine=frequency=1000:sample_rate=48000",
+        audio_args=["-shortest", "-c:a", "aac", "-b:a", "64k"],
+    ),
+    # Wave 2: Animated images (GIF, APNG, lossless Animated WebP)
+    OracleCase(
+        name="anim_gif_testsrc",
+        fmt="gif",
+        codec="gif",
+        lavfi_src="testsrc2=s=128x96:rate=25",
+        width=128,
+        height=96,
+        frames=8,
+        extra_args=[],
+        pix_fmt="rgba",
+        enc_pix_fmt="pal8",
+    ),
+    OracleCase(
+        name="anim_apng_rgba",
+        fmt="png",
+        mux_fmt="apng",
+        codec="apng",
+        lavfi_src=(
+            "color=c=black@0.0:s=96x64:r=25,format=rgba,"
+            "geq=r='if(lt(abs(X-(12+N*8)),10)*lt(abs(Y-32),10),255,if(lt(X,20)*lt(Y,20),40,0))'"
+            ":g='if(lt(abs(X-(12+N*8)),10)*lt(abs(Y-32),10),120,if(lt(X,20)*lt(Y,20),200,0))'"
+            ":b='if(lt(abs(X-(12+N*8)),10)*lt(abs(Y-32),10),60,if(lt(X,20)*lt(Y,20),220,0))'"
+            ":a='if(lt(abs(X-(12+N*8)),10)*lt(abs(Y-32),10),200,if(lt(X,20)*lt(Y,20),128,0))'"
+        ),
+        width=96,
+        height=64,
+        frames=8,
+        extra_args=["-plays", "0"],
+        pix_fmt="rgba",
+    ),
+    OracleCase(
+        name="anim_webp_lossless",
+        fmt="webp",
+        codec="libwebp_anim",
+        lavfi_src=(
+            "testsrc2=s=96x64:rate=25,format=rgba,"
+            "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)'"
+            ":a='if(lt(mod(X+N*8,96),48),255,if(lt(Y,32),0,128))'"
+        ),
+        width=96,
+        height=64,
+        frames=8,
+        extra_args=["-lossless", "1", "-loop", "0"],
+        pix_fmt="rgba",
+        enc_pix_fmt="bgra",
     ),
 ]
 
@@ -525,17 +635,25 @@ def build_runner() -> None:
 def generate_and_ref_decode(spec: OracleCase) -> tuple[Path, Path]:
     ORACLE_DIR.mkdir(parents=True, exist_ok=True)
     in_path = ORACLE_DIR / f"{spec.name}.{spec.fmt}"
-    ref_path = ORACLE_DIR / f"{spec.name}.ref.yuv"
-    enc_cmd = [
-        "ffmpeg", "-y", "-f", "lavfi", "-i", spec.lavfi_src,
+    raw_ext = "rgba" if spec.pix_fmt == "rgba" else "yuv"
+    ref_path = ORACLE_DIR / f"{spec.name}.ref.{raw_ext}"
+    out_mux_fmt = spec.mux_fmt or spec.fmt
+    enc_pf = spec.enc_pix_fmt or spec.pix_fmt
+    enc_cmd = ["ffmpeg", "-y", "-f", "lavfi", "-i", spec.lavfi_src]
+    if spec.audio_src:
+        enc_cmd.extend(["-f", "lavfi", "-i", spec.audio_src])
+    enc_cmd.extend([
         "-frames:v", str(spec.frames),
-        "-pix_fmt", spec.pix_fmt,
+        "-pix_fmt", enc_pf,
         "-c:v", spec.codec, *spec.extra_args,
-        "-f", spec.fmt, str(in_path),
-    ]
+    ])
+    if spec.audio_src:
+        enc_cmd.extend(["-map", "0:v:0", "-map", "1:a:0", *spec.audio_args])
+    enc_cmd.extend(["-f", out_mux_fmt, str(in_path)])
     run_cmd(enc_cmd)
     dec_cmd = [
         "ffmpeg", "-y", "-i", str(in_path),
+        "-map", "0:v:0",
         "-f", "rawvideo", "-pix_fmt", spec.pix_fmt, str(ref_path),
     ]
     run_cmd(dec_cmd)
@@ -543,6 +661,20 @@ def generate_and_ref_decode(spec: OracleCase) -> tuple[Path, Path]:
 
 
 def find_first_diff(got: bytes, ref: bytes, w: int, h: int, pix_fmt: str) -> str:
+    if pix_fmt == "rgba":
+        frame_sz = w * h * 4
+        if frame_sz == 0:
+            return f"empty frame dimensions w={w} h={h} pix_fmt={pix_fmt}"
+        limit = min(len(got), len(ref))
+        for i in range(limit):
+            if got[i] != ref[i]:
+                fidx = i // frame_sz
+                rem = i % frame_sz
+                px = rem // 4
+                ch = rem % 4
+                r, c = px // w, px % w
+                return f"frame={fidx} RGBA({r},{c}) ch={ch} got={got[i]} ref={ref[i]}"
+        return f"length mismatch got={len(got)} ref={len(ref)}"
     if pix_fmt in ("gray", "gray8"):
         cw, ch = 0, 0
     elif pix_fmt == "yuv444p":
@@ -577,7 +709,8 @@ def find_first_diff(got: bytes, ref: bytes, w: int, h: int, pix_fmt: str) -> str
 
 def verify_case(spec: OracleCase) -> bool:
     in_path, ref_path = generate_and_ref_decode(spec)
-    got_path = ORACLE_DIR / f"{spec.name}.got.yuv"
+    raw_ext = "rgba" if spec.pix_fmt == "rgba" else "yuv"
+    got_path = ORACLE_DIR / f"{spec.name}.got.{raw_ext}"
     proc = run_cmd([str(RUNNER_BIN), str(in_path), str(got_path)])
     got = got_path.read_bytes()
     ref = ref_path.read_bytes()

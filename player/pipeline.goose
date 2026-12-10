@@ -4,6 +4,7 @@
 // Unified container-to-frame streaming video pipeline (strictly video-only; no audio).
 namespace kometa_tv;
 
+// Container selection; `Webm` handles both WebM and Matroska (`.mkv`) EBML streams.
 enum VideoStreamContainer {
     Auto,
     Ivf,
@@ -42,6 +43,8 @@ struct VideoStreamInfo {
     ready:          bool                 = false,
 }
 
+const PIPELINE_MAX_UNPACK_BYTES: i64 = 16777216;
+
 // Stateful container demux + video decode pipeline supporting progressive and chunked streaming input.
 root struct VideoStreamPipeline {
     dec:                    VideoDecoder    = VideoDecoder { .. },
@@ -50,6 +53,7 @@ root struct VideoStreamPipeline {
     mp4:                    Mp4VideoCursor  = Mp4VideoCursor { .. },
     work:                   VideoCodecWork,
     in_buf:                 u8[>..]              = [],
+    unpack_scratch:         u8[>..]              = [],
     container_cfg:          VideoStreamContainer = VideoStreamContainer.Auto,
     container:              VideoStreamContainer = VideoStreamContainer.Auto,
     mode:                   VideoInputMode       = VideoInputMode.Progressive,
@@ -78,6 +82,7 @@ fn pipeline_map_video_err(err: kometa_video::VideoError) -> PipelineStatus {
     }
 }
 
+// Probes `src` for IVF, EBML (WebM/Matroska -> `VideoStreamContainer.Webm`), MP4, or Annex-B H.264 headers.
 fn pipeline_detect_container(src: const u8[:], eof: bool) -> VideoStreamContainer, PipelineStatus {
     if src.len < 4 {
         if eof { return VideoStreamContainer.Auto, if src.len == 0 { PipelineStatus.Eos } else { PipelineStatus.InvalidHeader }; }
@@ -119,6 +124,7 @@ fn pipeline_init(
 // Clears buffered input and resets demuxer and decoder state while preserving mode/container configuration.
 fn pipeline_reset(p: VideoStreamPipeline&) {
     p.in_buf.clear();
+    p.unpack_scratch.clear();
     p.container = p.container_cfg;
     p.header_parsed = false;
     p.eof = false;
@@ -222,6 +228,13 @@ fn pipeline_open_ivf(p: VideoStreamPipeline&) -> PipelineStatus {
     return pipeline_init_dec_extra(p, cur.info.codec, p.in_buf[0..0], 4);
 }
 
+fn pipeline_webm_nal_len(codec: VideoCodec, extra: const u8[:]) -> i32 {
+    guard codec == VideoCodec.H264 && extra.len >= 7 else { return 4; }
+    guard extra[0] == 1 else { return 4; }
+    let len_m1: i32 = extra[4] & 3;
+    return len_m1 + 1;
+}
+
 fn pipeline_open_webm(p: VideoStreamPipeline&) -> PipelineStatus {
     let cur, st = webm_open_video(p.in_buf[..]);
     if st == DemuxStatus.NeedMoreInput {
@@ -231,9 +244,10 @@ fn pipeline_open_webm(p: VideoStreamPipeline&) -> PipelineStatus {
     p.webm = cur;
     p.header_width = cur.info.video.width;
     p.header_height = cur.info.video.height;
-    p.header_duration_us = 0;
+    p.header_duration_us = cur.info.duration_us;
     let extra = codec_private_slice(cur.info, p.in_buf[..]);
-    return pipeline_init_dec_extra(p, cur.info.video.codec, extra, 4);
+    let nal_len = pipeline_webm_nal_len(cur.info.video.codec, extra);
+    return pipeline_init_dec_extra(p, cur.info.video.codec, extra, nal_len);
 }
 
 fn pipeline_open_mp4(p: VideoStreamPipeline&) -> PipelineStatus {
@@ -337,6 +351,21 @@ fn pipeline_handle_demux_err(p: VideoStreamPipeline&, pst: DemuxStatus) -> bool,
     return true, err_st;
 }
 
+fn pipeline_decode_pkt(
+    p:   VideoStreamPipeline&,
+    pkt: const VideoPacket&,
+    out: kometa_video::VideoFrame&,
+) -> bool, PipelineStatus {
+    let use_unpack = p.container == VideoStreamContainer.Webm && webm_needs_unpack(p.webm.info);
+    if use_unpack && !webm_unpack_packet(p.webm.info, pkt.slice(p.in_buf[..]), p.unpack_scratch, PIPELINE_MAX_UNPACK_BYTES) {
+        return false, PipelineStatus.Corrupted;
+    }
+    var got = false;
+    let pkt_slice: const u8[:] = if use_unpack { p.unpack_scratch[..] } else { pkt.slice(p.in_buf[..]) };
+    let derr = p.dec.decode_packet(p.work, pkt_slice, out, got, pkt.pts_us, pkt.duration_us);
+    return got, pipeline_map_video_err(derr);
+}
+
 fn pipeline_step_once(p: VideoStreamPipeline&, out: kometa_video::VideoFrame&) -> bool, PipelineStatus {
     let handled, dst = pipeline_drain_step(p, out);
     if handled { return true, dst; }
@@ -346,9 +375,8 @@ fn pipeline_step_once(p: VideoStreamPipeline&, out: kometa_video::VideoFrame&) -
     }
     let pkt, pst = pipeline_next_pkt(p);
     if !pst.ok() { return pipeline_handle_demux_err(p, pst); }
-    var got = false;
-    let derr = p.dec.decode_packet(p.work, pkt.slice(p.in_buf[..]), out, got, pkt.pts_us, pkt.duration_us);
-    if !kometa_video::ok(derr) { return true, pipeline_map_video_err(derr); }
+    let got, dec_st = pipeline_decode_pkt(p, pkt, out);
+    if dec_st != PipelineStatus.Ok { return true, dec_st; }
     if p.dec.codec == VideoCodec.H264 { p.draining_h264 = true; }
     pipeline_maybe_auto_compact(p);
     if got { return true, PipelineStatus.FrameReady; }

@@ -224,7 +224,11 @@ fn ebml_next_element(
     let trunc_st = if allow_eof_trunc { DemuxStatus.NeedMoreInput } else { DemuxStatus.Corrupted };
     var el, decl_end, st = ebml_peek_header(buf, pos, container_end, allow_eof_trunc, max_id_len, max_size_len);
     guard st.ok() else { return EbmlElement { .. }, st; }
-    if !el.unknown_size && decl_end > container_end { return EbmlElement { .. }, trunc_st; }
+    if el.unknown_size {
+        guard allow_eof_trunc else { return EbmlElement { .. }, DemuxStatus.InvalidHeader; }
+        return el, DemuxStatus.Ok;
+    }
+    if decl_end > container_end { return EbmlElement { .. }, trunc_st; }
     el.payload_end = decl_end;
     return el, DemuxStatus.Ok;
 }

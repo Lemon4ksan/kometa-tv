@@ -1393,6 +1393,496 @@ fn test_mp4_large_binary_seek() {
     assert(kometa_tv::mp4_find_seek_sample(cur, 4_999_000) == 4999);
 }
 
+fn ebml_write_u32_be(out: u8[>..]&, id: u32, v: u32) {
+    var b: u8[>..] = [];
+    push_be32(b, v);
+    ebml_write_elem(out, id, b[..]);
+}
+
+fn push_zlib_stored(out: u8[>..]&, raw: const u8[:]) {
+    out.push(0x78);
+    out.push(0x9C);
+    out.push(0x01);
+    push_le16(out, raw.len as! u16);
+    push_le16(out, (raw.len ^ 0xFFFF) as! u16);
+    out.append(raw);
+    push_be32(out, kometa_video::adler32_sum(raw));
+}
+
+fn ebml_write_cue_point(cues: u8[>..]&, tc: u32, track: u8, cluster_rel: u32) {
+    var tp: u8[>..] = [];
+    ebml_write_u8(tp, 0xF7, track);
+    ebml_write_u32_be(tp, 0xF1, cluster_rel);
+    var cp: u8[>..] = [];
+    ebml_write_u32_be(cp, 0xB3, tc);
+    ebml_write_elem(cp, 0xB7, tp[..]);
+    ebml_write_elem(cues, 0xBB, cp[..]);
+}
+
+fn ebml_write_ebml_hdr(out: u8[>..]&, doc_type: const u8[:]) {
+    out.clear();
+    var ebml_body: u8[>..] = [];
+    ebml_write_elem(ebml_body, 0x4282, doc_type);
+    ebml_write_elem(out, 0x1A45DFA3, ebml_body[..]);
+    ebml_push_id(out, 0x18538067);
+    out.push(0xFF);
+}
+
+fn ebml_write_vp9_track(tracks: u8[>..]&, comp_algo: i32, strip_bytes: const u8[:]) {
+    var vid_box: u8[>..] = [];
+    ebml_write_u16_be(vid_box, 0xB0, 32);
+    ebml_write_u16_be(vid_box, 0xBA, 32);
+    var t1: u8[>..] = [];
+    ebml_write_u8(t1, 0xD7, 1);
+    ebml_write_u8(t1, 0x83, 1);
+    ebml_write_elem(t1, 0x86, "V_VP9");
+    ebml_write_elem(t1, 0xE0, vid_box[..]);
+    if comp_algo == 0 || comp_algo == 3 {
+        var cc: u8[>..] = [];
+        ebml_write_u8(cc, 0x4254, comp_algo as! u8);
+        if comp_algo == 3 && strip_bytes.len > 0 {
+            ebml_write_elem(cc, 0x4255, strip_bytes);
+        }
+        var ce: u8[>..] = [];
+        ebml_write_u8(ce, 0x5033, 0);
+        ebml_write_elem(ce, 0x5034, cc[..]);
+        var ces: u8[>..] = [];
+        ebml_write_elem(ces, 0x6240, ce[..]);
+        ebml_write_elem(t1, 0x6D80, ces[..]);
+    }
+    ebml_write_elem(tracks, 0xAE, t1[..]);
+}
+
+fn ebml_write_audio_track(tracks: u8[>..]&, track: u8, codec_id: const u8[:], priv: const u8[:]) {
+    var aud_box: u8[>..] = [];
+    ebml_write_u8(aud_box, 0x9F, 2);
+    var t2: u8[>..] = [];
+    ebml_write_u8(t2, 0xD7, track);
+    ebml_write_u8(t2, 0x83, 2);
+    ebml_write_elem(t2, 0x86, codec_id);
+    if priv.len > 0 { ebml_write_elem(t2, 0x63A2, priv); }
+    ebml_write_elem(t2, 0xE1, aud_box[..]);
+    ebml_write_elem(tracks, 0xAE, t2[..]);
+}
+
+fn build_mkv_unsup_audio_pass(
+    out:        u8[>..]&,
+    doc_type:   const u8[:],
+    codec_id:   const u8[:],
+    priv:       const u8[:],
+    c1_rel_in:  u32,
+    c2_rel_in:  u32,
+    c1_rel_out: u32&,
+    c2_rel_out: u32&,
+) {
+    ebml_write_ebml_hdr(out, doc_type);
+    let seg_start = out.len;
+    var info_body: u8[>..] = [];
+    const TC_SCALE: u8[3] = [0x0F, 0x42, 0x40];
+    ebml_write_elem(info_body, 0x2AD7B1, TC_SCALE[..]);
+    ebml_write_elem(out, 0x1549A966, info_body[..]);
+
+    var tracks: u8[>..] = [];
+    ebml_write_vp9_track(tracks, -1, out[0..0]);
+    ebml_write_audio_track(tracks, 2, codec_id, priv);
+    ebml_write_elem(out, 0x1654AE6B, tracks[..]);
+
+    var cues: u8[>..] = [];
+    ebml_write_cue_point(cues, 0, 1, c1_rel_in);
+    ebml_write_cue_point(cues, 80, 1, c2_rel_in);
+    ebml_write_elem(out, 0x1C53BB6B, cues[..]);
+
+    const LACED_AUD: u8[7] = [0x82, 1, 2, 0xAA, 0xBB, 0xCC, 0xDD];
+    var pkt: u8[>..] = [];
+    c1_rel_out = (out.len - seg_start) as! u32;
+    var c1: u8[>..] = [];
+    ebml_write_u8(c1, 0xE7, 0);
+    load_vp9_pkt(0, pkt);
+    ebml_write_simple_block(c1, 1, 0, true, pkt[..]);
+    ebml_write_simple_block(c1, 2, 10, true, LACED_AUD[..]);
+    load_vp9_pkt(1, pkt);
+    ebml_write_simple_block(c1, 1, 40, false, pkt[..]);
+    ebml_write_elem(out, 0x1F43B675, c1[..]);
+
+    c2_rel_out = (out.len - seg_start) as! u32;
+    var c2: u8[>..] = [];
+    ebml_write_u8(c2, 0xE7, 80);
+    load_vp9_pkt(0, pkt);
+    ebml_write_simple_block(c2, 1, 0, true, pkt[..]);
+    ebml_write_simple_block(c2, 2, 20, true, LACED_AUD[..]);
+    load_vp9_pkt(1, pkt);
+    ebml_write_simple_block(c2, 1, 40, false, pkt[..]);
+    ebml_write_elem(out, 0x1F43B675, c2[..]);
+}
+
+fn test_mkv_unsupported_audio_fallback() {
+    var vid = make_video_work();
+    var work = make_work();
+    var sess = kometa_av::AvSession { .. };
+    var mkv: u8[>..] = [];
+    const AAC_CFG: u8[2] = [0x11, 0x90];
+    var r1: u32 = 0;
+    var r2: u32 = 0;
+    build_mkv_unsup_audio_pass(mkv, "matroska", "A_AAC", AAC_CFG[..], 0, 0, r1, r2);
+    build_mkv_unsup_audio_pass(mkv, "matroska", "A_AAC", AAC_CFG[..], r1, r2, r1, r2);
+
+    assert(kometa_av::av_open_memory(sess, vid, work, mkv[..]) == kometa_av::AvStatus.Ready);
+    let info = kometa_av::av_info(sess);
+    assert(info.container == kometa_av::AvContainer.Webm);
+    assert(info.has_video);
+    assert(!info.has_audio);
+    assert(!kometa_av::av_may_have_audio(sess));
+    assert(sess.audio_eos);
+    assert(info.width == 32);
+    assert(sess.webm_cues_loaded);
+    assert(sess.webm_cues.len == 2);
+    for i in 4 {
+        assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.VideoFrame);
+        assert(work.frame.pts_us == i * 40_000);
+    }
+    assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.Eos);
+    assert(kometa_av::av_seek_us(sess, vid, work, 80_000) == kometa_av::AvStatus.Ok);
+    assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 80_000);
+
+    const BAD_OPUS: u8[19] = [
+        'O', 'p', 'u', 's', 'H', 'e', 'a', 'd',
+        99, 2, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0,
+    ];
+    build_mkv_unsup_audio_pass(mkv, "webm", "A_OPUS", BAD_OPUS[..], 0, 0, r1, r2);
+    build_mkv_unsup_audio_pass(mkv, "webm", "A_OPUS", BAD_OPUS[..], r1, r2, r1, r2);
+    assert(kometa_av::av_open_memory(sess, vid, work, mkv[..]) == kometa_av::AvStatus.Ready);
+    let binfo = kometa_av::av_info(sess);
+    assert(binfo.has_video);
+    assert(!binfo.has_audio);
+    assert(!kometa_av::av_may_have_audio(sess));
+    assert(sess.audio_eos);
+    for i in 4 {
+        assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.VideoFrame);
+        assert(work.frame.pts_us == i * 40_000);
+    }
+    assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.Eos);
+}
+
+fn build_mkv_tail_seekhead_pass(
+    out:         u8[>..]&,
+    cues_rel_in: u32,
+    seg_start:   i64&,
+    c1_abs:      i64&,
+    c2_abs:      i64&,
+    cues_abs:    i64&,
+) {
+    ebml_write_ebml_hdr(out, "matroska");
+    seg_start = out.len;
+
+    var sk: u8[>..] = [];
+    ebml_write_u32_be(sk, 0x53AB, 0x1C53BB6B);
+    ebml_write_u32_be(sk, 0x53AC, cues_rel_in);
+    var sh: u8[>..] = [];
+    ebml_write_elem(sh, 0x4DBB, sk[..]);
+    ebml_write_elem(out, 0x114D9B74, sh[..]);
+
+    var info_body: u8[>..] = [];
+    const TC_SCALE: u8[3] = [0x0F, 0x42, 0x40];
+    ebml_write_elem(info_body, 0x2AD7B1, TC_SCALE[..]);
+    ebml_write_elem(out, 0x1549A966, info_body[..]);
+
+    var tracks: u8[>..] = [];
+    ebml_write_vp9_track(tracks, -1, out[0..0]);
+    ebml_write_audio_track(tracks, 2, "A_AAC", out[0..0]);
+    ebml_write_elem(out, 0x1654AE6B, tracks[..]);
+
+    var pkt: u8[>..] = [];
+    c1_abs = out.len;
+    var c1: u8[>..] = [];
+    ebml_write_u8(c1, 0xE7, 0);
+    load_vp9_pkt(0, pkt);
+    ebml_write_simple_block(c1, 1, 0, true, pkt[..]);
+    load_vp9_pkt(1, pkt);
+    ebml_write_simple_block(c1, 1, 40, false, pkt[..]);
+    ebml_write_elem(out, 0x1F43B675, c1[..]);
+
+    var void_zeros: u8[>..] = [];
+    void_zeros.resize(14_000, 0);
+    for _ in 5 { ebml_write_elem(out, 0xEC, void_zeros[..]); }
+
+    c2_abs = out.len;
+    var c2: u8[>..] = [];
+    ebml_write_u8(c2, 0xE7, 80);
+    load_vp9_pkt(0, pkt);
+    ebml_write_simple_block(c2, 1, 0, true, pkt[..]);
+    load_vp9_pkt(1, pkt);
+    ebml_write_simple_block(c2, 1, 40, false, pkt[..]);
+    ebml_write_elem(out, 0x1F43B675, c2[..]);
+
+    cues_abs = out.len;
+    var cues: u8[>..] = [];
+    ebml_write_cue_point(cues, 0, 1, (c1_abs - seg_start) as! u32);
+    ebml_write_cue_point(cues, 80, 1, (c2_abs - seg_start) as! u32);
+    ebml_write_elem(out, 0x1C53BB6B, cues[..]);
+}
+
+fn test_mkv_tail_seekhead_cues_seek() {
+    var vid = make_video_work();
+    var work = make_work();
+    var sess = kometa_av::AvSession { .. };
+    var mkv:      u8[>..] = [];
+    var seg_s:    i64     = 0;
+    var c1_off:   i64     = 0;
+    var c2_off:   i64     = 0;
+    var cues_off: i64     = 0;
+    build_mkv_tail_seekhead_pass(mkv, 0, seg_s, c1_off, c2_off, cues_off);
+    let cues_off0 = cues_off;
+    build_mkv_tail_seekhead_pass(mkv, (cues_off - seg_s) as! u32, seg_s, c1_off, c2_off, cues_off);
+    assert(cues_off == cues_off0);
+    assert(cues_off > 65536);
+
+    var st = kometa_av::av_reset(sess, vid, work, mkv.len, true);
+    assert(st == kometa_av::AvStatus.NeedRead);
+    assert(sess.need_owner == kometa_av::AvNeedOwner.VideoMeta);
+    let nd0 = kometa_av::av_need(sess);
+    st = kometa_av::av_feed_read(sess, vid, work, 0, mkv[0..nd0.max_bytes]);
+    assert(st == kometa_av::AvStatus.NeedRead);
+    assert(sess.need_owner == kometa_av::AvNeedOwner.WebmCues);
+    assert(sess.need.offset == cues_off);
+    assert(sess.webm.info.cues_seek_off == cues_off);
+    assert(!sess.webm_cues_loaded);
+    assert(pump_mem_needs(sess, vid, work, mkv[..], st) == kometa_av::AvStatus.Ready);
+    assert(sess.webm_cues_loaded);
+    assert(sess.webm_cues.len == 2);
+    assert(sess.webm_cues[0].pts_us == 0);
+    assert(sess.webm_cues[0].cluster_off == c1_off);
+    assert(sess.webm_cues[1].pts_us == 80_000);
+    assert(sess.webm_cues[1].cluster_off == c2_off);
+    assert(sess.video_io_start == c1_off);
+
+    let k_cues, ok_cues = kometa_av::av_seek_video_keyframe(sess, vid, 95_000);
+    assert(k_cues == 0 && ok_cues);
+    assert(sess.video_io_start == c2_off);
+    assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 80_000);
+    assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 120_000);
+    assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.Eos);
+
+    assert(kometa_av::av_seek_us(sess, vid, work, 40_000) == kometa_av::AvStatus.Ok);
+    assert(sess.video_io_start == c1_off);
+    assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 40_000);
+}
+
+fn ebml_write_vp9_c1_c2_zlib(out: u8[>..]&) {
+    var pkt:  u8[>..] = [];
+    var zbuf: u8[>..] = [];
+    var c1:   u8[>..] = [];
+    ebml_write_u8(c1, 0xE7, 0);
+    load_vp9_pkt(0, pkt);
+    zbuf.clear();
+    push_zlib_stored(zbuf, pkt[..]);
+    ebml_write_simple_block(c1, 1, 0, true, zbuf[..]);
+    load_vp9_pkt(1, pkt);
+    zbuf.clear();
+    push_zlib_stored(zbuf, pkt[..]);
+    ebml_write_simple_block(c1, 1, 40, false, zbuf[..]);
+    ebml_write_elem(out, 0x1F43B675, c1[..]);
+
+    var c2: u8[>..] = [];
+    ebml_write_u8(c2, 0xE7, 80);
+    load_vp9_pkt(2, pkt);
+    zbuf.clear();
+    push_zlib_stored(zbuf, pkt[..]);
+    ebml_write_simple_block(c2, 1, 0, false, zbuf[..]);
+    load_vp9_pkt(3, pkt);
+    zbuf.clear();
+    push_zlib_stored(zbuf, pkt[..]);
+    ebml_write_simple_block(c2, 1, 40, false, zbuf[..]);
+    ebml_write_elem(out, 0x1F43B675, c2[..]);
+}
+
+fn build_mkv_cenc_clip(out: u8[>..]&, comp_algo: i32) {
+    var pkt0: u8[>..] = [];
+    load_vp9_pkt(0, pkt0);
+    ebml_write_ebml_hdr(out, "matroska");
+    var info_body: u8[>..] = [];
+    const TC_SCALE: u8[3] = [0x0F, 0x42, 0x40];
+    ebml_write_elem(info_body, 0x2AD7B1, TC_SCALE[..]);
+    ebml_write_elem(out, 0x1549A966, info_body[..]);
+
+    var tracks: u8[>..] = [];
+    ebml_write_vp9_track(tracks, comp_algo, pkt0[0..4]);
+    ebml_write_elem(out, 0x1654AE6B, tracks[..]);
+    if comp_algo == 0 {
+        ebml_write_vp9_c1_c2_zlib(out);
+        return;
+    }
+    var c1: u8[>..] = [];
+    ebml_write_u8(c1, 0xE7, 0);
+    ebml_write_simple_block(c1, 1, 0, true, pkt0[4..]);
+    ebml_write_elem(out, 0x1F43B675, c1[..]);
+    var c2: u8[>..] = [];
+    ebml_write_u8(c2, 0xE7, 80);
+    ebml_write_simple_block(c2, 1, 0, true, pkt0[4..]);
+    ebml_write_elem(out, 0x1F43B675, c2[..]);
+}
+
+fn test_mkv_content_encodings_session() {
+    var vid = make_video_work();
+    var work = make_work();
+    var sess = kometa_av::AvSession { .. };
+    var ref_webm: u8[>..] = [];
+    build_vp9_webm_video_only(ref_webm);
+    assert(kometa_av::av_open_memory(sess, vid, work, ref_webm[..]) == kometa_av::AvStatus.Ready);
+    var ref_crc: u32[4] = [0; 4];
+    for i in 4 {
+        assert(step_video_mem(sess, vid, work.frame, ref_webm[..]) == kometa_av::AvStatus.VideoFrame);
+        ref_crc[i] = frame_yuv_crc32(work.frame);
+    }
+
+    var mkv_strip: u8[>..] = [];
+    build_mkv_cenc_clip(mkv_strip, 3);
+    assert(kometa_av::av_open_memory(sess, vid, work, mkv_strip[..]) == kometa_av::AvStatus.Ready);
+    assert(sess.webm.info.video.comp_algo == 3);
+    assert(sess.webm.info.video.strip_len == 4);
+    assert(kometa_tv::webm_needs_unpack(sess.webm.info));
+    assert(step_video_mem(sess, vid, work.frame, mkv_strip[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 0);
+    assert(frame_yuv_crc32(work.frame) == ref_crc[0]);
+    assert(step_video_mem(sess, vid, work.frame, mkv_strip[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 80_000);
+    assert(frame_yuv_crc32(work.frame) == ref_crc[0]);
+    assert(step_video_mem(sess, vid, work.frame, mkv_strip[..]) == kometa_av::AvStatus.Eos);
+    assert(kometa_av::av_seek_us(sess, vid, work, 0) == kometa_av::AvStatus.Ok);
+    assert(sess.unpack_buf.len == 0);
+    assert(step_video_mem(sess, vid, work.frame, mkv_strip[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(frame_yuv_crc32(work.frame) == ref_crc[0]);
+
+    var mkv_zlib: u8[>..] = [];
+    build_mkv_cenc_clip(mkv_zlib, 0);
+    assert(kometa_av::av_open_memory(sess, vid, work, mkv_zlib[..]) == kometa_av::AvStatus.Ready);
+    assert(sess.webm.info.video.comp_algo == 0);
+    assert(kometa_tv::webm_needs_unpack(sess.webm.info));
+    for i in 4 {
+        assert(step_video_mem(sess, vid, work.frame, mkv_zlib[..]) == kometa_av::AvStatus.VideoFrame);
+        assert(work.frame.pts_us == i * 40_000);
+        assert(frame_yuv_crc32(work.frame) == ref_crc[i]);
+    }
+    assert(step_video_mem(sess, vid, work.frame, mkv_zlib[..]) == kometa_av::AvStatus.Eos);
+    assert(kometa_av::av_seek_us(sess, vid, work, 0) == kometa_av::AvStatus.Ok);
+    assert(sess.unpack_buf.len == 0);
+    assert(step_video_mem(sess, vid, work.frame, mkv_zlib[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(frame_yuv_crc32(work.frame) == ref_crc[0]);
+}
+
+fn build_mkv_h264_pass(
+    out:        u8[>..]&,
+    dur_f32:    u32,
+    max_cue_ms: u32,
+    c1_rel_in:  u32,
+    c1_rel_out: u32&,
+) {
+    ebml_write_ebml_hdr(out, "matroska");
+    let seg_start = out.len;
+    var info_body: u8[>..] = [];
+    const TC_SCALE: u8[3] = [0x0F, 0x42, 0x40];
+    ebml_write_elem(info_body, 0x2AD7B1, TC_SCALE[..]);
+    if dur_f32 != 0 { ebml_write_u32_be(info_body, 0x4489, dur_f32); }
+    ebml_write_elem(out, 0x1549A966, info_body[..]);
+
+    var vid_box: u8[>..] = [];
+    ebml_write_u16_be(vid_box, 0xB0, 64);
+    ebml_write_u16_be(vid_box, 0xBA, 48);
+    var avcc: u8[>..] = [];
+    build_avc1_avcc(avcc);
+    var t1: u8[>..] = [];
+    ebml_write_u8(t1, 0xD7, 1);
+    ebml_write_u8(t1, 0x83, 1);
+    ebml_write_elem(t1, 0x86, "V_MPEG4/ISO/AVC");
+    ebml_write_elem(t1, 0x63A2, avcc[..]);
+    ebml_write_elem(t1, 0xE0, vid_box[..]);
+    var tracks: u8[>..] = [];
+    ebml_write_elem(tracks, 0xAE, t1[..]);
+    ebml_write_elem(out, 0x1654AE6B, tracks[..]);
+
+    if max_cue_ms > 0 {
+        var cues: u8[>..] = [];
+        ebml_write_cue_point(cues, 80, 1, c1_rel_in);
+        ebml_write_cue_point(cues, max_cue_ms, 1, c1_rel_in);
+        ebml_write_elem(out, 0x1C53BB6B, cues[..]);
+    }
+
+    const H264_PTS: i16[6] = [80, 200, 120, 160, 290, 240];
+    c1_rel_out = (out.len - seg_start) as! u32;
+    var c1: u8[>..] = [];
+    ebml_write_u8(c1, 0xE7, 0);
+    var pkt: u8[>..] = [];
+    for i in 6 {
+        load_h264_b_avcc_sample(i, pkt);
+        ebml_write_simple_block(c1, 1, H264_PTS[i], i == 0, pkt[..]);
+    }
+    ebml_write_elem(out, 0x1F43B675, c1[..]);
+}
+
+fn build_mkv_h264_clip(out: u8[>..]&, dur_f32: u32, max_cue_ms: u32) {
+    var r1: u32 = 0;
+    build_mkv_h264_pass(out, dur_f32, max_cue_ms, 0, r1);
+    if max_cue_ms > 0 {
+        build_mkv_h264_pass(out, dur_f32, max_cue_ms, r1, r1);
+    }
+}
+
+fn test_mkv_sync_skip_export_before_us() {
+    var vid = make_video_work();
+    var work = make_work();
+    var sess = kometa_av::AvSession { .. };
+    var mkv: u8[>..] = [];
+    build_mkv_h264_clip(mkv, 0, 0);
+    assert(kometa_av::av_open_memory(sess, vid, work, mkv[..]) == kometa_av::AvStatus.Ready);
+    var seq_crc: u32[6] = [0; 6];
+    for i in 6 {
+        assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.VideoFrame);
+        seq_crc[i] = frame_yuv_crc32(work.frame);
+    }
+    assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.Eos);
+
+    assert(kometa_av::av_seek_us(sess, vid, work, 200_000) == kometa_av::AvStatus.Ok);
+    assert(sess.dec.skip_export_before_us == 200_000);
+    assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 200_000);
+    assert(frame_yuv_crc32(work.frame) == seq_crc[3]);
+    assert(sess.dec.skip_export_before_us == -1);
+    kometa_av::av_set_ckpt_skip_all(sess, true);
+    assert(sess.dec.skip_export_before_us > 1_000_000_000_000);
+    let _, sk_ok = kometa_av::av_seek_video_keyframe(sess, vid, 0, true);
+    assert(sk_ok);
+    assert(sess.dec.skip_export_before_us == -1);
+
+    build_mkv_h264_clip(mkv, 0x43C80000, 0);
+    assert(kometa_av::av_open_memory(sess, vid, work, mkv[..]) == kometa_av::AvStatus.Ready);
+    assert(kometa_av::av_seek_us(sess, vid, work, 160_000) == kometa_av::AvStatus.Ok);
+    assert(sess.dec.skip_export_before_us == 160_000);
+    assert(kometa_av::av_seek_us(sess, vid, work, 350_000) == kometa_av::AvStatus.Ok);
+    assert(sess.dec.skip_export_before_us == 200_000);
+    assert(step_video_mem(sess, vid, work.frame, mkv[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 290_000);
+    assert(frame_yuv_crc32(work.frame) == seq_crc[5]);
+
+    build_mkv_h264_clip(mkv, 0x43160000, 0);
+    assert(kometa_av::av_open_memory(sess, vid, work, mkv[..]) == kometa_av::AvStatus.Ready);
+    assert(kometa_av::av_seek_us(sess, vid, work, 120_000) == kometa_av::AvStatus.Ok);
+    assert(sess.dec.skip_export_before_us == -1);
+
+    build_mkv_h264_clip(mkv, 0, 450);
+    assert(kometa_av::av_open_memory(sess, vid, work, mkv[..]) == kometa_av::AvStatus.Ready);
+    assert(sess.webm_cues_loaded);
+    assert(kometa_av::av_seek_us(sess, vid, work, 350_000) == kometa_av::AvStatus.Ok);
+    assert(sess.dec.skip_export_before_us == 250_000);
+
+    build_vp9_webm_video_only(mkv);
+    assert(kometa_av::av_open_memory(sess, vid, work, mkv[..]) == kometa_av::AvStatus.Ready);
+    assert(kometa_av::av_seek_us(sess, vid, work, 80_000) == kometa_av::AvStatus.Ok);
+    assert(sess.dec.skip_export_before_us == -1);
+}
+
 fn run_all_tests() {
     test_av_open_memory_errors();
     test_synthetic_ivf_and_video_only();
@@ -1404,6 +1894,10 @@ fn run_all_tests() {
     test_h264_reordered_scrub_and_seek();
     test_video_only_session_helpers();
     test_mp4_large_binary_seek();
+    test_mkv_unsupported_audio_fallback();
+    test_mkv_tail_seekhead_cues_seek();
+    test_mkv_content_encodings_session();
+    test_mkv_sync_skip_export_before_us();
     var real_cnt: i64 = 0;
     if test_real_mp4_clip("sample_av.mp4", false) { real_cnt += 1; }
     if test_real_mp4_clip("sample_moov_end.mp4", true) { real_cnt += 1; }

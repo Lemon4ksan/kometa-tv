@@ -6,34 +6,52 @@ namespace kometa_tv;
 const WEBM_DEFAULT_TC_NS: u64 = 1_000_000;
 const WEBM_TRACK_VIDEO:   u64 = 1;
 
-const ID_EBML:            u32 = 0x1A45DFA3;
-const ID_DOC_TYPE:        u32 = 0x4282;
-const ID_SEGMENT:         u32 = 0x18538067;
-const ID_SEEK_HEAD:       u32 = 0x114D9B74;
-const ID_INFO:            u32 = 0x1549A966;
-const ID_TRACKS:          u32 = 0x1654AE6B;
-const ID_CHAPTERS:        u32 = 0x1043A770;
-const ID_CLUSTER:         u32 = 0x1F43B675;
-const ID_CUES:            u32 = 0x1C53BB6B;
-const ID_TAGS:            u32 = 0x1254C367;
-const ID_ATTACHMENTS:     u32 = 0x1941A469;
-const ID_TIMECODE_SCALE:  u32 = 0x2AD7B1;
-const ID_DURATION:        u32 = 0x4489;
-const ID_TRACK_ENTRY:     u32 = 0xAE;
-const ID_TRACK_NUMBER:    u32 = 0xD7;
-const ID_TRACK_TYPE:      u32 = 0x83;
-const ID_DEF_DURATION:    u32 = 0x23E383;
-const ID_CODEC_ID:        u32 = 0x86;
-const ID_CODEC_PRIVATE:   u32 = 0x63A2;
-const ID_VIDEO:           u32 = 0xE0;
-const ID_PIXEL_WIDTH:     u32 = 0xB0;
-const ID_PIXEL_HEIGHT:    u32 = 0xBA;
-const ID_CLUSTER_TC:      u32 = 0xE7;
-const ID_SIMPLE_BLOCK:    u32 = 0xA3;
-const ID_BLOCK_GROUP:     u32 = 0xA0;
-const ID_BLOCK:           u32 = 0xA1;
-const ID_BLOCK_DURATION:  u32 = 0x9B;
-const ID_REFERENCE_BLOCK: u32 = 0xFB;
+const ID_EBML:              u32 = 0x1A45DFA3;
+const ID_EBML_MAX_ID_LEN:   u32 = 0x42F2;
+const ID_EBML_MAX_SZ_LEN:   u32 = 0x42F3;
+const ID_DOC_TYPE:          u32 = 0x4282;
+const ID_SEGMENT:           u32 = 0x18538067;
+const ID_SEEK_HEAD:         u32 = 0x114D9B74;
+const ID_INFO:              u32 = 0x1549A966;
+const ID_TRACKS:            u32 = 0x1654AE6B;
+const ID_CHAPTERS:          u32 = 0x1043A770;
+const ID_CLUSTER:           u32 = 0x1F43B675;
+const ID_CUES:              u32 = 0x1C53BB6B;
+const ID_TAGS:              u32 = 0x1254C367;
+const ID_ATTACHMENTS:       u32 = 0x1941A469;
+const ID_TIMECODE_SCALE:    u32 = 0x2AD7B1;
+const ID_DURATION:          u32 = 0x4489;
+const ID_TRACK_ENTRY:       u32 = 0xAE;
+const ID_TRACK_NUMBER:      u32 = 0xD7;
+const ID_TRACK_TYPE:        u32 = 0x83;
+const ID_DEF_DURATION:      u32 = 0x23E383;
+const ID_CODEC_ID:          u32 = 0x86;
+const ID_CODEC_PRIVATE:     u32 = 0x63A2;
+const ID_VIDEO:             u32 = 0xE0;
+const ID_PIXEL_WIDTH:       u32 = 0xB0;
+const ID_PIXEL_HEIGHT:      u32 = 0xBA;
+const ID_CLUSTER_TC:        u32 = 0xE7;
+const ID_SIMPLE_BLOCK:      u32 = 0xA3;
+const ID_BLOCK_GROUP:       u32 = 0xA0;
+const ID_BLOCK:             u32 = 0xA1;
+const ID_BLOCK_DURATION:    u32 = 0x9B;
+const ID_REFERENCE_BLOCK:   u32 = 0xFB;
+const ID_FLAG_ENABLED:      u32 = 0xB9;
+const ID_FLAG_DEFAULT:      u32 = 0x88;
+const ID_CONTENT_ENCODINGS: u32 = 0x6D80;
+const ID_CONTENT_ENCODING:  u32 = 0x6240;
+const ID_CONTENT_ENC_TYPE:  u32 = 0x5033;
+const ID_CONTENT_COMP:      u32 = 0x5034;
+const ID_CONTENT_COMP_ALGO: u32 = 0x4254;
+const ID_CONTENT_COMP_SET:  u32 = 0x4255;
+const ID_SEEK:              u32 = 0x4DBB;
+const ID_SEEK_ID:           u32 = 0x53AB;
+const ID_SEEK_POS:          u32 = 0x53AC;
+const ID_CUE_POINT:         u32 = 0xBB;
+const ID_CUE_TIME:          u32 = 0xB3;
+const ID_CUE_TRACK_POS:     u32 = 0xB7;
+const ID_CUE_TRACK:         u32 = 0xF7;
+const ID_CUE_CLUSTER_POS:   u32 = 0xF1;
 
 enum WebmDocType {
     Unknown,
@@ -49,6 +67,10 @@ struct WebmVideoTrack {
     default_duration_ns: u64        = 0,
     codec_private_off:   i64        = 0,
     codec_private_len:   i64        = 0,
+    flag_default:        bool       = true,
+    comp_algo:           i32        = -1,
+    strip_len:           i32        = 0,
+    strip_bytes:         u8[32]     = [0; 32],
     found:               bool       = false,
 }
 
@@ -62,18 +84,41 @@ struct WebmInfo {
     first_cluster_offset: i64            = -1,
     scan_pos:             i64            = -1,
     has_tracks:           bool           = false,
+    max_id_len:           i64            = 4,
+    max_size_len:         i64            = 8,
+    segment_data_start:   i64            = -1,
+    cues_off:             i64            = -1,
+    cues_len:             i64            = 0,
+    cues_seek_off:        i64            = -1,
+    info_seek_off:        i64            = -1,
+    tracks_seek_off:      i64            = -1,
+}
+
+// Parsed WebM CuePoint entry mapping presentation time to a Segment Cluster offset.
+struct WebmCuePoint {
+    pts_us:      i64 = 0,
+    cluster_off: i64 = 0,
 }
 
 // Streaming cursor yielding video packets sequentially across WebM Clusters.
 struct WebmVideoCursor {
     info:             WebmInfo,
-    cluster_pos:      i64  = -1,
-    cluster_end:      i64  = -1,
-    cluster_unknown:  bool = false,
-    elem_pos:         i64  = -1,
-    cluster_tc_ticks: u64  = 0,
-    in_cluster:       bool = false,
-    saw_cluster:      bool = false,
+    cluster_pos:      i64      = -1,
+    cluster_end:      i64      = -1,
+    cluster_unknown:  bool     = false,
+    elem_pos:         i64      = -1,
+    cluster_tc_ticks: u64      = 0,
+    in_cluster:       bool     = false,
+    saw_cluster:      bool     = false,
+    lace_active:      bool     = false,
+    lace_idx:         i32      = 0,
+    lace_cnt:         i32      = 0,
+    lace_next_off:    i64      = 0,
+    lace_block_start: i64      = 0,
+    lace_pts_us:      i64      = 0,
+    lace_dur_us:      i64      = 0,
+    lace_keyframe:    bool     = false,
+    lace_sizes:       i64[256] = [0; 256],
 }
 
 // Returns true when `src` begins with an EBML header signature.
@@ -86,6 +131,28 @@ fn codec_private_slice(info: const WebmInfo&, src: const u8[:]) -> const u8[:] {
     return slice_range(src, info.video.codec_private_off, info.video.codec_private_len);
 }
 
+// Returns true when the selected video track requires packet decompression or header restoration.
+fn webm_needs_unpack(info: const WebmInfo&) -> bool {
+    return info.video.comp_algo == 0 || info.video.comp_algo == 3;
+}
+
+// Unpacks a compressed or header-stripped video packet into `out`, bounded by `max_out`.
+fn webm_unpack_packet(info: const WebmInfo&, raw_pkt: const u8[:], out: u8[>..]&, max_out: i64) -> bool {
+    out.clear();
+    guard max_out >= 0 else { return false; }
+    if info.video.comp_algo == 0 {
+        return kometa_video::ok(kometa_video::inflate_zlib(raw_pkt, out, max_out));
+    }
+    if info.video.comp_algo == 3 {
+        let slen: i64 = info.video.strip_len;
+        guard slen >= 0 && slen <= 32 && raw_pkt.len <= max_out - slen else { return false; }
+        if slen > 0 { out.append(info.video.strip_bytes[0..slen]); }
+        out.append(raw_pkt);
+        return true;
+    }
+    return false;
+}
+
 fn webm_codec_from_id(raw_id: const u8[:]) -> VideoCodec {
     let s = ebml_trim_nul(raw_id);
     if s == "V_VP8" { return VideoCodec.Vp8; }
@@ -93,6 +160,12 @@ fn webm_codec_from_id(raw_id: const u8[:]) -> VideoCodec {
     if s == "V_AV1" { return VideoCodec.Av1; }
     if s == "V_MPEG4/ISO/AVC" { return VideoCodec.H264; }
     return VideoCodec.Unknown;
+}
+
+fn webm_read_uint_range(src: const u8[:], el: EbmlElement, lo: u64, hi: u64) -> i64, bool {
+    let v, ok = ebml_read_uint(src, el.payload_start, el.payload_end);
+    guard ok && v >= lo && v <= hi else { return 0, false; }
+    return v as! i64, true;
 }
 
 fn webm_parse_ebml_hdr(src: const u8[:], ebml: EbmlElement, info: WebmInfo&) -> bool {
@@ -105,8 +178,28 @@ fn webm_parse_ebml_hdr(src: const u8[:], ebml: EbmlElement, info: WebmInfo&) -> 
             let dt = ebml_trim_nul(doc_sl);
             if dt == "webm" { info.doc_type = WebmDocType.Webm; }
             else if dt == "matroska" { info.doc_type = WebmDocType.Matroska; }
+        } else if el.id == ID_EBML_MAX_ID_LEN {
+            let v, ok = webm_read_uint_range(src, el, 1, 4);
+            guard ok else { return false; }
+            info.max_id_len = v;
+        } else if el.id == ID_EBML_MAX_SZ_LEN {
+            let v, ok = webm_read_uint_range(src, el, 1, 8);
+            guard ok else { return false; }
+            info.max_size_len = v;
         }
         pos = el.payload_end;
+    }
+    return true;
+}
+
+fn webm_copy_strip_bytes(src: const u8[:], el: EbmlElement, tr: WebmVideoTrack&) -> bool {
+    let n = el.payload_end - el.payload_start;
+    guard n >= 0 && n <= 32 else { return false; }
+    tr.strip_len = n as! i32;
+    var i: i64 = 0;
+    while i < n {
+        tr.strip_bytes[i] = src[el.payload_start + i];
+        i += 1;
     }
     return true;
 }
@@ -137,6 +230,39 @@ fn webm_parse_info(src: const u8[:], seg_info: EbmlElement, info: WebmInfo&) -> 
     return true;
 }
 
+fn webm_apply_content_comp_elem(
+    src:    const u8[:],
+    el:     EbmlElement,
+    tr:     WebmVideoTrack&,
+    algo:   i32&,
+    enc_ok: bool&,
+) -> bool {
+    if el.id == ID_CONTENT_COMP_ALGO {
+        let v, ok = ebml_read_uint(src, el.payload_start, el.payload_end);
+        guard ok else { return false; }
+        if v == 0 || v == 3 { algo = v as! i32; }
+        else { enc_ok = false; }
+        return true;
+    }
+    if el.id == ID_CONTENT_COMP_SET && !webm_copy_strip_bytes(src, el, tr) {
+        enc_ok = false;
+    }
+    return true;
+}
+
+fn webm_parse_content_comp(src: const u8[:], comp_el: EbmlElement, tr: WebmVideoTrack&, enc_ok: bool&) -> bool {
+    var algo: i32 = 0;
+    var pos = comp_el.payload_start;
+    while pos < comp_el.payload_end {
+        let el, st = ebml_next_element(src, pos, comp_el.payload_end, false);
+        guard st.ok() else { return false; }
+        guard webm_apply_content_comp_elem(src, el, tr, algo, enc_ok) else { return false; }
+        pos = el.payload_end;
+    }
+    if enc_ok { tr.comp_algo = algo; }
+    return true;
+}
+
 fn webm_parse_video_box(src: const u8[:], vid_el: EbmlElement, tr: WebmVideoTrack&) -> bool {
     var pos = vid_el.payload_start;
     while pos < vid_el.payload_end {
@@ -150,6 +276,31 @@ fn webm_parse_video_box(src: const u8[:], vid_el: EbmlElement, tr: WebmVideoTrac
         }
         pos = el.payload_end;
     }
+    return true;
+}
+
+fn webm_parse_content_encoding(src: const u8[:], enc_el: EbmlElement, tr: WebmVideoTrack&, enc_ok: bool&) -> bool {
+    var enc_type_ok: bool = true;
+    var comp_count:  i32  = 0;
+    var pos = enc_el.payload_start;
+    while pos < enc_el.payload_end {
+        let el, st = ebml_next_element(src, pos, enc_el.payload_end, false);
+        guard st.ok() else { return false; }
+        if el.id == ID_CONTENT_ENC_TYPE {
+            let v, ok = ebml_read_uint(src, el.payload_start, el.payload_end);
+            guard ok else { return false; }
+            enc_type_ok = v == 0;
+        } else if el.id == ID_CONTENT_COMP {
+            comp_count += 1;
+            if comp_count == 1 {
+                guard webm_parse_content_comp(src, el, tr, enc_ok) else { return false; }
+            } else {
+                enc_ok = false;
+            }
+        }
+        pos = el.payload_end;
+    }
+    if !enc_type_ok || comp_count != 1 { enc_ok = false; }
     return true;
 }
 
@@ -176,25 +327,76 @@ fn webm_apply_track_scalar(src: const u8[:], el: EbmlElement, tr: WebmVideoTrack
     return true;
 }
 
+fn webm_parse_content_encodings(
+    src:       const u8[:],
+    encs_el:   EbmlElement,
+    tr:        WebmVideoTrack&,
+    enc_count: i32&,
+    enc_ok:    bool&,
+) -> bool {
+    var pos = encs_el.payload_start;
+    while pos < encs_el.payload_end {
+        let el, st = ebml_next_element(src, pos, encs_el.payload_end, false);
+        guard st.ok() else { return false; }
+        if el.id == ID_CONTENT_ENCODING {
+            enc_count += 1;
+            if enc_count == 1 {
+                guard webm_parse_content_encoding(src, el, tr, enc_ok) else { return false; }
+            } else {
+                enc_ok = false;
+            }
+        }
+        pos = el.payload_end;
+    }
+    return true;
+}
+
+fn webm_apply_track_flag(src: const u8[:], el: EbmlElement, tr: WebmVideoTrack&, flag_enabled: bool&) -> bool {
+    let v, ok = ebml_read_uint(src, el.payload_start, el.payload_end);
+    guard ok else { return false; }
+    if el.id == ID_FLAG_ENABLED { flag_enabled = v != 0; }
+    else { tr.flag_default = v != 0; }
+    return true;
+}
+
 fn webm_parse_track_entry(src: const u8[:], entry: EbmlElement, info: WebmInfo&) -> bool {
     var tr = WebmVideoTrack { .. };
     var ttype = 0 as u64;
+    var flag_enabled: bool = true;
+    var enc_count:    i32  = 0;
+    var enc_ok:       bool = true;
     var pos = entry.payload_start;
     while pos < entry.payload_end {
         let el, st = ebml_next_element(src, pos, entry.payload_end, false);
         guard st.ok() else { return false; }
         if el.id == ID_VIDEO {
             guard webm_parse_video_box(src, el, tr) else { return false; }
+        } else if el.id == ID_CONTENT_ENCODINGS {
+            guard webm_parse_content_encodings(src, el, tr, enc_count, enc_ok) else { return false; }
+        } else if el.id == ID_FLAG_ENABLED || el.id == ID_FLAG_DEFAULT {
+            guard webm_apply_track_flag(src, el, tr, flag_enabled) else { return false; }
         } else {
             guard webm_apply_track_scalar(src, el, tr, ttype) else { return false; }
         }
         pos = el.payload_end;
     }
-    if ttype == WEBM_TRACK_VIDEO && tr.track_number > 0 && !info.video.found {
-        tr.found = true;
-        info.video = tr;
-    }
+    webm_select_video_track(tr, ttype, flag_enabled, enc_ok, info);
     return true;
+}
+
+fn webm_select_video_track(
+    tr:           WebmVideoTrack,
+    ttype:        u64,
+    flag_enabled: bool,
+    enc_ok:       bool,
+    info:         WebmInfo&,
+) {
+    guard ttype == WEBM_TRACK_VIDEO && tr.track_number > 0 else { return; }
+    guard flag_enabled && enc_ok && tr.codec != VideoCodec.Unknown else { return; }
+    if !info.video.found || (!info.video.flag_default && tr.flag_default) {
+        info.video = tr;
+        info.video.found = true;
+    }
 }
 
 fn webm_parse_tracks(src: const u8[:], tracks_el: EbmlElement, info: WebmInfo&) -> bool {
@@ -242,6 +444,58 @@ fn webm_scan_known_box(
     return if ok { DemuxStatus.Ok } else { DemuxStatus.InvalidHeader };
 }
 
+fn webm_record_seek_off(seek_id: u64, abs_off: i64, info: WebmInfo&) {
+    if seek_id == ID_CUES && info.cues_seek_off < 0 { info.cues_seek_off = abs_off; }
+    else if seek_id == ID_INFO && info.info_seek_off < 0 { info.info_seek_off = abs_off; }
+    else if seek_id == ID_TRACKS && info.tracks_seek_off < 0 { info.tracks_seek_off = abs_off; }
+}
+
+fn webm_parse_seek_entry(src: const u8[:], seek_el: EbmlElement, info: WebmInfo&) -> bool {
+    var seek_id = 0 as u64;
+    var seek_pos = 0 as u64;
+    var got: u32 = 0;
+    var pos = seek_el.payload_start;
+    while pos < seek_el.payload_end {
+        let el, st = ebml_next_element(src, pos, seek_el.payload_end, false);
+        guard st.ok() else { return false; }
+        if el.id == ID_SEEK_ID || el.id == ID_SEEK_POS {
+            let v, ok = ebml_read_uint(src, el.payload_start, el.payload_end);
+            guard ok else { return false; }
+            if el.id == ID_SEEK_ID { seek_id = v; got |= 1; }
+            else { seek_pos = v; got |= 2; }
+        }
+        pos = el.payload_end;
+    }
+    guard got == 3 && info.segment_data_start >= 0 else { return true; }
+    let max_rel = EBML_MAX_I64_U64 - (info.segment_data_start as! u64);
+    guard seek_pos <= max_rel else { return true; }
+    webm_record_seek_off(seek_id, info.segment_data_start + (seek_pos as! i64), info);
+    return true;
+}
+
+fn webm_parse_seek_head(src: const u8[:], sh_el: EbmlElement, info: WebmInfo&) -> bool {
+    var pos = sh_el.payload_start;
+    while pos < sh_el.payload_end {
+        let el, st = ebml_next_element(src, pos, sh_el.payload_end, false);
+        guard st.ok() else { return false; }
+        if el.id == ID_SEEK {
+            guard webm_parse_seek_entry(src, el, info) else { return false; }
+        }
+        pos = el.payload_end;
+    }
+    return true;
+}
+
+fn webm_scan_opt_box(src: const u8[:], child: EbmlElement, info: WebmInfo&) -> bool, DemuxStatus {
+    if child.id == ID_SEEK_HEAD {
+        guard webm_parse_seek_head(src, child, info) else { return true, DemuxStatus.InvalidHeader; }
+        return false, DemuxStatus.Ok;
+    }
+    info.cues_off = child.payload_start;
+    info.cues_len = child.payload_end - child.payload_start;
+    return false, DemuxStatus.Ok;
+}
+
 fn webm_scan_segment_child(
     src:      const u8[:],
     child:    EbmlElement,
@@ -257,6 +511,9 @@ fn webm_scan_segment_child(
         if info.video.found { return true, DemuxStatus.Ok; }
     }
     if child.unknown_size || decl_end > scan_end { return true, DemuxStatus.Ok; }
+    if child.id == ID_SEEK_HEAD || child.id == ID_CUES {
+        return webm_scan_opt_box(src, child, info);
+    }
     return false, DemuxStatus.Ok;
 }
 
@@ -299,6 +556,7 @@ fn webm_parse_header(src: const u8[:]) -> WebmInfo, DemuxStatus {
 
     let seg, seg_decl, st_s = webm_find_segment(src, ebml.payload_end);
     guard st_s.ok() else { return info, st_s; }
+    info.segment_data_start = seg.payload_start;
     info.segment_unknown = seg.unknown_size;
     info.segment_end = seg_decl;
 
@@ -311,6 +569,139 @@ fn webm_parse_header(src: const u8[:]) -> WebmInfo, DemuxStatus {
     }
     guard info.has_tracks && info.video.found else { return info, DemuxStatus.InvalidHeader; }
     return info, DemuxStatus.Ok;
+}
+
+fn webm_apply_cue_pos(vtrack: u64, ctrack: u64, off: i64, matched_off: i64&, exact_match: bool&) {
+    if vtrack == 0 {
+        if matched_off < 0 { matched_off = off; }
+        return;
+    }
+    if ctrack == vtrack && !exact_match {
+        matched_off = off;
+        exact_match = true;
+    } else if ctrack == 0 && !exact_match && matched_off < 0 {
+        matched_off = off;
+    }
+}
+
+fn webm_parse_cue_track_pos(
+    info:        const WebmInfo&,
+    buf:         const u8[:],
+    tp_el:       EbmlElement,
+    matched_off: i64&,
+    exact_match: bool&,
+) -> bool {
+    var ctrack = 0 as u64;
+    var cpos = 0 as u64;
+    var has_pos = false;
+    var pos = tp_el.payload_start;
+    while pos < tp_el.payload_end {
+        let el, st = ebml_next_element(buf, pos, tp_el.payload_end, false);
+        guard st.ok() else { return false; }
+        if el.id == ID_CUE_TRACK || el.id == ID_CUE_CLUSTER_POS {
+            let v, ok = ebml_read_uint(buf, el.payload_start, el.payload_end);
+            guard ok else { return false; }
+            if el.id == ID_CUE_TRACK { ctrack = v; }
+            else { cpos = v; has_pos = true; }
+        }
+        pos = el.payload_end;
+    }
+    guard has_pos else { return true; }
+    let max_rel = EBML_MAX_I64_U64 - (info.segment_data_start as! u64);
+    guard cpos <= max_rel else { return false; }
+    webm_apply_cue_pos(info.video.track_number, ctrack, info.segment_data_start + (cpos as! i64), matched_off, exact_match);
+    return true;
+}
+
+fn webm_parse_cue_point(info: const WebmInfo&, buf: const u8[:], cp_el: EbmlElement) -> WebmCuePoint, bool, bool {
+    var cue_ticks = 0 as u64;
+    var has_time = false;
+    var matched_off: i64 = -1;
+    var exact_match = false;
+    var pos = cp_el.payload_start;
+    while pos < cp_el.payload_end {
+        let el, st = ebml_next_element(buf, pos, cp_el.payload_end, false);
+        guard st.ok() else { return WebmCuePoint { .. }, false, false; }
+        if el.id == ID_CUE_TIME {
+            let v, ok = ebml_read_uint(buf, el.payload_start, el.payload_end);
+            guard ok else { return WebmCuePoint { .. }, false, false; }
+            cue_ticks = v;
+            has_time = true;
+        } else if el.id == ID_CUE_TRACK_POS {
+            guard webm_parse_cue_track_pos(info, buf, el, matched_off, exact_match) else {
+                return WebmCuePoint { .. }, false, false;
+            }
+        }
+        pos = el.payload_end;
+    }
+    guard has_time && matched_off >= 0 else { return WebmCuePoint { .. }, false, true; }
+    let scale = if info.timecode_scale_ns > 0 { info.timecode_scale_ns } else { WEBM_DEFAULT_TC_NS };
+    guard cue_ticks <= EBML_ALL_ONES_U64 / scale else { return WebmCuePoint { .. }, false, false; }
+    let pts_u = (cue_ticks * scale) / 1000;
+    guard pts_u <= EBML_MAX_I64_U64 else { return WebmCuePoint { .. }, false, false; }
+    return WebmCuePoint { pts_us: pts_u as! i64, cluster_off: matched_off }, true, true;
+}
+
+fn webm_cues_scan_span(info: const WebmInfo&, buf: const u8[:], base_off: i64) -> i64, i64, bool {
+    if base_off == buf.len { return base_off, base_off, true; }
+    let first, f_decl, f_st = ebml_peek_header(buf, base_off, buf.len, false);
+    if f_st == DemuxStatus.Ok && first.id == ID_CUES {
+        guard !first.unknown_size && f_decl <= buf.len else { return 0, 0, false; }
+        return first.payload_start, f_decl, true;
+    }
+    guard f_st == DemuxStatus.Ok || f_st == DemuxStatus.End else { return 0, 0, false; }
+    var scan_end = buf.len;
+    if base_off == info.cues_off && info.cues_len > 0 && info.cues_len <= buf.len - info.cues_off {
+        scan_end = info.cues_off + info.cues_len;
+    }
+    return base_off, scan_end, true;
+}
+
+fn webm_step_cue(
+    info:     const WebmInfo&,
+    cues_buf: const u8[:],
+    pos:      i64&,
+    scan_end: i64,
+    out_cues: WebmCuePoint[>..]&,
+) -> bool, bool {
+    let el, decl_end, st = ebml_peek_header(cues_buf, pos, scan_end, false);
+    if st == DemuxStatus.End { return true, true; }
+    guard st.ok() else { return true, false; }
+    if el.id != ID_CUE_POINT && webm_is_level1_id(el.id) { return true, true; }
+    guard !el.unknown_size && decl_end <= scan_end else { return true, false; }
+    if el.id == ID_CUE_POINT {
+        var cp = el;
+        cp.payload_end = decl_end;
+        let cue, emit, ok = webm_parse_cue_point(info, cues_buf, cp);
+        guard ok else { return true, false; }
+        if emit { out_cues.push(cue); }
+    }
+    pos = decl_end;
+    return false, true;
+}
+
+// Parses CuePoint entries from `cues_buf` starting at `base_off` into `out_cues`.
+fn webm_parse_cues(
+    info:     const WebmInfo&,
+    cues_buf: const u8[:],
+    base_off: i64,
+    out_cues: WebmCuePoint[>..]&,
+    max_cues: i64 = 65536,
+) -> bool {
+    out_cues.clear();
+    guard max_cues >= 0 && base_off >= 0 && base_off <= cues_buf.len && info.segment_data_start >= 0 else {
+        return false;
+    }
+    let span_s, scan_end, span_ok = webm_cues_scan_span(info, cues_buf, base_off);
+    guard span_ok else { return false; }
+    var pos = span_s;
+    while pos < scan_end {
+        if out_cues.len >= max_cues { break; }
+        let done, ok = webm_step_cue(info, cues_buf, pos, scan_end, out_cues);
+        guard ok else { return false; }
+        if done { break; }
+    }
+    return true;
 }
 
 // Opens a WebM cluster cursor at the first cluster after the parsed header.
@@ -335,7 +726,10 @@ fn webm_shift_off(off: i64&, drop: i64) {
 
 // Returns the number of consumed prefix bytes before the cursor's current read position.
 fn safe_drop_offset(cur: const WebmVideoCursor&) -> i64 {
-    let pos = if cur.in_cluster { cur.elem_pos } else { cur.cluster_pos };
+    var pos = if cur.in_cluster { cur.elem_pos } else { cur.cluster_pos };
+    if cur.lace_active && (pos < 0 || cur.lace_block_start < pos) {
+        pos = cur.lace_block_start;
+    }
     return if pos > 0 { pos } else { 0 };
 }
 
@@ -343,8 +737,16 @@ fn safe_drop_offset(cur: const WebmVideoCursor&) -> i64 {
 fn rebase(cur: WebmVideoCursor&, drop: i64) {
     guard drop > 0 else { return; }
     if !cur.info.segment_unknown { webm_shift_off(cur.info.segment_end, drop); }
+    webm_shift_off(cur.info.segment_data_start, drop);
     webm_shift_off(cur.info.first_cluster_offset, drop);
     webm_shift_off(cur.info.scan_pos, drop);
+    webm_shift_off(cur.info.cues_seek_off, drop);
+    webm_shift_off(cur.info.info_seek_off, drop);
+    webm_shift_off(cur.info.tracks_seek_off, drop);
+    if cur.info.cues_off >= 0 {
+        if cur.info.cues_off < drop { cur.info.cues_len = 0; }
+        webm_shift_off(cur.info.cues_off, drop);
+    }
     if cur.info.video.codec_private_len > 0 && cur.info.video.codec_private_off >= 0 {
         cur.info.video.codec_private_off -= drop;
         if cur.info.video.codec_private_off < 0 {
@@ -355,6 +757,11 @@ fn rebase(cur: WebmVideoCursor&, drop: i64) {
     webm_shift_off(cur.cluster_pos, drop);
     webm_shift_off(cur.cluster_end, drop);
     webm_shift_off(cur.elem_pos, drop);
+    if cur.lace_active {
+        if cur.lace_next_off < drop { cur.lace_active = false; }
+        webm_shift_off(cur.lace_next_off, drop);
+        webm_shift_off(cur.lace_block_start, drop);
+    }
 }
 
 // Resets cursor cluster scan state to a buffer window starting at `win_start` while preserving track info.
@@ -372,6 +779,9 @@ fn webm_reset_at_window(
     cur.saw_cluster = false;
     cur.cluster_unknown = false;
     cur.cluster_tc_ticks = 0;
+    cur.lace_active = false;
+    cur.lace_idx = 0;
+    cur.lace_cnt = 0;
     cur.info.segment_unknown = seg_unknown;
     cur.info.segment_end = if !seg_unknown && seg_end >= 0 { seg_end - win_start } else { -1 };
     cur.info.first_cluster_offset = if seg_data_start >= win_start { seg_data_start - win_start } else { 0 };
@@ -387,8 +797,155 @@ fn webm_compute_pts_us(cluster_tc: u64, rel_tc: i16, scale_ns: u64) -> i64 {
     return (ns / 1000) as! i64;
 }
 
+fn webm_parse_xiph_lace(src: const u8[:], pos_io: i64&, b_end: i64, cnt: i64, sizes: i64[256]&) -> bool {
+    guard cnt >= 1 && cnt <= 256 && pos_io >= 0 && b_end <= src.len else { return false; }
+    var pos = pos_io;
+    var total: i64 = 0;
+    var i:     i64 = 0;
+    while i < cnt - 1 {
+        var fsz: i64 = 0;
+        loop {
+            guard pos < b_end else { return false; }
+            let b: i64 = src[pos];
+            pos += 1;
+            guard fsz <= (b_end - pos) - total - b else { return false; }
+            fsz += b;
+            if b < 255 { break; }
+        }
+        sizes[i] = fsz;
+        total += fsz;
+        i += 1;
+    }
+    guard pos <= b_end && total <= b_end - pos else { return false; }
+    sizes[cnt - 1] = (b_end - pos) - total;
+    pos_io = pos;
+    return true;
+}
+
+fn webm_parse_fixed_lace(pos: i64, b_end: i64, cnt: i64, sizes: i64[256]&) -> bool {
+    guard cnt >= 1 && cnt <= 256 && pos >= 0 && pos <= b_end else { return false; }
+    let rem = b_end - pos;
+    guard rem % cnt == 0 else { return false; }
+    let fsz = rem / cnt;
+    var i: i64 = 0;
+    while i < cnt {
+        sizes[i] = fsz;
+        i += 1;
+    }
+    return true;
+}
+
+fn webm_parse_ebml_deltas(
+    src:     const u8[:],
+    pos_io:  i64&,
+    b_end:   i64,
+    cnt:     i64,
+    prev_io: i64&,
+    tot_io:  i64&,
+    sizes:   i64[256]&,
+) -> bool {
+    guard cnt >= 2 && cnt <= 256 && pos_io >= 0 && b_end <= src.len else { return false; }
+    var pos = pos_io;
+    var prev_sz = prev_io;
+    var total = tot_io;
+    var i: i64 = 1;
+    while i < cnt - 1 {
+        let delta, p_next, ok_d = ebml_read_vint_signed(src, pos, b_end);
+        guard ok_d else { return false; }
+        pos = p_next;
+        let rem_after = b_end - pos;
+        guard delta >= -prev_sz && delta <= (rem_after - total) - prev_sz else { return false; }
+        prev_sz += delta;
+        sizes[i] = prev_sz;
+        total += prev_sz;
+        i += 1;
+    }
+    pos_io = pos;
+    prev_io = prev_sz;
+    tot_io = total;
+    return true;
+}
+
+fn webm_parse_ebml_lace(src: const u8[:], pos_io: i64&, b_end: i64, cnt: i64, sizes: i64[256]&) -> bool {
+    guard cnt >= 2 && cnt <= 256 && pos_io >= 0 && b_end <= src.len else { return false; }
+    let sz0_u, unk0, p0, st0 = ebml_read_vint_size(src, pos_io, b_end, 8, DemuxStatus.Corrupted);
+    guard st0.ok() && !unk0 && sz0_u <= EBML_MAX_I64_U64 else { return false; }
+    var prev_sz = sz0_u as! i64;
+    guard prev_sz <= b_end - p0 else { return false; }
+    sizes[0] = prev_sz;
+    var total = prev_sz;
+    var pos = p0;
+    guard webm_parse_ebml_deltas(src, pos, b_end, cnt, prev_sz, total, sizes) else { return false; }
+    guard pos <= b_end && total <= b_end - pos else { return false; }
+    sizes[cnt - 1] = (b_end - pos) - total;
+    pos_io = pos;
+    return true;
+}
+
+fn webm_parse_laced_sizes(
+    src:    const u8[:],
+    lacing: u8,
+    pos_io: i64&,
+    b_end:  i64,
+    cnt:    i64,
+    sizes:  i64[256]&,
+) -> bool {
+    guard cnt >= 1 && cnt <= 256 && pos_io >= 0 && pos_io <= b_end && b_end <= src.len else {
+        return false;
+    }
+    if cnt == 1 {
+        sizes[0] = b_end - pos_io;
+        return true;
+    }
+    if lacing == 1 { return webm_parse_xiph_lace(src, pos_io, b_end, cnt, sizes); }
+    if lacing == 2 { return webm_parse_fixed_lace(pos_io, b_end, cnt, sizes); }
+    return webm_parse_ebml_lace(src, pos_io, b_end, cnt, sizes);
+}
+
+fn webm_init_laced_block(
+    cur:      WebmVideoCursor&,
+    src:      const u8[:],
+    b_start:  i64,
+    b_end:    i64,
+    pay_off:  i64,
+    lacing:   u8,
+    pts_us:   i64,
+    dur_us:   i64,
+    keyframe: bool,
+) -> VideoPacket, bool, DemuxStatus {
+    var pkt = VideoPacket { .. };
+    guard pay_off >= 0 && pay_off < b_end && b_end <= src.len else {
+        return pkt, false, DemuxStatus.Corrupted;
+    }
+    let n_m1: i64 = src[pay_off];
+    let cnt = n_m1 + 1;
+    var data_pos = pay_off + 1;
+    guard webm_parse_laced_sizes(src, lacing, data_pos, b_end, cnt, cur.lace_sizes) else {
+        return pkt, false, DemuxStatus.Corrupted;
+    }
+    let f0_sz = cur.lace_sizes[0];
+    let frame_dur = if dur_us > 0 { dur_us / cnt } else { 0 };
+    pkt.data_off = data_pos;
+    pkt.data_len = f0_sz;
+    pkt.pts_us = pts_us;
+    pkt.dts_us = pts_us;
+    pkt.duration_us = frame_dur;
+    pkt.keyframe = keyframe;
+    if cnt > 1 {
+        cur.lace_active = true;
+        cur.lace_idx = 1;
+        cur.lace_cnt = cnt as! i32;
+        cur.lace_next_off = data_pos + f0_sz;
+        cur.lace_block_start = b_start;
+        cur.lace_pts_us = pts_us;
+        cur.lace_dur_us = frame_dur;
+        cur.lace_keyframe = keyframe;
+    }
+    return pkt, true, DemuxStatus.Ok;
+}
+
 fn webm_parse_block_slice(
-    cur:       const WebmVideoCursor&,
+    cur:       WebmVideoCursor&,
     src:       const u8[:],
     b_start:   i64,
     b_end:     i64,
@@ -402,28 +959,31 @@ fn webm_parse_block_slice(
     guard rel_pos >= 0 && b_end <= src.len && rel_pos <= b_end - 3 else {
         return pkt, false, DemuxStatus.Corrupted;
     }
-
-    let flags = src[rel_pos + 2];
-    let lacing = (flags >> 1) & 3;
-    guard lacing == 0 else { return pkt, false, DemuxStatus.Corrupted; }
     if tr_num != cur.info.video.track_number { return pkt, false, DemuxStatus.Ok; }
 
     let hi_rel:  u16 = src[rel_pos];
     let lo_rel:  u16 = src[rel_pos + 1];
     let raw_rel: u16 = (hi_rel << 8) | lo_rel;
     let rel_i16 = raw_rel as! i16;
+    let flags = src[rel_pos + 2];
+    let lacing = (flags >> 1) & 3;
+    let pts_us = webm_compute_pts_us(cur.cluster_tc_ticks, rel_i16, cur.info.timecode_scale_ns);
+    let keyframe = if is_simple { (flags & 0x80) != 0 } else { kf_group };
     let pay_off = rel_pos + 3;
+    if lacing != 0 {
+        return webm_init_laced_block(cur, src, b_start, b_end, pay_off, lacing, pts_us, dur_us, keyframe);
+    }
     pkt.data_off = pay_off;
     pkt.data_len = b_end - pay_off;
-    pkt.pts_us = webm_compute_pts_us(cur.cluster_tc_ticks, rel_i16, cur.info.timecode_scale_ns);
-    pkt.dts_us = pkt.pts_us;
+    pkt.pts_us = pts_us;
+    pkt.dts_us = pts_us;
     pkt.duration_us = dur_us;
-    pkt.keyframe = if is_simple { (flags & 0x80) != 0 } else { kf_group };
+    pkt.keyframe = keyframe;
     return pkt, true, DemuxStatus.Ok;
 }
 
 fn webm_handle_block_group(
-    cur: const WebmVideoCursor&,
+    cur: WebmVideoCursor&,
     src: const u8[:],
     grp: EbmlElement,
 ) -> VideoPacket, bool, DemuxStatus {
@@ -576,8 +1136,40 @@ fn webm_step_in_cluster(cur: WebmVideoCursor&, src: const u8[:]) -> VideoPacket,
     return webm_dispatch_cluster_elem(cur, src, el, decl_end);
 }
 
+fn webm_emit_laced_pkt(cur: WebmVideoCursor&, src: const u8[:]) -> VideoPacket, DemuxStatus {
+    let idx: i64 = cur.lace_idx;
+    let cnt: i64 = cur.lace_cnt;
+    guard idx >= 1 && idx < cnt && cnt <= 256 else {
+        cur.lace_active = false;
+        return VideoPacket { .. }, DemuxStatus.Corrupted;
+    }
+    let fsz = cur.lace_sizes[idx];
+    let off = cur.lace_next_off;
+    guard fsz >= 0 && off >= 0 && off <= src.len && fsz <= src.len - off else {
+        cur.lace_active = false;
+        return VideoPacket { .. }, DemuxStatus.Corrupted;
+    }
+    var pts_us = cur.lace_pts_us;
+    if cur.lace_dur_us > 0 && pts_us >= 0 && idx <= ((EBML_MAX_I64_U64 as! i64) - pts_us) / cur.lace_dur_us {
+        pts_us += idx * cur.lace_dur_us;
+    }
+    let pkt = VideoPacket {
+        data_off:    off,
+        data_len:    fsz,
+        pts_us:      pts_us,
+        dts_us:      pts_us,
+        duration_us: cur.lace_dur_us,
+        keyframe:    cur.lace_keyframe,
+    };
+    cur.lace_next_off = off + fsz;
+    cur.lace_idx += 1;
+    if cur.lace_idx >= cur.lace_cnt { cur.lace_active = false; }
+    return pkt, DemuxStatus.Ok;
+}
+
 // Yields the next video track packet from `src`, skipping audio and metadata blocks.
 fn next(cur: WebmVideoCursor&, src: const u8[:]) -> VideoPacket, DemuxStatus {
+    if cur.lace_active { return webm_emit_laced_pkt(cur, src); }
     loop {
         if !cur.in_cluster {
             let cs = webm_enter_next_cluster(cur, src);

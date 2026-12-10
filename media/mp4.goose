@@ -898,12 +898,13 @@ fn mp4_bsearch_kf_slot(
     samples:   const VideoPacket[:],
     target_us: i64,
 ) -> i64 {
-    var lo: i64 = 0;
-    var hi: i64 = kfs.len;
+    let k_len = kfs.len;
     let s_len = samples.len;
-    while lo >= 0 && lo < hi && hi <= kfs.len {
+    var lo: i64 = 0;
+    var hi: i64 = k_len;
+    while lo >= 0 && lo < hi && hi <= k_len {
         let mid = lo + (hi - lo) / 2;
-        guard mid >= 0 && mid < kfs.len else { break; }
+        guard mid >= 0 && mid < k_len else { break; }
         let si = kfs[mid];
         guard si >= 0 && si < s_len else { break; }
         if samples[si].pts_us <= target_us {
