@@ -45,6 +45,8 @@ fn vp8_init(dec: Vp8Decoder&) {
     dec.last_shown = false;
     dec.frame_hdr.w = 0;
     dec.frame_hdr.h = 0;
+    dec.frame_hdr.color_space = 0;
+    dec.frame_hdr.clamping_type = 0;
     dec.quant_hdr.q_index = -1;
     for i in 4 { dec.ref_slots[i] = i; }
 }
@@ -492,6 +494,7 @@ fn vp8_decode_rows(
         if !part_decs[p].init(rest[po..po + pl]) { return false; }
     }
     let yo, uvo = vp8_slot_origins(dec, cur_slot);
+    let run_lf = dec.frame_hdr.version < 2 && dec.lf_hdr.level > 0;
     var left_ctx: i32[9] = [0; 9];
     for row in dec.mb_rows {
         let p = row % part_cnt;
@@ -507,14 +510,14 @@ fn vp8_decode_rows(
             dec.row_coeffs[..], dec.row_eobs[..],
         );
         vp8_reconstruct_row(dec, cur_slot, row);
-        if dec.lf_hdr.level > 0 && row > 0 {
+        if run_lf && row > 0 {
             vp8_loopfilter_row(
                 dec.lf_hdr, dec.lf_mbs[..], dec.buf_y[..], yo, dec.y_stride, dec.buf_u[..],
                 dec.buf_v[..], uvo, dec.uv_stride, row - 1, dec.mb_cols,
             );
         }
     }
-    if dec.lf_hdr.level > 0 && dec.mb_rows > 0 {
+    if run_lf && dec.mb_rows > 0 {
         vp8_loopfilter_row(
             dec.lf_hdr, dec.lf_mbs[..], dec.buf_y[..], yo, dec.y_stride, dec.buf_u[..],
             dec.buf_v[..], uvo, dec.uv_stride, dec.mb_rows - 1, dec.mb_cols,
@@ -533,7 +536,8 @@ fn vp8_prepare_frame_hdrs(
 ) -> i64 {
     let is_kf = dec.frame_hdr.is_keyframe;
     if is_kf {
-        let _cs = part0.read_lit(part0_src, 2);
+        dec.frame_hdr.color_space = part0.read_bit(part0_src);
+        dec.frame_hdr.clamping_type = part0.read_bit(part0_src);
     }
     vp8_parse_seg_hdr(part0, part0_src, dec.seg_hdr, is_kf);
     vp8_parse_lf_hdr(part0, part0_src, dec.lf_hdr, is_kf);

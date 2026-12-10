@@ -614,28 +614,35 @@ fn av1_fix_tile_row_edge(f: Av1Filter&, by4: i32, cby4: i32, w4: i32, tx_y: cons
     }
 }
 
+fn av1_lf_span_mask(n: i32) -> u32 {
+    let k = iclip(n, 0, 32) as! u32;
+    return (((1 as! u64) << k) - 1) as! u32;
+}
+
 fn av1_lf_filter_sb_cols_y(dst: u8[:], y_stride: i64, lvl: const u8[:], b4_stride: i64, f: const Av1Filter&, lut: const Av1FilterLUT&, sb_x: i32, sb_y: i32, w4: i32, endy4: i32) {
     let base_y4 = sb_y * 32;
     let base_x4 = sb_x * 32;
+    let emask = av1_lf_span_mask(endy4);
     for x in 0..w4 {
         if sb_x == 0 && x == 0 { continue; }
-        let m0: u32 = f.filter_y[av1_fy_idx(0, x, 0, 0)] | (if endy4 > 16 { (f.filter_y[av1_fy_idx(0, x, 0, 1)] as! u32) << 16 } else { 0 });
-        let m1: u32 = f.filter_y[av1_fy_idx(0, x, 1, 0)] | (if endy4 > 16 { (f.filter_y[av1_fy_idx(0, x, 1, 1)] as! u32) << 16 } else { 0 });
-        let m2: u32 = f.filter_y[av1_fy_idx(0, x, 2, 0)] | (if endy4 > 16 { (f.filter_y[av1_fy_idx(0, x, 2, 1)] as! u32) << 16 } else { 0 });
+        let m0: u32 = (f.filter_y[av1_fy_idx(0, x, 0, 0)] | (if endy4 > 16 { (f.filter_y[av1_fy_idx(0, x, 0, 1)] as! u32) << 16 } else { 0 })) & emask;
+        let m1: u32 = (f.filter_y[av1_fy_idx(0, x, 1, 0)] | (if endy4 > 16 { (f.filter_y[av1_fy_idx(0, x, 1, 1)] as! u32) << 16 } else { 0 })) & emask;
+        let m2: u32 = (f.filter_y[av1_fy_idx(0, x, 2, 0)] | (if endy4 > 16 { (f.filter_y[av1_fy_idx(0, x, 2, 1)] as! u32) << 16 } else { 0 })) & emask;
         let doff = (base_y4 * 4) * y_stride + (base_x4 + x) * 4;
         let loff = (base_y4 * b4_stride + base_x4 + x) * 4;
         av1_loop_filter_sb_line(dst, doff, y_stride, 1, m0, m1, m2, lvl, loff, b4_stride, 1, lut, false);
     }
 }
 
-fn av1_lf_filter_sb_rows_y(dst: u8[:], y_stride: i64, lvl: const u8[:], b4_stride: i64, f: const Av1Filter&, lut: const Av1FilterLUT&, sb_x: i32, sb_y: i32, endy4: i32) {
+fn av1_lf_filter_sb_rows_y(dst: u8[:], y_stride: i64, lvl: const u8[:], b4_stride: i64, f: const Av1Filter&, lut: const Av1FilterLUT&, sb_x: i32, sb_y: i32, w4: i32, endy4: i32) {
     let base_y4 = sb_y * 32;
     let base_x4 = sb_x * 32;
+    let wmask = av1_lf_span_mask(w4);
     for y in 0..endy4 {
         if sb_y == 0 && y == 0 { continue; }
-        let m0: u32 = f.filter_y[av1_fy_idx(1, y, 0, 0)] | ((f.filter_y[av1_fy_idx(1, y, 0, 1)] as! u32) << 16);
-        let m1: u32 = f.filter_y[av1_fy_idx(1, y, 1, 0)] | ((f.filter_y[av1_fy_idx(1, y, 1, 1)] as! u32) << 16);
-        let m2: u32 = f.filter_y[av1_fy_idx(1, y, 2, 0)] | ((f.filter_y[av1_fy_idx(1, y, 2, 1)] as! u32) << 16);
+        let m0: u32 = (f.filter_y[av1_fy_idx(1, y, 0, 0)] | ((f.filter_y[av1_fy_idx(1, y, 0, 1)] as! u32) << 16)) & wmask;
+        let m1: u32 = (f.filter_y[av1_fy_idx(1, y, 1, 0)] | ((f.filter_y[av1_fy_idx(1, y, 1, 1)] as! u32) << 16)) & wmask;
+        let m2: u32 = (f.filter_y[av1_fy_idx(1, y, 2, 0)] | ((f.filter_y[av1_fy_idx(1, y, 2, 1)] as! u32) << 16)) & wmask;
         let doff = ((base_y4 + y) * 4) * y_stride + base_x4 * 4;
         let loff = ((base_y4 + y) * b4_stride + base_x4) * 4 + 1;
         av1_loop_filter_sb_line(dst, doff, 1, y_stride, m0, m1, m2, lvl, loff, 1, b4_stride, lut, false);
@@ -645,10 +652,11 @@ fn av1_lf_filter_sb_rows_y(dst: u8[:], y_stride: i64, lvl: const u8[:], b4_strid
 fn av1_lf_filter_sb_uv_cols(u: u8[:], v: u8[:], uv_stride: i64, lvl: const u8[:], b4_stride: i64, f: const Av1Filter&, lut: const Av1FilterLUT&, sb_x: i32, base_cx4: i32, base_cy4: i32, cw4: i32, cy_end: i32, ss_ver: i32) {
     let sh: u32 = (16 >> ss_ver) as! u32;
     let hi = cy_end > (16 >> ss_ver);
+    let emask = av1_lf_span_mask(cy_end);
     for x in 0..cw4 {
         if sb_x == 0 && x == 0 { continue; }
-        let m0: u32 = f.filter_uv[av1_fuv_idx(0, x, 0, 0)] | (if hi { (f.filter_uv[av1_fuv_idx(0, x, 0, 1)] as! u32) << sh } else { 0 });
-        let m1: u32 = f.filter_uv[av1_fuv_idx(0, x, 1, 0)] | (if hi { (f.filter_uv[av1_fuv_idx(0, x, 1, 1)] as! u32) << sh } else { 0 });
+        let m0: u32 = (f.filter_uv[av1_fuv_idx(0, x, 0, 0)] | (if hi { (f.filter_uv[av1_fuv_idx(0, x, 0, 1)] as! u32) << sh } else { 0 })) & emask;
+        let m1: u32 = (f.filter_uv[av1_fuv_idx(0, x, 1, 0)] | (if hi { (f.filter_uv[av1_fuv_idx(0, x, 1, 1)] as! u32) << sh } else { 0 })) & emask;
         let doff = (base_cy4 * 4) * uv_stride + (base_cx4 + x) * 4;
         let loff = (base_cy4 * b4_stride + base_cx4 + x) * 4;
         av1_loop_filter_sb_line(u, doff, uv_stride, 1, m0, m1, 0, lvl, loff + 2, b4_stride, 1, lut, true);
@@ -656,12 +664,13 @@ fn av1_lf_filter_sb_uv_cols(u: u8[:], v: u8[:], uv_stride: i64, lvl: const u8[:]
     }
 }
 
-fn av1_lf_filter_sb_uv_rows(u: u8[:], v: u8[:], uv_stride: i64, lvl: const u8[:], b4_stride: i64, f: const Av1Filter&, lut: const Av1FilterLUT&, sb_y: i32, base_cx4: i32, base_cy4: i32, cy_end: i32, ss_hor: i32) {
+fn av1_lf_filter_sb_uv_rows(u: u8[:], v: u8[:], uv_stride: i64, lvl: const u8[:], b4_stride: i64, f: const Av1Filter&, lut: const Av1FilterLUT&, sb_y: i32, base_cx4: i32, base_cy4: i32, cw4: i32, cy_end: i32, ss_hor: i32) {
     let sh: u32 = (16 >> ss_hor) as! u32;
+    let wmask = av1_lf_span_mask(cw4);
     for y in 0..cy_end {
         if sb_y == 0 && y == 0 { continue; }
-        let m0: u32 = f.filter_uv[av1_fuv_idx(1, y, 0, 0)] | ((f.filter_uv[av1_fuv_idx(1, y, 0, 1)] as! u32) << sh);
-        let m1: u32 = f.filter_uv[av1_fuv_idx(1, y, 1, 0)] | ((f.filter_uv[av1_fuv_idx(1, y, 1, 1)] as! u32) << sh);
+        let m0: u32 = (f.filter_uv[av1_fuv_idx(1, y, 0, 0)] | ((f.filter_uv[av1_fuv_idx(1, y, 0, 1)] as! u32) << sh)) & wmask;
+        let m1: u32 = (f.filter_uv[av1_fuv_idx(1, y, 1, 0)] | ((f.filter_uv[av1_fuv_idx(1, y, 1, 1)] as! u32) << sh)) & wmask;
         let doff = ((base_cy4 + y) * 4) * uv_stride + base_cx4 * 4;
         let loff = ((base_cy4 + y) * b4_stride + base_cx4) * 4;
         av1_loop_filter_sb_line(u, doff, 1, uv_stride, m0, m1, 0, lvl, loff + 2, 1, b4_stride, lut, true);
@@ -692,7 +701,7 @@ fn av1_lf_filter_sb_uv(
     if !is_rows {
         av1_lf_filter_sb_uv_cols(u, v, uv_stride, lvl, b4_stride, f, lut, sb_x, base_cx4, base_cy4, cw4, cy_end, ss_ver);
     } else {
-        av1_lf_filter_sb_uv_rows(u, v, uv_stride, lvl, b4_stride, f, lut, sb_y, base_cx4, base_cy4, cy_end, ss_hor);
+        av1_lf_filter_sb_uv_rows(u, v, uv_stride, lvl, b4_stride, f, lut, sb_y, base_cx4, base_cy4, cw4, cy_end, ss_hor);
     }
 }
 
@@ -730,7 +739,7 @@ fn av1_loopfilter_frame(
         for sbx in 0..sb128w {
             let w4 = imin(32, iw4 - sbx * 32);
             let f = masks[sby * sb128w + sbx];
-            av1_lf_filter_sb_rows_y(y, y_stride, lvl, b4_stride, f, lut, sbx, sby, endy4);
+            av1_lf_filter_sb_rows_y(y, y_stride, lvl, b4_stride, f, lut, sbx, sby, w4, endy4);
             if lf_uv { av1_lf_filter_sb_uv(u, v, uv_stride, lvl, b4_stride, f, lut, sbx, sby, w4, endy4, ss_hor, ss_ver, true); }
         }
     }

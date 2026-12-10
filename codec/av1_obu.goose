@@ -166,6 +166,38 @@ struct Av1WarpedParams {
     delta:   i32    = 0,
 }
 
+struct Av1FilmGrainParams {
+    apply_grain:              bool   = false,
+    grain_seed:               u16    = 0,
+    update_grain:             bool   = false,
+    ref_idx:                  i32    = 0,
+    num_y_points:             i32    = 0,
+    point_y_val:              u8[14] = [0; 14],
+    point_y_scale:            u8[14] = [0; 14],
+    chroma_scaling_from_luma: bool   = false,
+    num_cb_points:            i32    = 0,
+    point_cb_val:             u8[10] = [0; 10],
+    point_cb_scale:           u8[10] = [0; 10],
+    num_cr_points:            i32    = 0,
+    point_cr_val:             u8[10] = [0; 10],
+    point_cr_scale:           u8[10] = [0; 10],
+    grain_scaling_minus_8:    i32    = 0,
+    ar_coeff_lag:             i32    = 0,
+    ar_coeffs_y:              i8[24] = [0; 24],
+    ar_coeffs_cb:             i8[25] = [0; 25],
+    ar_coeffs_cr:             i8[25] = [0; 25],
+    ar_coeff_shift_minus_6:   i32    = 0,
+    grain_scale_shift:        i32    = 0,
+    cb_mult:                  i32    = 0,
+    cb_luma_mult:             i32    = 0,
+    cb_offset:                i32    = 0,
+    cr_mult:                  i32    = 0,
+    cr_luma_mult:             i32    = 0,
+    cr_offset:                i32    = 0,
+    overlap_flag:             bool   = false,
+    clip_to_restricted_range: bool   = false,
+}
+
 struct Av1RefMeta {
     valid:            bool               = false,
     frame_type:       i32                = 0,
@@ -180,6 +212,7 @@ struct Av1RefMeta {
     mode_ref_deltas:  Av1LfDeltas        = Av1LfDeltas {},
     gmv:              Av1WarpedParams[7] = [Av1WarpedParams {}; 7],
     ref_frame_offset: i32[7]             = [0; 7],
+    film_grain:       Av1FilmGrainParams = Av1FilmGrainParams {},
 }
 
 struct Av1FrameHeader {
@@ -234,6 +267,7 @@ struct Av1FrameHeader {
     reduced_txtp_set:           bool               = false,
     gmv:                        Av1WarpedParams[7] = [Av1WarpedParams {}; 7],
     film_grain_present:         bool               = false,
+    film_grain:                 Av1FilmGrainParams = Av1FilmGrainParams {},
     tile_grp_start:             i32                = 0,
     tile_grp_end:               i32                = 0,
 }

@@ -529,6 +529,164 @@ fn av1_parse_gmv_entry(
     return wm, !br.overread;
 }
 
+fn av1_parse_grain_points(
+    vals:   u8[:],
+    scales: u8[:],
+    n_max:  i32,
+    br:     Av1BitReader&,
+    src:    const u8[:],
+) -> i32, bool {
+    let n = av1_br_read_bits(br, src, 4) as! i32;
+    guard n >= 0 && n <= n_max && n <= vals.len && n <= scales.len else {
+        return 0, false;
+    }
+    var prev: i32 = -1;
+    for i in n {
+        let v = av1_br_read_bits(br, src, 8) as! i32;
+        if v <= prev { return 0, false; }
+        prev = v;
+        vals[i] = v as! u8;
+        scales[i] = av1_br_read_bits(br, src, 8) as! u8;
+    }
+    return n, !br.overread;
+}
+
+fn av1_parse_grain_ar_coeffs(
+    dst: i8[:],
+    n:   i32,
+    br:  Av1BitReader&,
+    src: const u8[:],
+) -> bool {
+    guard n >= 0 && n <= dst.len else { return false; }
+    for i in n {
+        let v = av1_br_read_bits(br, src, 8) as! i32;
+        dst[i] = (v - 128) as! i8;
+    }
+    return !br.overread;
+}
+
+fn av1_parse_grain_chroma_mult(
+    enabled:   bool,
+    mult:      i32&,
+    luma_mult: i32&,
+    offset:    i32&,
+    br:        Av1BitReader&,
+    src:       const u8[:],
+) {
+    if !enabled { return; }
+    mult = av1_br_read_bits(br, src, 8) as! i32;
+    luma_mult = av1_br_read_bits(br, src, 8) as! i32;
+    offset = av1_br_read_bits(br, src, 9) as! i32;
+}
+
+fn av1_parse_grain_curves(
+    seq: const Av1SequenceHeader&,
+    fg:  Av1FilmGrainParams&,
+    br:  Av1BitReader&,
+    src: const u8[:],
+) -> bool {
+    let ny, ok_y = av1_parse_grain_points(fg.point_y_val[..], fg.point_y_scale[..], 14, br, src);
+    if !ok_y { return false; }
+    fg.num_y_points = ny;
+    fg.chroma_scaling_from_luma = if seq.monochrome { false } else { av1_br_read_bit(br, src) != 0 };
+    if seq.monochrome || fg.chroma_scaling_from_luma || (seq.ss_hor == 1 && seq.ss_ver == 1 && fg.num_y_points == 0) {
+        fg.num_cb_points = 0;
+        fg.num_cr_points = 0;
+        return !br.overread;
+    }
+    let ncb, ok_cb = av1_parse_grain_points(fg.point_cb_val[..], fg.point_cb_scale[..], 10, br, src);
+    if !ok_cb { return false; }
+    fg.num_cb_points = ncb;
+    let ncr, ok_cr = av1_parse_grain_points(fg.point_cr_val[..], fg.point_cr_scale[..], 10, br, src);
+    if !ok_cr { return false; }
+    fg.num_cr_points = ncr;
+    return !br.overread;
+}
+
+fn av1_parse_grain_ar_and_mults(
+    fg:  Av1FilmGrainParams&,
+    br:  Av1BitReader&,
+    src: const u8[:],
+) -> bool {
+    fg.grain_scaling_minus_8 = av1_br_read_bits(br, src, 2) as! i32;
+    fg.ar_coeff_lag = av1_br_read_bits(br, src, 2) as! i32;
+    let num_pos_luma = 2 * fg.ar_coeff_lag * (fg.ar_coeff_lag + 1);
+    let num_pos_chroma = if fg.num_y_points > 0 {
+        if !av1_parse_grain_ar_coeffs(fg.ar_coeffs_y[..], num_pos_luma, br, src) { return false; }
+        num_pos_luma + 1
+    } else {
+        num_pos_luma
+    };
+    if fg.chroma_scaling_from_luma || fg.num_cb_points > 0 {
+        if !av1_parse_grain_ar_coeffs(fg.ar_coeffs_cb[..], num_pos_chroma, br, src) { return false; }
+    }
+    if fg.chroma_scaling_from_luma || fg.num_cr_points > 0 {
+        if !av1_parse_grain_ar_coeffs(fg.ar_coeffs_cr[..], num_pos_chroma, br, src) { return false; }
+    }
+    fg.ar_coeff_shift_minus_6 = av1_br_read_bits(br, src, 2) as! i32;
+    fg.grain_scale_shift = av1_br_read_bits(br, src, 2) as! i32;
+    av1_parse_grain_chroma_mult(fg.num_cb_points > 0, fg.cb_mult, fg.cb_luma_mult, fg.cb_offset, br, src);
+    av1_parse_grain_chroma_mult(fg.num_cr_points > 0, fg.cr_mult, fg.cr_luma_mult, fg.cr_offset, br, src);
+    fg.overlap_flag = av1_br_read_bit(br, src) != 0;
+    fg.clip_to_restricted_range = av1_br_read_bit(br, src) != 0;
+    return !br.overread;
+}
+
+fn av1_copy_ref_grain(
+    seed: u16,
+    refs: const Av1RefMeta[:],
+    ridx: i32,
+) -> Av1FilmGrainParams, bool {
+    guard ridx >= 0 && ridx < refs.len && refs[ridx].valid else {
+        return Av1FilmGrainParams {}, false;
+    }
+    var fg = refs[ridx].film_grain;
+    fg.apply_grain = true;
+    fg.grain_seed = seed;
+    fg.update_grain = false;
+    fg.ref_idx = ridx;
+    return fg, true;
+}
+
+fn av1_parse_film_grain_params(
+    seq:  const Av1SequenceHeader&,
+    hdr:  Av1FrameHeader&,
+    refs: const Av1RefMeta[:],
+    br:   Av1BitReader&,
+    src:  const u8[:],
+) -> bool {
+    hdr.film_grain = Av1FilmGrainParams {};
+    hdr.film_grain_present = false;
+    if !(seq.film_grain_present && (hdr.show_frame || hdr.showable_frame)) {
+        return !br.overread;
+    }
+    if av1_br_read_bit(br, src) == 0 {
+        return !br.overread;
+    }
+    var fg = Av1FilmGrainParams {};
+    fg.apply_grain = true;
+    fg.grain_seed = av1_br_read_bits(br, src, 16) as! u16;
+    fg.update_grain = if hdr.frame_type == AV1_FRAME_INTER || hdr.frame_type == AV1_FRAME_SWITCH {
+        av1_br_read_bit(br, src) != 0
+    } else {
+        true
+    };
+    if !fg.update_grain {
+        let ridx = av1_br_read_bits(br, src, 3) as! i32;
+        if br.overread { return false; }
+        let copied, ok_ref = av1_copy_ref_grain(fg.grain_seed, refs, ridx);
+        if !ok_ref { return false; }
+        hdr.film_grain = copied;
+        hdr.film_grain_present = true;
+        return true;
+    }
+    if !av1_parse_grain_curves(seq, fg, br, src) { return false; }
+    if !av1_parse_grain_ar_and_mults(fg, br, src) { return false; }
+    hdr.film_grain = fg;
+    hdr.film_grain_present = true;
+    return true;
+}
+
 fn av1_parse_gmv_and_grain(
     seq:  const Av1SequenceHeader&,
     hdr:  Av1FrameHeader&,
@@ -543,11 +701,7 @@ fn av1_parse_gmv_and_grain(
             hdr.gmv[i] = wm;
         }
     }
-    if seq.film_grain_present && (hdr.show_frame || hdr.showable_frame) {
-        hdr.film_grain_present = av1_br_read_bit(br, src) != 0;
-        if hdr.film_grain_present { return false; }
-    }
-    return !br.overread;
+    return av1_parse_film_grain_params(seq, hdr, refs, br, src);
 }
 
 fn av1_check_inter_ref_ids(

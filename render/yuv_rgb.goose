@@ -41,6 +41,31 @@ fn yuv_coeffs(cs: ColorSpace, range: ColorRange) -> YuvCoeffs {
     return yuv_coeffs_limited(cs);
 }
 
+fn yuv_coeffs_limited10(cs: ColorSpace) -> YuvCoeffs {
+    var c = yuv_coeffs_limited(cs);
+    c.y_off = 64;
+    return c;
+}
+
+fn yuv_coeffs_full10(cs: ColorSpace) -> YuvCoeffs {
+    match cs {
+        Bt601 => { return YuvCoeffs { y_off: 0, cy: 16336, rv: 22903, gu: 5622, gv: 11666, bu: 28947 }; },
+        Bt709 => { return YuvCoeffs { y_off: 0, cy: 16336, rv: 25726, gu: 3060, gv: 7647, bu: 30313 }; },
+        Bt2020 => { return YuvCoeffs { y_off: 0, cy: 16336, rv: 24089, gu: 2688, gv: 9334, bu: 30734 }; },
+    }
+}
+
+// Returns Q16-scale conversion coefficients for 10-bit (`[0..1023]`) YCbCr -> RGB8.
+fn yuv_coeffs_10(cs: ColorSpace, range: ColorRange) -> YuvCoeffs {
+    if range == ColorRange.Full { return yuv_coeffs_full10(cs); }
+    return yuv_coeffs_limited10(cs);
+}
+
+fn yuv_coeffs_for_format(fmt: PixelFormat, cs: ColorSpace, range: ColorRange) -> YuvCoeffs {
+    if is_10bit_format(fmt) { return yuv_coeffs_10(cs, range); }
+    return yuv_coeffs(cs, range);
+}
+
 // Converts one YCbCr pixel to `(r, g, b)` using Q14 integer math.
 fn yuv_pixel_to_rgb(c: YuvCoeffs, y_u8: u8, u_u8: u8, v_u8: u8) -> u8, u8, u8 {
     let y_i: i32 = y_u8;
@@ -53,6 +78,34 @@ fn yuv_pixel_to_rgb(c: YuvCoeffs, y_u8: u8, u_u8: u8, v_u8: u8) -> u8, u8, u8 {
     let g = clamp_u8((yy - c.gu * du - c.gv * dv) >> 14);
     let b = clamp_u8((yy + c.bu * du) >> 14);
     return r, g, b;
+}
+
+inline fn read_u10_le(row: const u8[:], byte_off: i64) -> i32 {
+    let lo: i32 = row[byte_off];
+    let hi: i32 = row[byte_off + 1];
+    return (lo | (hi << 8)) & 1023;
+}
+
+inline fn write_px4_yuv10(
+    dst:     u8[:],
+    d:       i64,
+    c:       YuvCoeffs,
+    y_val:   i32,
+    u_val:   i32,
+    v_val:   i32,
+    is_bgra: bool,
+) {
+    let yy = (y_val - c.y_off) * c.cy + 32768;
+    let du = u_val - 512;
+    let dv = v_val - 512;
+    let r = clamp_u8((yy + c.rv * dv) >> 16);
+    let g = clamp_u8((yy - c.gu * du - c.gv * dv) >> 16);
+    let b = clamp_u8((yy + c.bu * du) >> 16);
+    if is_bgra {
+        write_px4_raw(dst, d, b, g, r);
+    } else {
+        write_px4_raw(dst, d, r, g, b);
+    }
 }
 
 inline fn write_px4_raw(dst: u8[:], off: i64, c0: u8, c1: u8, c2: u8) {
@@ -103,6 +156,24 @@ fn convert_gray_row_fast(
     for x in width {
         let y_i: i32 = y_row[x];
         let luma = clamp_u8(((y_i - c.y_off) * c.cy + 8192) >> 14);
+        write_px4_raw(dst, x * 4, luma, luma, luma);
+    }
+}
+
+fn convert_gray10_row_fast(
+    y_row: const u8[:],
+    dst:   u8[:],
+    width: i64,
+    c:     YuvCoeffs,
+) {
+    let max_w = y_row.len >> 1;
+    guard width > 0 && width <= max_w else { return; }
+    let need_y = width * 2;
+    let need_d = width * 4;
+    guard y_row.len >= need_y && dst.len >= need_d else { return; }
+    for x in width {
+        let y_i = read_u10_le(y_row, x * 2);
+        let luma = clamp_u8(((y_i - c.y_off) * c.cy + 32768) >> 16);
         write_px4_raw(dst, x * 4, luma, luma, luma);
     }
 }
@@ -348,6 +419,254 @@ inline fn dispatch_yuv_row(
     }
 }
 
+inline fn convert_yuv_row10_subx_pairs(
+    y_row:   const u8[:],
+    u_row:   const u8[:],
+    v_row:   const u8[:],
+    dst:     u8[:],
+    pairs:   i64,
+    c:       YuvCoeffs,
+    is_bgra: bool,
+) {
+    let max_u = u_row.len >> 1;
+    let max_v = v_row.len >> 1;
+    guard pairs > 0 && pairs <= max_u && pairs <= max_v else { return; }
+    let uv_bytes = pairs * 2;
+    let y_bytes = pairs * 4;
+    let dst_bytes = pairs * 8;
+    guard u_row.len >= uv_bytes && v_row.len >= uv_bytes else { return; }
+    guard y_row.len >= y_bytes && dst.len >= dst_bytes else { return; }
+    for cx in pairs {
+        let uv_off = cx * 2;
+        let u_i = read_u10_le(u_row, uv_off);
+        let v_i = read_u10_le(v_row, uv_off);
+        let du = u_i - 512;
+        let dv = v_i - 512;
+        let rv_dv = c.rv * dv + 32768;
+        let guv = 32768 - c.gu * du - c.gv * dv;
+        let bu_du = c.bu * du + 32768;
+
+        let y_off = cx * 4;
+        let y0_i = read_u10_le(y_row, y_off);
+        let y1_i = read_u10_le(y_row, y_off + 2);
+        let yy0 = (y0_i - c.y_off) * c.cy;
+        let yy1 = (y1_i - c.y_off) * c.cy;
+
+        let r0 = clamp_u8((yy0 + rv_dv) >> 16);
+        let g0 = clamp_u8((yy0 + guv) >> 16);
+        let b0 = clamp_u8((yy0 + bu_du) >> 16);
+        let r1 = clamp_u8((yy1 + rv_dv) >> 16);
+        let g1 = clamp_u8((yy1 + guv) >> 16);
+        let b1 = clamp_u8((yy1 + bu_du) >> 16);
+
+        let d = cx * 8;
+        if is_bgra {
+            write_px4_pair_raw(dst, d, b0, g0, r0, b1, g1, r1);
+        } else {
+            write_px4_pair_raw(dst, d, r0, g0, b0, r1, g1, b1);
+        }
+    }
+}
+
+inline fn convert_yuv_row10_subx_tail(
+    y_row:   const u8[:],
+    u_row:   const u8[:],
+    v_row:   const u8[:],
+    dst:     u8[:],
+    x:       i64,
+    cx:      i64,
+    c:       YuvCoeffs,
+    is_bgra: bool,
+) {
+    let max_y = y_row.len >> 1;
+    let max_u = u_row.len >> 1;
+    let max_v = v_row.len >> 1;
+    guard x >= 0 && x < max_y && cx >= 0 && cx < max_u && cx < max_v else { return; }
+    let y_off = x * 2;
+    let uv_off = cx * 2;
+    let d = x * 4;
+    guard y_off + 2 <= y_row.len && uv_off + 2 <= u_row.len && uv_off + 2 <= v_row.len else { return; }
+    guard dst.len >= 4 && d >= 0 && d <= dst.len - 4 else { return; }
+    write_px4_yuv10(
+        dst, d, c,
+        read_u10_le(y_row, y_off), read_u10_le(u_row, uv_off), read_u10_le(v_row, uv_off), is_bgra,
+    );
+}
+
+inline fn convert_yuv_row10_subx_impl(
+    y_row:   const u8[:],
+    u_row:   const u8[:],
+    v_row:   const u8[:],
+    dst:     u8[:],
+    width:   i64,
+    c:       YuvCoeffs,
+    is_bgra: bool,
+) {
+    let cw = (width + 1) >> 1;
+    let need_y = width * 2;
+    let need_uv = cw * 2;
+    let need_d = width * 4;
+    guard width > 0 && y_row.len >= need_y && u_row.len >= need_uv else { return; }
+    guard v_row.len >= need_uv && dst.len >= need_d else { return; }
+    let pairs = width >> 1;
+    if pairs > 0 {
+        convert_yuv_row10_subx_pairs(y_row, u_row, v_row, dst, pairs, c, is_bgra);
+    }
+    let even_w = pairs * 2;
+    if even_w < width {
+        convert_yuv_row10_subx_tail(y_row, u_row, v_row, dst, even_w, pairs, c, is_bgra);
+    }
+}
+
+fn convert_yuv_row10_subx_rgba(
+    y_row: const u8[:],
+    u_row: const u8[:],
+    v_row: const u8[:],
+    dst:   u8[:],
+    width: i64,
+    c:     YuvCoeffs,
+) {
+    convert_yuv_row10_subx_impl(y_row, u_row, v_row, dst, width, c, false);
+}
+
+fn convert_yuv_row10_subx_bgra(
+    y_row: const u8[:],
+    u_row: const u8[:],
+    v_row: const u8[:],
+    dst:   u8[:],
+    width: i64,
+    c:     YuvCoeffs,
+) {
+    convert_yuv_row10_subx_impl(y_row, u_row, v_row, dst, width, c, true);
+}
+
+inline fn convert_yuv_row10_444_impl(
+    y_row:   const u8[:],
+    u_row:   const u8[:],
+    v_row:   const u8[:],
+    dst:     u8[:],
+    width:   i64,
+    c:       YuvCoeffs,
+    is_bgra: bool,
+) {
+    let max_y = y_row.len >> 1;
+    let max_u = u_row.len >> 1;
+    let max_v = v_row.len >> 1;
+    guard width > 0 && width <= max_y && width <= max_u && width <= max_v else { return; }
+    let need_p = width * 2;
+    let need_d = width * 4;
+    guard y_row.len >= need_p && u_row.len >= need_p else { return; }
+    guard v_row.len >= need_p && dst.len >= need_d else { return; }
+    for x in width {
+        let off = x * 2;
+        write_px4_yuv10(
+            dst, x * 4, c,
+            read_u10_le(y_row, off), read_u10_le(u_row, off), read_u10_le(v_row, off), is_bgra,
+        );
+    }
+}
+
+fn convert_yuv_row10_444_rgba(
+    y_row: const u8[:],
+    u_row: const u8[:],
+    v_row: const u8[:],
+    dst:   u8[:],
+    width: i64,
+    c:     YuvCoeffs,
+) {
+    convert_yuv_row10_444_impl(y_row, u_row, v_row, dst, width, c, false);
+}
+
+fn convert_yuv_row10_444_bgra(
+    y_row: const u8[:],
+    u_row: const u8[:],
+    v_row: const u8[:],
+    dst:   u8[:],
+    width: i64,
+    c:     YuvCoeffs,
+) {
+    convert_yuv_row10_444_impl(y_row, u_row, v_row, dst, width, c, true);
+}
+
+inline fn dispatch_yuv_row10(
+    y_row:   const u8[:],
+    u_row:   const u8[:],
+    v_row:   const u8[:],
+    dst_row: u8[:],
+    width:   i64,
+    c:       YuvCoeffs,
+    is_444:  bool,
+    is_bgra: bool,
+) {
+    if is_444 {
+        if is_bgra {
+            convert_yuv_row10_444_bgra(y_row, u_row, v_row, dst_row, width, c);
+        } else {
+            convert_yuv_row10_444_rgba(y_row, u_row, v_row, dst_row, width, c);
+        }
+        return;
+    }
+    if is_bgra {
+        convert_yuv_row10_subx_bgra(y_row, u_row, v_row, dst_row, width, c);
+    } else {
+        convert_yuv_row10_subx_rgba(y_row, u_row, v_row, dst_row, width, c);
+    }
+}
+
+inline fn convert_gray_row_at(
+    f:           const VideoFrame&,
+    row:         i64,
+    dst_row:     u8[:],
+    c:           YuvCoeffs,
+    y_row_bytes: i64,
+    is_10:       bool,
+) -> bool {
+    let y_off = row * f.y_stride;
+    let y_end = y_off + y_row_bytes;
+    guard y_off >= 0 && y_off <= y_end && y_end <= f.y_data.len else { return false; }
+    if is_10 {
+        convert_gray10_row_fast(f.y_data[y_off..y_end], dst_row, f.width, c);
+    } else {
+        convert_gray_row_fast(f.y_data[y_off..y_end], dst_row, f.width, c);
+    }
+    return true;
+}
+
+inline fn convert_yuv_row_at(
+    f:            const VideoFrame&,
+    row:          i64,
+    dst_row:      u8[:],
+    c:            YuvCoeffs,
+    y_row_bytes:  i64,
+    uv_row_bytes: i64,
+    is_420:       bool,
+    is_444:       bool,
+    is_10:        bool,
+    is_bgra:      bool,
+) -> bool {
+    let uv_row = if is_420 { row >> 1 } else { row };
+    let y_off = row * f.y_stride;
+    let y_end = y_off + y_row_bytes;
+    let uv_off = uv_row * f.uv_stride;
+    let uv_end = uv_off + uv_row_bytes;
+    guard y_off >= 0 && y_off <= y_end && y_end <= f.y_data.len else { return false; }
+    guard uv_off >= 0 && uv_off <= uv_end && uv_end <= f.u_data.len && uv_end <= f.v_data.len else {
+        return false;
+    }
+    if is_10 {
+        dispatch_yuv_row10(
+            f.y_data[y_off..y_end], f.u_data[uv_off..uv_end], f.v_data[uv_off..uv_end],
+            dst_row, f.width, c, is_444, is_bgra,
+        );
+    } else {
+        dispatch_yuv_row(
+            f.y_data[y_off..y_end], f.u_data[uv_off..uv_end], f.v_data[uv_off..uv_end],
+            dst_row, f.width, c, is_444, is_bgra,
+        );
+    }
+    return true;
+}
+
 fn convert_frame_row(
     f:       const VideoFrame&,
     row:     i64,
@@ -355,30 +674,22 @@ fn convert_frame_row(
     c:       YuvCoeffs,
     order:   RgbaOrder,
 ) {
-    let y_off = row * f.y_stride;
-    let y_end = y_off + f.width;
-    guard f.width > 0 && y_off >= 0 && y_off <= y_end && y_end <= f.y_data.len else { return; }
-    let y_row = f.y_data[y_off..y_end];
-    if f.format == PixelFormat.Gray8 {
-        convert_gray_row_fast(y_row, dst_row, f.width, c);
+    guard f.width > 0 && row >= 0 && row < f.height && dst_row.len >= f.width * 4 else { return; }
+    let is_10 = is_10bit_format(f.format);
+    let eff_c = if is_10 && (c.y_off == 16 || c.cy == 16384) {
+        yuv_coeffs_10(f.color_space, f.color_range)
+    } else {
+        c
+    };
+    let pb: i64 = if is_10 { 2 } else { 1 };
+    if is_gray_format(f.format) {
+        let _ = convert_gray_row_at(f, row, dst_row, eff_c, f.width * pb, is_10);
         return;
     }
-    let uv_row_idx = if f.format == PixelFormat.Yuv420p { row >> 1 } else { row };
-    let uv_off = uv_row_idx * f.uv_stride;
-    let uv_end = uv_off + f.chroma_width;
-    guard f.chroma_width > 0 && uv_off >= 0 && uv_off <= uv_end &&
-        uv_end <= f.u_data.len && uv_end <= f.v_data.len else {
-        return;
-    }
-    dispatch_yuv_row(
-        y_row,
-        f.u_data[uv_off..uv_end],
-        f.v_data[uv_off..uv_end],
-        dst_row,
-        f.width,
-        c,
-        f.format == PixelFormat.Yuv444p,
-        order == RgbaOrder.Bgra,
+    guard f.chroma_width > 0 else { return; }
+    let _ = convert_yuv_row_at(
+        f, row, dst_row, eff_c, f.width * pb, f.chroma_width * pb,
+        is_420_format(f.format), is_444_format(f.format), is_10, order == RgbaOrder.Bgra,
     );
 }
 
@@ -387,19 +698,20 @@ fn convert_gray_frame(
     out_buf: u8[:],
     stride:  i64,
     c:       YuvCoeffs,
+    is_10:   bool,
 ) -> VideoError {
     guard f.width > 0 && f.height > 0 else { return VideoError.InvalidDimensions; }
     let row_bytes = f.width * 4;
+    let y_row_bytes = if is_10 { f.width * 2 } else { f.width };
     for row in f.height {
         let dst_off = row * stride;
         let dst_end = dst_off + row_bytes;
-        let y_off = row * f.y_stride;
-        let y_end = y_off + f.width;
-        guard dst_off >= 0 && dst_off <= dst_end && dst_end <= out_buf.len &&
-            y_off >= 0 && y_off <= y_end && y_end <= f.y_data.len else {
+        guard dst_off >= 0 && dst_off <= dst_end && dst_end <= out_buf.len else {
             return VideoError.InvalidDimensions;
         }
-        convert_gray_row_fast(f.y_data[y_off..y_end], out_buf[dst_off..dst_end], f.width, c);
+        if !convert_gray_row_at(f, row, out_buf[dst_off..dst_end], c, y_row_bytes, is_10) {
+            return VideoError.InvalidDimensions;
+        }
     }
     return VideoError.Ok;
 }
@@ -411,34 +723,26 @@ fn convert_yuv_frame(
     c:       YuvCoeffs,
     is_420:  bool,
     is_444:  bool,
+    is_10:   bool,
     is_bgra: bool,
 ) -> VideoError {
     guard f.width > 0 && f.height > 0 && f.chroma_width > 0 else { return VideoError.InvalidDimensions; }
     let row_bytes = f.width * 4;
+    let pb: i64 = if is_10 { 2 } else { 1 };
+    let y_row_bytes = f.width * pb;
+    let uv_row_bytes = f.chroma_width * pb;
     for row in f.height {
-        let uv_row = if is_420 { row >> 1 } else { row };
         let dst_off = row * stride;
         let dst_end = dst_off + row_bytes;
-        let y_off = row * f.y_stride;
-        let y_end = y_off + f.width;
-        let uv_off = uv_row * f.uv_stride;
-        let uv_end = uv_off + f.chroma_width;
-        guard dst_off >= 0 && dst_off <= dst_end && dst_end <= out_buf.len &&
-            y_off >= 0 && y_off <= y_end && y_end <= f.y_data.len &&
-            uv_off >= 0 && uv_off <= uv_end && uv_end <= f.u_data.len &&
-            uv_end <= f.v_data.len else {
+        guard dst_off >= 0 && dst_off <= dst_end && dst_end <= out_buf.len else {
             return VideoError.InvalidDimensions;
         }
-        dispatch_yuv_row(
-            f.y_data[y_off..y_end],
-            f.u_data[uv_off..uv_end],
-            f.v_data[uv_off..uv_end],
-            out_buf[dst_off..dst_end],
-            f.width,
-            c,
-            is_444,
-            is_bgra,
-        );
+        if !convert_yuv_row_at(
+            f, row, out_buf[dst_off..dst_end], c, y_row_bytes, uv_row_bytes,
+            is_420, is_444, is_10, is_bgra,
+        ) {
+            return VideoError.InvalidDimensions;
+        }
     }
     return VideoError.Ok;
 }
@@ -457,12 +761,16 @@ fn to_rgba8(
         return VideoError.BufferTooSmall;
     }
 
-    let coeffs = yuv_coeffs(f.color_space, f.color_range);
+    let coeffs = yuv_coeffs_for_format(f.format, f.color_space, f.color_range);
     let is_bgra = order == RgbaOrder.Bgra;
     match f.format {
-        Gray8 => { return convert_gray_frame(f, out_buf, stride, coeffs); },
-        Yuv420p => { return convert_yuv_frame(f, out_buf, stride, coeffs, true, false, is_bgra); },
-        Yuv422p => { return convert_yuv_frame(f, out_buf, stride, coeffs, false, false, is_bgra); },
-        Yuv444p => { return convert_yuv_frame(f, out_buf, stride, coeffs, false, true, is_bgra); },
+        Gray8 => { return convert_gray_frame(f, out_buf, stride, coeffs, false); },
+        Gray10le => { return convert_gray_frame(f, out_buf, stride, coeffs, true); },
+        Yuv420p => { return convert_yuv_frame(f, out_buf, stride, coeffs, true, false, false, is_bgra); },
+        Yuv420p10le => { return convert_yuv_frame(f, out_buf, stride, coeffs, true, false, true, is_bgra); },
+        Yuv422p => { return convert_yuv_frame(f, out_buf, stride, coeffs, false, false, false, is_bgra); },
+        Yuv422p10le => { return convert_yuv_frame(f, out_buf, stride, coeffs, false, false, true, is_bgra); },
+        Yuv444p => { return convert_yuv_frame(f, out_buf, stride, coeffs, false, true, false, is_bgra); },
+        Yuv444p10le => { return convert_yuv_frame(f, out_buf, stride, coeffs, false, true, true, is_bgra); },
     }
 }

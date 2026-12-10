@@ -4,16 +4,18 @@
 namespace kometa_video;
 
 struct Vp8FrameHdr {
-    is_keyframe:  bool,
-    version:      i32,
-    is_shown:     bool,
-    part0_sz:     i64,
-    hdr_sz:       i64,
-    w:            i64,
-    h:            i64,
-    scale_w:      i32,
-    scale_h:      i32,
-    size_changed: bool,
+    is_keyframe:   bool,
+    version:       i32,
+    is_shown:      bool,
+    part0_sz:      i64,
+    hdr_sz:        i64,
+    w:             i64,
+    h:             i64,
+    scale_w:       i32,
+    scale_h:       i32,
+    size_changed:  bool,
+    color_space:   i32,
+    clamping_type: i32,
 }
 
 struct Vp8SegHdr {

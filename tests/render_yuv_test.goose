@@ -329,6 +329,15 @@ fn verify_frame_rgba_ref(
     for row in f.height {
         verify_frame_row_ref(f, out[..], row, eff_stride, c, is_bgra);
     }
+
+    var row_buf: u8[>..] = [];
+    row_buf.resize(row_bytes, 0);
+    let coeffs = kometa_video::yuv_coeffs(f.color_space, f.color_range);
+    for row in f.height {
+        let dst_off = row * eff_stride;
+        kometa_video::convert_frame_row(f, row, row_buf[..], coeffs, order);
+        for k in row_bytes { assert(row_buf[k] == out[dst_off + k]); }
+    }
 }
 
 fn check_case_all_orders(
@@ -448,6 +457,502 @@ fn test_bt709_and_bt2020_full_vs_limited_exact() {
     }
 }
 
+fn write_u10_le(buf: u8[:], byte_off: i64, v: u16) {
+    guard byte_off >= 0 && byte_off + 2 <= buf.len else { return; }
+    let vi: i32 = v;
+    buf[byte_off] = (vi & 255) as! u8;
+    buf[byte_off + 1] = ((vi >> 8) & 3) as! u8;
+}
+
+fn read_u10_le_test(buf: const u8[:], byte_off: i64) -> i32 {
+    guard byte_off >= 0 && byte_off + 2 <= buf.len else { return -1; }
+    let lo: i32 = buf[byte_off];
+    let hi: i32 = buf[byte_off + 1];
+    return (lo | (hi << 8)) & 1023;
+}
+
+fn fill_solid_yuv10(f: kometa_video::VideoFrame&, y_val: u16, u_val: u16, v_val: u16) {
+    for row in f.height {
+        let base = row * f.y_stride;
+        for col in f.width { write_u10_le(f.y_data[..], base + col * 2, y_val); }
+    }
+    for row in f.chroma_height {
+        let base = row * f.uv_stride;
+        for col in f.chroma_width {
+            write_u10_le(f.u_data[..], base + col * 2, u_val);
+            write_u10_le(f.v_data[..], base + col * 2, v_val);
+        }
+    }
+}
+
+fn ref_yuv_coeffs_full10(cs: kometa_video::ColorSpace) -> RefYuvCoeffs {
+    if cs == kometa_video::ColorSpace.Bt709 {
+        return RefYuvCoeffs { y_off: 0, cy: 16336, rv: 25726, gu: 3060, gv: 7647, bu: 30313 };
+    }
+    if cs == kometa_video::ColorSpace.Bt2020 {
+        return RefYuvCoeffs { y_off: 0, cy: 16336, rv: 24089, gu: 2688, gv: 9334, bu: 30734 };
+    }
+    return RefYuvCoeffs { y_off: 0, cy: 16336, rv: 22903, gu: 5622, gv: 11666, bu: 28947 };
+}
+
+fn ref_yuv_coeffs10(cs: kometa_video::ColorSpace, range: kometa_video::ColorRange) -> RefYuvCoeffs {
+    if range == kometa_video::ColorRange.Full { return ref_yuv_coeffs_full10(cs); }
+    var c = ref_yuv_coeffs_limited(cs);
+    c.y_off = 64;
+    return c;
+}
+
+fn ref_yuv_pixel10(c: RefYuvCoeffs, y_val: i32, u_val: i32, v_val: i32) -> u8, u8, u8 {
+    let yy = (y_val - c.y_off) * c.cy + 32768;
+    let du = u_val - 512;
+    let dv = v_val - 512;
+    let r = ref_clamp_u8((yy + c.rv * dv) >> 16);
+    let g = ref_clamp_u8((yy - c.gu * du - c.gv * dv) >> 16);
+    let b = ref_clamp_u8((yy + c.bu * du) >> 16);
+    return r, g, b;
+}
+
+fn ref_gray_luma10(c: RefYuvCoeffs, y_val: i32) -> u8 {
+    return ref_clamp_u8(((y_val - c.y_off) * c.cy + 32768) >> 16);
+}
+
+fn fill_pattern_yuv10(f: kometa_video::VideoFrame&, seed: u32) {
+    for row in f.height {
+        let base = row * f.y_stride;
+        for col in f.width {
+            let v: u32 = ((row * 131 + col * 73) as! u32) ^ (seed * 257);
+            write_u10_le(f.y_data[..], base + col * 2, (v & 1023) as! u16);
+        }
+    }
+    for row in f.chroma_height {
+        let base = row * f.uv_stride;
+        for col in f.chroma_width {
+            let uv: u32 = ((row * 193 + col * 97 + 17) as! u32) ^ (seed * 31);
+            let vv: u32 = ((row * 67 + col * 223 + 509) as! u32) ^ (seed >> 2);
+            write_u10_le(f.u_data[..], base + col * 2, (uv & 1023) as! u16);
+            write_u10_le(f.v_data[..], base + col * 2, (vv & 1023) as! u16);
+        }
+    }
+}
+
+fn fill_extreme_yuv10_corners(f: kometa_video::VideoFrame&) {
+    const CY: u16[9] = [0, 0, 64, 511, 512, 940, 1023, 1023, 324];
+    const CU: u16[9] = [0, 1023, 512, 64, 512, 0, 1023, 360, 168];
+    const CV: u16[9] = [0, 1023, 512, 960, 512, 1023, 0, 960, 104];
+    for row in f.height {
+        let base = row * f.y_stride;
+        for col in f.width {
+            let idx = (row * 3 + col) % 9;
+            guard idx >= 0 && idx < 9 else { return; }
+            write_u10_le(f.y_data[..], base + col * 2, CY[idx]);
+        }
+    }
+    for row in f.chroma_height {
+        let base = row * f.uv_stride;
+        for col in f.chroma_width {
+            let idx = (row * 3 + col) % 9;
+            guard idx >= 0 && idx < 9 else { return; }
+            write_u10_le(f.u_data[..], base + col * 2, CU[idx]);
+            write_u10_le(f.v_data[..], base + col * 2, CV[idx]);
+        }
+    }
+}
+
+fn verify_frame10_row_ref(
+    f:          const kometa_video::VideoFrame&,
+    out:        const u8[:],
+    row:        i64,
+    eff_stride: i64,
+    c:          RefYuvCoeffs,
+    is_bgra:    bool,
+) {
+    let row_bytes = f.width * 4;
+    let dst_off = row * eff_stride;
+    let dst_end = dst_off + row_bytes;
+    let y_off = row * f.y_stride;
+    let y_end = y_off + f.width * 2;
+    guard dst_off >= 0 && dst_off <= dst_end && dst_end <= out.len else {
+        assert(false);
+        return;
+    }
+    guard y_off >= 0 && y_off <= y_end && y_end <= f.y_data.len else {
+        assert(false);
+        return;
+    }
+    verify_row_stride_pad(out, dst_off, row_bytes, eff_stride);
+    let y_row = f.y_data[y_off..y_end];
+    let out_row = out[dst_off..dst_end];
+    if f.format == kometa_video::PixelFormat.Gray10le {
+        for col in f.width {
+            let luma = ref_gray_luma10(c, read_u10_le_test(y_row, col * 2));
+            assert_px4(out_row, col * 4, luma, luma, luma);
+        }
+        return;
+    }
+    let uv_row = if f.format == kometa_video::PixelFormat.Yuv420p10le { row >> 1 } else { row };
+    let uv_off = uv_row * f.uv_stride;
+    let uv_end = uv_off + f.chroma_width * 2;
+    guard uv_off >= 0 && uv_off <= uv_end && uv_end <= f.u_data.len && uv_end <= f.v_data.len else {
+        assert(false);
+        return;
+    }
+    let u_row = f.u_data[uv_off..uv_end];
+    let v_row = f.v_data[uv_off..uv_end];
+    let is_444 = f.format == kometa_video::PixelFormat.Yuv444p10le;
+    for col in f.width {
+        let cx = if is_444 { col } else { col >> 1 };
+        let r, g, b = ref_yuv_pixel10(
+            c,
+            read_u10_le_test(y_row, col * 2),
+            read_u10_le_test(u_row, cx * 2),
+            read_u10_le_test(v_row, cx * 2),
+        );
+        if is_bgra {
+            assert_px4(out_row, col * 4, b, g, r);
+        } else {
+            assert_px4(out_row, col * 4, r, g, b);
+        }
+    }
+}
+
+fn verify_frame10_rgba_ref(
+    f:          const kometa_video::VideoFrame&,
+    out_stride: i64,
+    order:      kometa_video::RgbaOrder,
+) {
+    let row_bytes = f.width * 4;
+    let eff_stride = if out_stride > 0 { out_stride } else { row_bytes };
+    var out: u8[>..] = [];
+    out.resize(eff_stride * f.height, 0x5A);
+    assert(f.to_rgba8(out[..], out_stride, order).ok());
+
+    let c = ref_yuv_coeffs10(f.color_space, f.color_range);
+    let is_bgra = order == kometa_video::RgbaOrder.Bgra;
+    for row in f.height {
+        verify_frame10_row_ref(f, out[..], row, eff_stride, c, is_bgra);
+    }
+
+    var row_buf: u8[>..] = [];
+    row_buf.resize(row_bytes, 0);
+    let coeffs_10 = kometa_video::yuv_coeffs_10(f.color_space, f.color_range);
+    let coeffs_8 = kometa_video::yuv_coeffs(f.color_space, f.color_range);
+    for row in f.height {
+        let dst_off = row * eff_stride;
+        kometa_video::convert_frame_row(f, row, row_buf[..], coeffs_10, order);
+        for k in row_bytes { assert(row_buf[k] == out[dst_off + k]); }
+        kometa_video::convert_frame_row(f, row, row_buf[..], coeffs_8, order);
+        for k in row_bytes { assert(row_buf[k] == out[dst_off + k]); }
+    }
+}
+
+fn check_case10_all_orders(
+    w:          i64,
+    h:          i64,
+    fmt:        kometa_video::PixelFormat,
+    cs:         kometa_video::ColorSpace,
+    range:      kometa_video::ColorRange,
+    pad_stride: i64,
+    seed:       u32,
+) {
+    var f = kometa_video::VideoFrame { .. };
+    assert(kometa_video::alloc_frame(f, w, h, fmt, cs, range).ok());
+    fill_pattern_yuv10(f, seed);
+    verify_frame10_rgba_ref(f, 0, kometa_video::RgbaOrder.Rgba);
+    verify_frame10_rgba_ref(f, 0, kometa_video::RgbaOrder.Bgra);
+    verify_frame10_rgba_ref(f, pad_stride, kometa_video::RgbaOrder.Rgba);
+    verify_frame10_rgba_ref(f, pad_stride, kometa_video::RgbaOrder.Bgra);
+}
+
+fn test_10bit_meta_and_helpers() {
+    var f = kometa_video::VideoFrame { .. };
+    assert(f.bit_depth == 8);
+    assert(f.color_primaries == 2);
+    assert(f.transfer_chars == 2);
+    assert(f.chroma_sample_pos == 0);
+
+    const ALL_FMTS: kometa_video::PixelFormat[8] = [
+        kometa_video::PixelFormat.Yuv420p,
+        kometa_video::PixelFormat.Yuv422p,
+        kometa_video::PixelFormat.Yuv444p,
+        kometa_video::PixelFormat.Gray8,
+        kometa_video::PixelFormat.Yuv420p10le,
+        kometa_video::PixelFormat.Yuv422p10le,
+        kometa_video::PixelFormat.Yuv444p10le,
+        kometa_video::PixelFormat.Gray10le,
+    ];
+    for i in 8 {
+        let exp10 = i >= 4;
+        assert(kometa_video::is_10bit_format(ALL_FMTS[i]) == exp10);
+        assert(kometa_video::pixel_bytes(ALL_FMTS[i]) == (if exp10 { 2 } else { 1 }));
+    }
+
+    assert(kometa_video::format_for_subsampling(1, 1, false, 8) == kometa_video::PixelFormat.Yuv420p);
+    assert(kometa_video::format_for_subsampling(1, 0, false, 8) == kometa_video::PixelFormat.Yuv422p);
+    assert(kometa_video::format_for_subsampling(0, 0, false, 8) == kometa_video::PixelFormat.Yuv444p);
+    assert(kometa_video::format_for_subsampling(1, 1, true, 8) == kometa_video::PixelFormat.Gray8);
+    assert(kometa_video::format_for_subsampling(1, 1, false, 10) == kometa_video::PixelFormat.Yuv420p10le);
+    assert(kometa_video::format_for_subsampling(1, 0, false, 10) == kometa_video::PixelFormat.Yuv422p10le);
+    assert(kometa_video::format_for_subsampling(0, 0, false, 10) == kometa_video::PixelFormat.Yuv444p10le);
+    assert(kometa_video::format_for_subsampling(1, 1, true, 10) == kometa_video::PixelFormat.Gray10le);
+
+    assert(kometa_video::alloc_frame(
+        f, 3, 3, kometa_video::PixelFormat.Yuv420p10le, kometa_video::ColorSpace.Bt709, kometa_video::ColorRange.Limited,
+    ).ok());
+    assert(f.is_valid());
+    assert(f.bit_depth == 10);
+    assert(f.chroma_width == 2 && f.chroma_height == 2);
+    assert(f.y_stride == 16 && f.uv_stride == 16);
+    assert(f.y_data[0] == 64 && f.y_data[1] == 0);
+    assert(f.u_data[0] == 0 && f.u_data[1] == 2);
+    assert(f.v_data[0] == 0 && f.v_data[1] == 2);
+
+    f.color_primaries = 9;
+    f.transfer_chars = 16;
+    f.chroma_sample_pos = 2;
+    let saved_ys = f.y_stride;
+    f.y_stride = f.width;
+    assert(!f.is_valid());
+    f.y_stride = saved_ys;
+    assert(f.is_valid());
+
+    f.reset();
+    assert(!f.is_valid());
+    assert(f.bit_depth == 8);
+    assert(f.color_primaries == 2);
+    assert(f.transfer_chars == 2);
+    assert(f.chroma_sample_pos == 0);
+
+    assert(kometa_video::alloc_frame(
+        f, 5, 3, kometa_video::PixelFormat.Gray10le, kometa_video::ColorSpace.Bt2020, kometa_video::ColorRange.Full,
+    ).ok());
+    assert(f.is_valid());
+    assert(f.bit_depth == 10);
+    assert(f.y_stride == 16 && f.uv_stride == 0);
+    assert(f.u_data.len == 0 && f.v_data.len == 0);
+    assert(f.y_data[0] == 0 && f.y_data[1] == 0);
+}
+
+fn check_tail_pad_u16_le(buf: const u8[:], stride: i64, w_samples: i64, h: i64, exp_lo: u8, exp_hi: u8) {
+    let w_bytes = w_samples * 2;
+    for r in h {
+        let base = r * stride;
+        var p = w_bytes;
+        while p + 1 < stride {
+            assert(buf[base + p] == exp_lo && buf[base + p + 1] == exp_hi);
+            p += 2;
+        }
+    }
+}
+
+fn test_10bit_export_u16_and_tail_padding() {
+    var f = kometa_video::VideoFrame { .. };
+    var y_u16: u16[>..] = [];
+    var u_u16: u16[>..] = [];
+    var v_u16: u16[>..] = [];
+    y_u16.resize(64, 0);
+    u_u16.resize(32, 0);
+    v_u16.resize(32, 0);
+
+    // Rejects 8-bit format and invalid dimensions.
+    assert(kometa_video::export_planar_frame_u16(
+        f, 5, 3, kometa_video::PixelFormat.Yuv420p, kometa_video::ColorSpace.Bt709,
+        kometa_video::ColorRange.Limited, true, y_u16[..], 0, 8, u_u16[..], 0, 4, v_u16[..], 0,
+    ) == kometa_video::VideoError.UnsupportedFormat);
+    assert(kometa_video::export_planar_frame_u16(
+        f, 0, 3, kometa_video::PixelFormat.Yuv420p10le, kometa_video::ColorSpace.Bt709,
+        kometa_video::ColorRange.Limited, true, y_u16[..], 0, 8, u_u16[..], 0, 4, v_u16[..], 0,
+    ) == kometa_video::VideoError.InvalidDimensions);
+
+    // Pre-dirty f with 0xFF bytes of identical buffer length (5x3 -> y_stride=16, y_bytes=48).
+    assert(kometa_video::alloc_frame(
+        f, 5, 3, kometa_video::PixelFormat.Yuv420p10le, kometa_video::ColorSpace.Bt709, kometa_video::ColorRange.Limited,
+    ).ok());
+    for i in f.y_data.len { f.y_data[i] = 0xFF; }
+    for i in f.u_data.len { f.u_data[i] = 0xFF; }
+    for i in f.v_data.len { f.v_data[i] = 0xFF; }
+
+    let y_off:  i64 = 2;
+    let y_str:  i64 = 7;
+    let uv_off: i64 = 1;
+    let uv_str: i64 = 5;
+    for r in 3 {
+        for c in 5 {
+            y_u16[y_off + r * y_str + c] = (64 + r * 200 + c * 97) as! u16;
+        }
+    }
+    for r in 2 {
+        for c in 3 {
+            u_u16[uv_off + r * uv_str + c] = (128 + r * 300 + c * 141) as! u16;
+            v_u16[uv_off + r * uv_str + c] = (900 - r * 250 - c * 113) as! u16;
+        }
+    }
+
+    assert(kometa_video::export_planar_frame_u16(
+        f, 5, 3, kometa_video::PixelFormat.Yuv420p10le, kometa_video::ColorSpace.Bt709,
+        kometa_video::ColorRange.Limited, true,
+        y_u16[..], y_off, y_str, u_u16[..], uv_off, uv_str, v_u16[..], uv_off,
+    ).ok());
+    assert(f.is_valid() && f.bit_depth == 10 && f.keyframe);
+    for r in 3 {
+        for c in 5 {
+            let exp: i32 = y_u16[y_off + r * y_str + c];
+            assert(read_u10_le_test(f.y_data[..], r * f.y_stride + c * 2) == exp);
+        }
+    }
+    for r in 2 {
+        for c in 3 {
+            let eu: i32 = u_u16[uv_off + r * uv_str + c];
+            let ev: i32 = v_u16[uv_off + r * uv_str + c];
+            assert(read_u10_le_test(f.u_data[..], r * f.uv_stride + c * 2) == eu);
+            assert(read_u10_le_test(f.v_data[..], r * f.uv_stride + c * 2) == ev);
+        }
+    }
+    check_tail_pad_u16_le(f.y_data[..], f.y_stride, 5, 3, 64, 0);
+    check_tail_pad_u16_le(f.u_data[..], f.uv_stride, 3, 2, 0, 2);
+    check_tail_pad_u16_le(f.v_data[..], f.uv_stride, 3, 2, 0, 2);
+    verify_frame10_rgba_ref(f, 0, kometa_video::RgbaOrder.Rgba);
+
+    // Full range reuse clears stale tail to [0, 0], and Gray10le clears chroma planes.
+    assert(kometa_video::export_planar_frame_u16(
+        f, 5, 3, kometa_video::PixelFormat.Yuv444p10le, kometa_video::ColorSpace.Bt2020,
+        kometa_video::ColorRange.Full, false,
+        y_u16[..], y_off, y_str, y_u16[..], y_off, y_str, y_u16[..], y_off,
+    ).ok());
+    check_tail_pad_u16_le(f.y_data[..], f.y_stride, 5, 3, 0, 0);
+    check_tail_pad_u16_le(f.u_data[..], f.uv_stride, 5, 3, 0, 2);
+
+    assert(kometa_video::export_planar_frame_u16(
+        f, 5, 3, kometa_video::PixelFormat.Gray10le, kometa_video::ColorSpace.Bt709,
+        kometa_video::ColorRange.Full, false,
+        y_u16[..], y_off, y_str, u_u16[..], 0, 0, v_u16[..], 0,
+    ).ok());
+    assert(f.u_data.len == 0 && f.v_data.len == 0);
+    check_tail_pad_u16_le(f.y_data[..], f.y_stride, 5, 3, 0, 0);
+
+    // Byte export (`export_planar_frame`) with 10-bit format and short chroma fallback.
+    var y_bytes:  u8[60] = [0; 60];
+    var empty_uv: u8[0]  = [];
+    for r in 3 {
+        for c in 5 {
+            write_u10_le(y_bytes[..], r * 12 + c * 2, (100 + r * 300 + c * 50) as! u16);
+        }
+    }
+    assert(kometa_video::export_planar_frame(
+        f, 5, 3, kometa_video::PixelFormat.Yuv422p10le, kometa_video::ColorSpace.Bt601,
+        kometa_video::ColorRange.Limited, true,
+        y_bytes[..], 0, 12, empty_uv[..], 0, 0, empty_uv[..], 0,
+    ).ok());
+    check_tail_pad_u16_le(f.y_data[..], f.y_stride, 5, 3, 64, 0);
+    check_tail_pad_u16_le(f.u_data[..], f.uv_stride, 0, 3, 0, 2);
+    check_tail_pad_u16_le(f.v_data[..], f.uv_stride, 0, 3, 0, 2);
+    assert(read_u10_le_test(f.y_data[..], 2 * f.y_stride + 4 * 2) == 900);
+}
+
+fn test_10bit_colors_and_gray10() {
+    var f = kometa_video::VideoFrame { .. };
+    var rgba: u8[64] = [0; 64];
+
+    // BT.601 limited white (Y=940, U=512, V=512) -> (255, 255, 255, 255)
+    assert(kometa_video::alloc_frame(
+        f, 2, 2, kometa_video::PixelFormat.Yuv420p10le, kometa_video::ColorSpace.Bt601, kometa_video::ColorRange.Limited,
+    ).ok());
+    fill_solid_yuv10(f, 940, 512, 512);
+    assert(f.to_rgba8(rgba[0..16]).ok());
+    assert(rgba[0] == 255 && rgba[1] == 255 && rgba[2] == 255 && rgba[3] == 255);
+
+    // BT.601 limited black (Y=64, U=512, V=512) -> (0, 0, 0, 255)
+    fill_solid_yuv10(f, 64, 512, 512);
+    assert(f.to_rgba8(rgba[0..16]).ok());
+    assert(rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255);
+
+    // BT.601 limited pure red (Y=324, U=360, V=960) -> approx (255, 0, 0)
+    fill_solid_yuv10(f, 324, 360, 960);
+    assert(f.to_rgba8(rgba[0..16]).ok());
+    assert(abs_diff(rgba[0], 255) <= 2 && abs_diff(rgba[1], 0) <= 2 && abs_diff(rgba[2], 0) <= 2);
+
+    // BT.709 limited pure green (Y=692, U=168, V=104) -> approx (0, 255, 0)
+    assert(kometa_video::alloc_frame(
+        f, 2, 2, kometa_video::PixelFormat.Yuv444p10le, kometa_video::ColorSpace.Bt709, kometa_video::ColorRange.Limited,
+    ).ok());
+    fill_solid_yuv10(f, 692, 168, 104);
+    assert(f.to_rgba8(rgba[0..16]).ok());
+    assert(abs_diff(rgba[0], 0) <= 2 && abs_diff(rgba[1], 255) <= 2 && abs_diff(rgba[2], 0) <= 2);
+
+    // BT.709 full pure blue (Y=74, U=1023, V=465) -> approx (0, 0, 255) in BGRA order
+    assert(kometa_video::alloc_frame(
+        f, 2, 2, kometa_video::PixelFormat.Yuv422p10le, kometa_video::ColorSpace.Bt709, kometa_video::ColorRange.Full,
+    ).ok());
+    fill_solid_yuv10(f, 74, 1023, 465);
+    assert(f.to_rgba8(rgba[0..16], 0, kometa_video::RgbaOrder.Bgra).ok());
+    assert(abs_diff(rgba[0], 255) <= 2 && abs_diff(rgba[1], 0) <= 2 && abs_diff(rgba[2], 0) <= 2 && rgba[3] == 255);
+
+    // BT.2020 full extremes: 0 -> 0, 512 -> 128, 1023 -> 255
+    assert(kometa_video::alloc_frame(
+        f, 2, 2, kometa_video::PixelFormat.Yuv420p10le, kometa_video::ColorSpace.Bt2020, kometa_video::ColorRange.Full,
+    ).ok());
+    fill_solid_yuv10(f, 512, 512, 512);
+    assert(f.to_rgba8(rgba[0..16]).ok());
+    assert(rgba[0] == 128 && rgba[1] == 128 && rgba[2] == 128);
+    fill_solid_yuv10(f, 1023, 512, 512);
+    assert(f.to_rgba8(rgba[0..16]).ok());
+    assert(rgba[0] == 255 && rgba[1] == 255 && rgba[2] == 255);
+
+    // Gray10le Full with padded output stride
+    assert(kometa_video::alloc_frame(
+        f, 2, 2, kometa_video::PixelFormat.Gray10le, kometa_video::ColorSpace.Bt601, kometa_video::ColorRange.Full,
+    ).ok());
+    write_u10_le(f.y_data[..], 0, 0);
+    write_u10_le(f.y_data[..], 2, 512);
+    write_u10_le(f.y_data[..], f.y_stride, 1023);
+    write_u10_le(f.y_data[..], f.y_stride + 2, 256);
+
+    var out: u8[32] = [0xAA; 32];
+    assert(f.to_rgba8(out[..], 16, kometa_video::RgbaOrder.Rgba).ok());
+    assert(out[0] == 0 && out[4] == 128 && out[8] == 0xAA);
+    assert(out[16] == 255 && out[20] == 64 && out[24] == 0xAA);
+}
+
+fn test_10bit_all_formats_odd_and_extremes() {
+    const FMTS: kometa_video::PixelFormat[4] = [
+        kometa_video::PixelFormat.Yuv420p10le,
+        kometa_video::PixelFormat.Yuv422p10le,
+        kometa_video::PixelFormat.Yuv444p10le,
+        kometa_video::PixelFormat.Gray10le,
+    ];
+    const SPACES: kometa_video::ColorSpace[3] = [
+        kometa_video::ColorSpace.Bt601,
+        kometa_video::ColorSpace.Bt709,
+        kometa_video::ColorSpace.Bt2020,
+    ];
+    const RANGES: kometa_video::ColorRange[2] = [
+        kometa_video::ColorRange.Limited,
+        kometa_video::ColorRange.Full,
+    ];
+    for si in 3 {
+        for ri in 2 {
+            for fi in 4 {
+                check_case10_all_orders(
+                    19, 11, FMTS[fi], SPACES[si], RANGES[ri], 96, (si * 23 + ri * 7 + fi + 1) as! u32,
+                );
+                var f = kometa_video::VideoFrame { .. };
+                assert(kometa_video::alloc_frame(f, 9, 3, FMTS[fi], SPACES[si], RANGES[ri]).ok());
+                fill_extreme_yuv10_corners(f);
+                verify_frame10_rgba_ref(f, 48, kometa_video::RgbaOrder.Rgba);
+                verify_frame10_rgba_ref(f, 48, kometa_video::RgbaOrder.Bgra);
+            }
+        }
+    }
+    check_case10_all_orders(
+        317, 193, kometa_video::PixelFormat.Yuv420p10le, kometa_video::ColorSpace.Bt709, kometa_video::ColorRange.Limited, 1304, 404,
+    );
+    check_case10_all_orders(
+        317, 193, kometa_video::PixelFormat.Yuv444p10le, kometa_video::ColorSpace.Bt2020, kometa_video::ColorRange.Full, 1312, 505,
+    );
+    check_case10_all_orders(
+        317, 193, kometa_video::PixelFormat.Gray10le, kometa_video::ColorSpace.Bt601, kometa_video::ColorRange.Full, 1296, 606,
+    );
+}
+
 fn main() {
     test_frame_alloc_and_bounds();
     test_bt601_and_bt709_colors();
@@ -455,5 +960,9 @@ fn main() {
     test_odd_3x3_all_formats_and_orders();
     test_odd_317x193_and_stride_bounds();
     test_bt709_and_bt2020_full_vs_limited_exact();
+    test_10bit_meta_and_helpers();
+    test_10bit_export_u16_and_tail_padding();
+    test_10bit_colors_and_gray10();
+    test_10bit_all_formats_odd_and_extremes();
     print("render yuv tests ok\n");
 }

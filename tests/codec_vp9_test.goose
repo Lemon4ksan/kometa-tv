@@ -125,8 +125,99 @@ fn test_error_paths() {
     assert(!kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, SHOW0[..], frm)));
 }
 
+fn load_pkt_with_refresh(pkt: u8[>..]&, kind: i32, refresh_flags: u8) {
+    if kind == 1 {
+        load_pkt1(pkt);
+    } else if kind == 2 {
+        load_pkt2(pkt);
+    } else {
+        load_pkt3(pkt);
+    }
+    pkt[1] = (pkt[1] & 0xC0) | (refresh_flags >> 2);
+    pkt[2] = (pkt[2] & 0x3F) | ((refresh_flags & 0x03) << 6);
+}
+
+fn test_show_existing_frame_slot_mapping() {
+    var dec = kometa_video::Vp9Decoder { .. };
+    var work = kometa_video::Vp9TileWork { .. };
+    var frm = kometa_video::VideoFrame { .. };
+    kometa_video::vp9_init(dec, work);
+
+    var pkt: u8[>..] = [];
+    load_pkt0(pkt);
+    assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, pkt[..], frm)));
+    assert(frame_yuv_crc32(frm) == 0x289c1a3c);
+
+    // Re-show keyframe slot 0 via show_existing_frame(map_idx=0), then decode inter frames
+    const SHOW_MAP0: u8[1] = [0x88];
+    assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, SHOW_MAP0[..], frm)));
+    assert(dec.last_shown && frm.keyframe && dec.hdr.frame_to_show_idx == 0);
+    assert(frame_yuv_crc32(frm) == 0x289c1a3c);
+    assert(dec.frame_cnt == 2);
+
+    load_pkt1(pkt);
+    assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, pkt[..], frm)));
+    assert(frame_yuv_crc32(frm) == 0x289c1a3c);
+
+    load_pkt2(pkt);
+    assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, pkt[..], frm)));
+    assert(frame_yuv_crc32(frm) == 0x3adf27f5);
+
+    // map_idx=0 now holds slot_idx=2 (slot_idx != map_idx); old double-indexing read map[2]==0!
+    assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, SHOW_MAP0[..], frm)));
+    assert(dec.last_shown && !frm.keyframe && dec.hdr.frame_to_show_idx == 2);
+    assert(frame_yuv_crc32(frm) == 0x3adf27f5);
+
+    // map_idx=1 still points to keyframe slot 0
+    const SHOW_MAP1: u8[1] = [0x89];
+    assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, SHOW_MAP1[..], frm)));
+    assert(dec.last_shown && frm.keyframe && dec.hdr.frame_to_show_idx == 0);
+    assert(frame_yuv_crc32(frm) == 0x289c1a3c);
+
+    // Subsequent inter frame still sees intact last_* state and matches expected CRC
+    load_pkt3(pkt);
+    assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, pkt[..], frm)));
+    assert(dec.last_shown && !frm.keyframe && frame_yuv_crc32(frm) == 0x32bec3b6);
+}
+
+fn test_show_existing_frame_pool_slot8() {
+    var dec = kometa_video::Vp9Decoder { .. };
+    var work = kometa_video::Vp9TileWork { .. };
+    var frm = kometa_video::VideoFrame { .. };
+    kometa_video::vp9_init(dec, work);
+
+    var pkt: u8[>..] = [];
+    load_pkt0(pkt);
+    assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, pkt[..], frm)));
+
+    // Populate slots 1..6 via map entries 1..6 while leaving map[0]=0 and map[7]=0
+    for i in 6 {
+        let bit = (1 << (i + 1)) as! u8;
+        load_pkt_with_refresh(pkt, 1, bit);
+        assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, pkt[..], frm)));
+    }
+    // pkt2 lands in slot 7 and updates map[0] = 7 (ref_frame_map = [7,1,2,3,4,5,6,0])
+    load_pkt2(pkt);
+    assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, pkt[..], frm)));
+    assert(frame_yuv_crc32(frm) == 0x3adf27f5);
+
+    // Slots 0..7 are all occupied; pkt3 lands in DPB pool slot 8 and updates map[7] = 8
+    load_pkt_with_refresh(pkt, 3, 0x80);
+    assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, pkt[..], frm)));
+    assert(frame_yuv_crc32(frm) == 0x32bec3b6);
+    assert(dec.ref_frame_map[7] == 8);
+
+    // show_existing_frame(map_idx=7) resolves to hdr.frame_to_show_idx == 8
+    const SHOW_MAP7: u8[1] = [0x8F];
+    assert(kometa_video::ok(kometa_video::vp9_decode_packet(dec, work, SHOW_MAP7[..], frm)));
+    assert(dec.last_shown && !frm.keyframe && dec.hdr.frame_to_show_idx == 8);
+    assert(frame_yuv_crc32(frm) == 0x32bec3b6);
+}
+
 fn main() {
     test_decode_clip_and_crc();
     test_error_paths();
+    test_show_existing_frame_slot_mapping();
+    test_show_existing_frame_pool_slot8();
     print("codec vp9 tests ok\n");
 }

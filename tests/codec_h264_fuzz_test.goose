@@ -32,7 +32,8 @@ fn rng_u32(r: Prng&) -> u32 {
 
 fn rng_range(r: Prng&, lim: i64) -> i64 {
     guard lim > 0 else { return 0; }
-    let m = (rng_u32(r) as! i64) % lim;
+    let v: i64 = rng_u32(r);
+    let m = v % lim;
     return if m >= 0 && m < lim { m } else { 0 };
 }
 

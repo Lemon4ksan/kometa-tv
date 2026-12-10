@@ -157,9 +157,36 @@ fn test_mv_basics() {
     kometa_video::av1_refmvs_load_tmvs(rf, 0, 8, 0, 8);
 }
 
+fn test_lf_subblock_bounds_clip() {
+    var lut = kometa_video::Av1FilterLUT {};
+    kometa_video::av1_lf_calc_eih(lut, 0);
+
+    var y:     u8[128 * 128]              = [100; 128 * 128];
+    var lvl:   u8[32 * 32 * 4]            = [20; 32 * 32 * 4];
+    var masks: kometa_video::Av1Filter[1] = [kometa_video::Av1Filter {}];
+    for row in 64..72 {
+        for col in 8..16 { y[row * 128 + col] = 108; }
+    }
+    kometa_video::av1_or_fy(masks[0], 0, 2, 0, 16);
+    kometa_video::av1_or_fy(masks[0], 0, 2, 0, 17);
+    kometa_video::av1_lf_filter_sb_cols_y(y[..], 128, lvl[..], 32, masks[0], lut, 0, 0, 32, 17);
+    assert(y[64 * 128 + 7] > 100 && y[64 * 128 + 8] < 108);
+    assert(y[68 * 128 + 7] == 100 && y[68 * 128 + 8] == 108);
+
+    for row in 4..8 {
+        for col in 64..72 { y[row * 128 + col] = 108; }
+    }
+    kometa_video::av1_or_fy(masks[0], 1, 1, 0, 16);
+    kometa_video::av1_or_fy(masks[0], 1, 1, 0, 17);
+    kometa_video::av1_lf_filter_sb_rows_y(y[..], 128, lvl[..], 32, masks[0], lut, 0, 0, 17, 32);
+    assert(y[3 * 128 + 64] > 100 && y[4 * 128 + 64] < 108);
+    assert(y[3 * 128 + 68] == 100 && y[4 * 128 + 68] == 108);
+}
+
 fn main() {
     test_lf_and_superres();
     test_cdef_and_lf_frame();
+    test_lf_subblock_bounds_clip();
     test_lr_and_masks();
     test_mv_basics();
     print("codec av1 mv filter tests ok\n");

@@ -116,8 +116,201 @@ fn test_real_libvpx_stream() {
     assert(frame_yuv_crc32(frame) == 0x349f629e);
 }
 
+struct Vp8BoolEnc {
+    low:   u32     = 0,
+    range: u32     = 255,
+    count: i32     = 24,
+    buf:   u8[>..] = [],
+}
+
+fn enc_carry(buf: u8[>..]&) {
+    var i = buf.len - 1;
+    while i >= 0 && buf[i] == 255 {
+        buf[i] = 0;
+        i -= 1;
+    }
+    if i >= 0 { buf[i] += 1; }
+}
+
+fn enc_bool(e: Vp8BoolEnc&, prob: u8, bit: i32) {
+    let p:     u32 = prob;
+    let split: u32 = 1 + (((e.range - 1) * p) >> 8);
+    if bit != 0 {
+        e.low += split;
+        e.range -= split;
+    } else {
+        e.range = split;
+    }
+    while e.range < 128 {
+        e.range <<= 1;
+        if (e.low & 0x80000000) != 0 { enc_carry(e.buf); }
+        e.low <<= 1;
+        e.count -= 1;
+        if e.count == 0 {
+            e.buf.push((e.low >> 24) as! u8);
+            e.low &= 0x00FFFFFF;
+            e.count = 8;
+        }
+    }
+}
+
+fn enc_lit(e: Vp8BoolEnc&, val: i32, bits: i32) {
+    for i in bits {
+        let shift = bits - 1 - i;
+        enc_bool(e, 128, (val >> shift) & 1);
+    }
+}
+
+fn enc_flush(e: Vp8BoolEnc&) {
+    for _ in 32 { enc_bool(e, 128, 0); }
+}
+
+fn enc_eob(e: Vp8BoolEnc&, blk_type: i64, band: i64, ctx: i64) {
+    let off = blk_type * 264 + band * 33 + ctx * 11;
+    enc_bool(e, kometa_video::VP8_DEF_COEFF_PROBS[off], 0);
+}
+
+fn enc_kf_dc_mb_mode(e: Vp8BoolEnc&) {
+    // VP8_KF_YMODE_TREE: [-4, 2, 4, 6, 0, -1, -2, -3] -> DC_PRED(0) is bits 1, 0, 0
+    enc_bool(e, kometa_video::VP8_KF_YMODE_PROBS[0], 1);
+    enc_bool(e, kometa_video::VP8_KF_YMODE_PROBS[1], 0);
+    enc_bool(e, kometa_video::VP8_KF_YMODE_PROBS[2], 0);
+    // VP8_UVMODE_TREE: [0, 2, -1, 4, -2, -3] -> DC_PRED(0) is bit 0
+    enc_bool(e, kometa_video::VP8_KF_UVMODE_PROBS[0], 0);
+}
+
+fn build_vp8_test_kf(
+    pkt:           u8[>..]&,
+    version:       i32,
+    color_space:   i32,
+    clamping_type: i32,
+    lf_level:      i32,
+) {
+    var p0 = Vp8BoolEnc { .. };
+    enc_bool(p0, 128, color_space);
+    enc_bool(p0, 128, clamping_type);
+    enc_bool(p0, 128, 0); // seg_enabled = 0
+    enc_bool(p0, 128, 0); // lf_use_simple = 0
+    enc_lit(p0, lf_level, 6);
+    enc_lit(p0, 0, 3); // lf_sharpness = 0
+    enc_bool(p0, 128, 0); // lf_delta_enabled = 0
+    enc_lit(p0, 0, 2); // token_part_shift = 0 (1 token partition)
+    enc_lit(p0, 80, 7); // q_index = 80 -> y2_dc = 150
+    for _ in 5 { enc_bool(p0, 128, 0); } // quant deltas = 0
+    enc_bool(p0, 128, 0); // refresh_entropy = 0
+    for i in 1056 { enc_bool(p0, kometa_video::VP8_COEF_UPDATE_PROBS[i], 0); }
+    enc_bool(p0, 128, 0); // coeff_skip_enabled = 0
+    enc_kf_dc_mb_mode(p0);
+    enc_kf_dc_mb_mode(p0);
+    enc_flush(p0);
+
+    var p1 = Vp8BoolEnc { .. };
+    // MB 0: Y2 + Y1 + UV all EOB (flat Y=128)
+    enc_eob(p1, 1, 0, 0);
+    for _ in 16 { enc_eob(p1, 0, 1, 0); }
+    for _ in 8 { enc_eob(p1, 2, 0, 0); }
+    // MB 1: Y2 DC = +4 (val=600 -> walsh=75 -> idct=+9 -> flat Y=137), rest EOB
+    let y2_off: i64 = 1 * 264;
+    enc_bool(p1, kometa_video::VP8_DEF_COEFF_PROBS[y2_off], 1); // non-EOB
+    enc_bool(p1, kometa_video::VP8_DEF_COEFF_PROBS[y2_off + 1], 1); // nonzero at c=0
+    enc_bool(p1, kometa_video::VP8_DEF_COEFF_PROBS[y2_off + 2], 1); // mag > 1
+    enc_bool(p1, kometa_video::VP8_DEF_COEFF_PROBS[y2_off + 3], 0); // 2..4
+    enc_bool(p1, kometa_video::VP8_DEF_COEFF_PROBS[y2_off + 4], 1); // 3..4
+    enc_bool(p1, kometa_video::VP8_DEF_COEFF_PROBS[y2_off + 5], 1); // mag = 4
+    enc_bool(p1, 128, 0); // sign = +
+    enc_eob(p1, 1, 1, 2); // c=1, band=1, prev=2 -> EOB
+    for _ in 16 { enc_eob(p1, 0, 1, 0); }
+    for _ in 8 { enc_eob(p1, 2, 0, 0); }
+    enc_flush(p1);
+
+    pkt.clear();
+    let tag: u32 = ((p0.buf.len as! u32) << 5) | 0x10 | (((version as! u32) & 3) << 1);
+    pkt.push((tag & 0xFF) as! u8);
+    pkt.push(((tag >> 8) & 0xFF) as! u8);
+    pkt.push(((tag >> 16) & 0xFF) as! u8);
+    pkt.push(0x9d);
+    pkt.push(0x01);
+    pkt.push(0x2a);
+    // 32x16 keyframe dimensions (little-endian 16-bit each)
+    pkt.push(32);
+    pkt.push(0);
+    pkt.push(16);
+    pkt.push(0);
+    for i in p0.buf.len { pkt.push(p0.buf[i]); }
+    for i in p1.buf.len { pkt.push(p1.buf[i]); }
+}
+
+fn test_version_2_3_loopfilter_skip_and_kf_hdr_bits() {
+    var dec = kometa_video::Vp8Decoder { .. };
+    var frame = kometa_video::VideoFrame { .. };
+    var pkt: u8[>..] = [];
+
+    // Real libvpx frame0 with version=0/1 applies loopfilter; version=2/3 skips it
+    kometa_video::vp8_init(dec);
+    load_frame0(pkt);
+    assert(kometa_video::ok(kometa_video::vp8_decode_frame(dec, pkt[..], frame)));
+    assert(dec.frame_hdr.version == 0 && dec.lf_hdr.level > 0);
+    assert(dec.frame_hdr.color_space == 0 && dec.frame_hdr.clamping_type == 0);
+    assert(frame_yuv_crc32(frame) == 0x5a612d1e);
+
+    kometa_video::vp8_init(dec);
+    pkt[0] = (pkt[0] & 0xF9) | (1 << 1);
+    assert(kometa_video::ok(kometa_video::vp8_decode_frame(dec, pkt[..], frame)));
+    assert(dec.frame_hdr.version == 1 && frame_yuv_crc32(frame) == 0x5a612d1e);
+
+    kometa_video::vp8_init(dec);
+    pkt[0] = (pkt[0] & 0xF9) | (2 << 1);
+    assert(kometa_video::ok(kometa_video::vp8_decode_frame(dec, pkt[..], frame)));
+    assert(dec.frame_hdr.version == 2 && dec.lf_hdr.level > 0);
+    let crc_v2_f0 = frame_yuv_crc32(frame);
+    assert(crc_v2_f0 != 0x5a612d1e);
+
+    kometa_video::vp8_init(dec);
+    pkt[0] = (pkt[0] & 0xF9) | (3 << 1);
+    assert(kometa_video::ok(kometa_video::vp8_decode_frame(dec, pkt[..], frame)));
+    assert(dec.frame_hdr.version == 3 && frame_yuv_crc32(frame) == crc_v2_f0);
+
+    // Synthetic 32x16 step edge (Y=128 | Y=137): version 2/3 with lf_level=40 matches lf_level=0 raw reconstruction
+    kometa_video::vp8_init(dec);
+    build_vp8_test_kf(pkt, 0, 0, 0, 0);
+    assert(kometa_video::ok(kometa_video::vp8_decode_frame(dec, pkt[..], frame)));
+    assert(frame.y_data[15] == 128 && frame.y_data[16] == 137);
+    assert(frame.color_space == kometa_video::ColorSpace.Bt601);
+    assert(frame.color_range == kometa_video::ColorRange.Limited);
+    let crc_raw = frame_yuv_crc32(frame);
+
+    kometa_video::vp8_init(dec);
+    build_vp8_test_kf(pkt, 0, 0, 0, 40);
+    assert(kometa_video::ok(kometa_video::vp8_decode_frame(dec, pkt[..], frame)));
+    assert(dec.lf_hdr.level == 40);
+    assert(frame.y_data[15] != 128 && frame.y_data[16] != 137);
+    assert(frame_yuv_crc32(frame) != crc_raw);
+
+    kometa_video::vp8_init(dec);
+    build_vp8_test_kf(pkt, 2, 1, 0, 40);
+    assert(kometa_video::ok(kometa_video::vp8_decode_frame(dec, pkt[..], frame)));
+    assert(dec.frame_hdr.version == 2 && dec.lf_hdr.level == 40);
+    assert(dec.frame_hdr.color_space == 1 && dec.frame_hdr.clamping_type == 0);
+    assert(frame.y_data[15] == 128 && frame.y_data[16] == 137);
+    assert(frame_yuv_crc32(frame) == crc_raw);
+
+    kometa_video::vp8_init(dec);
+    build_vp8_test_kf(pkt, 3, 0, 1, 40);
+    assert(kometa_video::ok(kometa_video::vp8_decode_frame(dec, pkt[..], frame)));
+    assert(dec.frame_hdr.version == 3 && dec.lf_hdr.level == 40);
+    assert(dec.frame_hdr.color_space == 0 && dec.frame_hdr.clamping_type == 1);
+    assert(frame.y_data[15] == 128 && frame.y_data[16] == 137);
+    assert(frame_yuv_crc32(frame) == crc_raw);
+
+    kometa_video::vp8_init(dec);
+    build_vp8_test_kf(pkt, 2, 1, 1, 40);
+    assert(kometa_video::ok(kometa_video::vp8_decode_frame(dec, pkt[..], frame)));
+    assert(dec.frame_hdr.color_space == 1 && dec.frame_hdr.clamping_type == 1);
+}
+
 fn main() {
     test_error_cases();
     test_real_libvpx_stream();
+    test_version_2_3_loopfilter_skip_and_kf_hdr_bits();
     print("codec vp8 tests ok\n");
 }

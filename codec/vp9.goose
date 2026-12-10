@@ -144,8 +144,8 @@ fn vp9_decode_single_frame(
     out:  VideoFrame&,
 ) -> VideoError {
     dec.last_shown = false;
-    dec.last_frame_type = dec.hdr.frame_type;
-    dec.last_intra_only = dec.hdr.intra_only;
+    let prev_frame_type = dec.hdr.frame_type;
+    let prev_intra_only = dec.hdr.intra_only;
 
     let was_resync = dec.need_resync;
     let ok_hdr = vp9_parse_uncompressed_header(
@@ -155,10 +155,12 @@ fn vp9_decode_single_frame(
     );
     if !ok_hdr { return VideoError.InvalidHeader; }
 
+    dec.last_frame_type = prev_frame_type;
+    dec.last_intra_only = prev_intra_only;
+
     if dec.hdr.show_existing_frame {
-        let map_idx = dec.hdr.frame_to_show_idx as! i64;
-        if map_idx < 0 || map_idx >= 8 { return VideoError.InvalidHeader; }
-        let slot_idx = dec.ref_frame_map[map_idx] as! i64;
+        let slot_idx: i64 = dec.hdr.frame_to_show_idx;
+        if slot_idx < 0 || slot_idx >= VP9_POOL_SLOTS { return VideoError.InvalidHeader; }
         let err = vp9_export_slot(work, slot_idx, out);
         if ok(err) {
             dec.last_shown = true;
