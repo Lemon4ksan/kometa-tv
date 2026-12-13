@@ -634,7 +634,12 @@ fn test_decoder_av1_and_errors() {
     assert(got && gray_rgba[0] == gray_rgba[1] && gray_rgba[1] == gray_rgba[2] && gray_rgba[3] == 255);
 
     load_av1_10bit(pkt);
-    assert(dec.decode_packet(work, pkt[..], g_frm, got) == kometa_video::VideoError.UnsupportedFormat);
+    dec.reset(work);
+    assert(dec.decode_packet(work, pkt[..], g_frm, got) == kometa_video::VideoError.Ok);
+    assert(got && g_frm.format == kometa_video::PixelFormat.Yuv420p10le && g_frm.bit_depth == 10);
+
+    const AV1_12BIT: u8[10] = [0x12, 0x00, 0x0a, 0x06, 0x58, 0x0c, 0xff, 0xc0, 0xc6, 0x10];
+    assert(dec.decode_packet(work, AV1_12BIT[..], g_frm, got) == kometa_video::VideoError.UnsupportedFormat);
 }
 
 fn test_decoder_h264_reordering_pts() {
@@ -814,14 +819,24 @@ fn test_pipeline_mp4_h264_and_errors() {
     p.mark_eos();
     assert(p.decode_step(g_frm) == kometa_tv::PipelineStatus.Corrupted);
 
-    // 10-bit AV1 IVF -> Unsupported
+    // 10-bit AV1 IVF -> decodes cleanly; 12-bit AV1 IVF -> Unsupported
     var ten_ivf: u8[>..] = [];
     var ten_pkt: u8[>..] = [];
     load_av1_10bit(ten_pkt);
-    ivf_write_hdr(ten_ivf, "AV01", 64, 64, 25, 1, 1);
+    ivf_write_hdr(ten_ivf, "AV01", 16, 16, 25, 1, 1);
     ivf_write_pkt(ten_ivf, 0, ten_pkt[..]);
     kometa_tv::pipeline_reset(p);
     p.feed_bytes(ten_ivf[..]);
+    p.mark_eos();
+    assert(p.decode_step(g_frm) == kometa_tv::PipelineStatus.FrameReady);
+    assert(g_frm.format == kometa_video::PixelFormat.Yuv420p10le && g_frm.bit_depth == 10);
+
+    var tw_ivf: u8[>..] = [];
+    const AV1_12BIT_IVF: u8[10] = [0x12, 0x00, 0x0a, 0x06, 0x58, 0x0c, 0xff, 0xc0, 0xc6, 0x10];
+    ivf_write_hdr(tw_ivf, "AV01", 16, 16, 25, 1, 1);
+    ivf_write_pkt(tw_ivf, 0, AV1_12BIT_IVF[..]);
+    kometa_tv::pipeline_reset(p);
+    p.feed_bytes(tw_ivf[..]);
     p.mark_eos();
     assert(p.decode_step(g_frm) == kometa_tv::PipelineStatus.Unsupported);
 }

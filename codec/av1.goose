@@ -6,27 +6,30 @@ namespace kometa_video;
 
 // Plain decoder state tracking sequence metadata, DPB mapping, and pool slot attributes.
 struct Av1Decoder {
-    seq:               Av1SequenceHeader = Av1SequenceHeader {},
-    hdr:               Av1FrameHeader    = Av1FrameHeader {},
-    dpb_refs:          Av1RefMeta[8]     = [Av1RefMeta {}; 8],
-    pool_refs:         Av1RefMeta[10]    = [Av1RefMeta {}; 10],
-    ref_frame_map:     i32[8]            = [-1; 8],
-    dpb_has_tmv:       bool[8]           = [false; 8],
-    slot_has_seg:      bool[10]          = [false; 10],
-    slot_coded_w:      i32[10]           = [0; 10],
-    slot_coded_h:      i32[10]           = [0; 10],
-    slot_seg_stride:   i64[10]           = [0; 10],
-    slot_mono:         bool[10]          = [false; 10],
-    slot_ss_hor:       i32[10]           = [1; 10],
-    slot_ss_ver:       i32[10]           = [1; 10],
-    slot_bit_depth:    i32[10]           = [8; 10],
-    slot_matrix_coeff: i32[10]           = [2; 10],
-    slot_color_range:  i32[10]           = [0; 10],
-    last_shown:        bool              = false,
-    frame_cnt:         i64               = 0,
-    have_hdr:          bool              = false,
-    tiles_got:         i32               = 0,
-    n_tiles_exp:       i32               = 0,
+    seq:                    Av1SequenceHeader = Av1SequenceHeader {},
+    hdr:                    Av1FrameHeader    = Av1FrameHeader {},
+    dpb_refs:               Av1RefMeta[8]     = [Av1RefMeta {}; 8],
+    pool_refs:              Av1RefMeta[10]    = [Av1RefMeta {}; 10],
+    ref_frame_map:          i32[8]            = [-1; 8],
+    dpb_has_tmv:            bool[8]           = [false; 8],
+    slot_has_seg:           bool[10]          = [false; 10],
+    slot_coded_w:           i32[10]           = [0; 10],
+    slot_coded_h:           i32[10]           = [0; 10],
+    slot_seg_stride:        i64[10]           = [0; 10],
+    slot_mono:              bool[10]          = [false; 10],
+    slot_ss_hor:            i32[10]           = [1; 10],
+    slot_ss_ver:            i32[10]           = [1; 10],
+    slot_bit_depth:         i32[10]           = [8; 10],
+    slot_matrix_coeff:      i32[10]           = [2; 10],
+    slot_color_range:       i32[10]           = [0; 10],
+    slot_color_primaries:   i32[10]           = [2; 10],
+    slot_transfer_chars:    i32[10]           = [2; 10],
+    slot_chroma_sample_pos: i32[10]           = [0; 10],
+    last_shown:             bool              = false,
+    frame_cnt:              i64               = 0,
+    have_hdr:               bool              = false,
+    tiles_got:              i32               = 0,
+    n_tiles_exp:            i32               = 0,
 }
 
 fn av1_dec_align64(v: i64) -> i64 {
@@ -47,6 +50,7 @@ fn av1_reset(dec: Av1Decoder&, w: Av1TileWork&, rf: Av1RefMvFrame&, lr: Av1LrScr
     av1_work_init(w);
     av1_lr_scratch_init(lr);
     w.lf_sharpness = -1;
+    w.bd = 8;
     w.cur_slot = 0;
     w.sr_slot = 0;
     rf.rp_frame_len = 0;
@@ -69,7 +73,7 @@ fn av1_set_extradata(dec: Av1Decoder&, w: Av1TileWork&, extra: const u8[:]) -> V
     if extra.len == 4 { return if hdr_ok { VideoError.Ok } else { VideoError.InvalidHeader }; }
     var seq = Av1SequenceHeader {};
     if !av1_parse_av1c(extra, seq) { return VideoError.InvalidHeader; }
-    if seq.bit_depth != 8 { return VideoError.UnsupportedFormat; }
+    if seq.bit_depth != 8 && seq.bit_depth != 10 { return VideoError.UnsupportedFormat; }
     dec.seq = seq;
     return VideoError.Ok;
 }
@@ -97,81 +101,152 @@ fn av1_dec_copy_rows_desc(
     rows:       i64,
     row_w:      i64,
 ) {
-    var y = rows - 1;
-    while y >= 0 {
+    guard rows > 0 && row_w > 0 && old_stride >= 0 && new_stride >= 0 else { return; }
+    guard src_base >= 0 && dst_base >= 0 else { return; }
+    let max_src = src_base + (rows - 1) * old_stride + row_w;
+    let max_dst = dst_base + (rows - 1) * new_stride + row_w;
+    guard max_src <= buf.len && max_dst <= buf.len else { return; }
+    for ry in 0..rows {
+        let y = rows - 1 - ry;
         let srow = src_base + y * old_stride;
         let drow = dst_base + y * new_stride;
-        var x = row_w - 1;
-        while x >= 0 {
+        for rx in 0..row_w {
+            let x = row_w - 1 - rx;
             buf[drow + x] = buf[srow + x];
-            x -= 1;
         }
-        y -= 1;
     }
 }
 
-fn av1_dec_repack_y(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64, old_stride: i64) {
-    var s = AV1_POOL_SLOTS - 1;
-    while s >= 0 {
-        let meta = dec.pool_refs[s];
-        if meta.valid && s != w.cur_slot && s != w.sr_slot && av1_dec_slot_in_dpb(dec, s) {
-            let rw = meta.width as! i64;
-            let rh = meta.height as! i64;
-            if rw > 0 && rh > 0 {
-                av1_dec_copy_rows_desc(w.pool_y[..], s * old_cap, s * w.slot_cap_y, old_stride, w.y_stride, rh, rw);
-            }
+fn av1_dec_copy_rows_desc_u16(
+    buf:        u16[:],
+    src_base:   i64,
+    dst_base:   i64,
+    old_stride: i64,
+    new_stride: i64,
+    rows:       i64,
+    row_w:      i64,
+) {
+    guard rows > 0 && row_w > 0 && old_stride >= 0 && new_stride >= 0 else { return; }
+    guard src_base >= 0 && dst_base >= 0 else { return; }
+    let max_src = src_base + (rows - 1) * old_stride + row_w;
+    let max_dst = dst_base + (rows - 1) * new_stride + row_w;
+    guard max_src <= buf.len && max_dst <= buf.len else { return; }
+    for ry in 0..rows {
+        let y = rows - 1 - ry;
+        let srow = src_base + y * old_stride;
+        let drow = dst_base + y * new_stride;
+        for rx in 0..row_w {
+            let x = row_w - 1 - rx;
+            buf[drow + x] = buf[srow + x];
         }
-        s -= 1;
     }
 }
 
-fn av1_dec_repack_uv(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64, old_stride: i64) {
-    var s = AV1_POOL_SLOTS - 1;
-    while s >= 0 {
-        let meta = dec.pool_refs[s];
-        if meta.valid && !dec.slot_mono[s] && s != w.cur_slot && s != w.sr_slot && av1_dec_slot_in_dpb(dec, s) {
-            let cw = ((meta.width + dec.slot_ss_hor[s]) >> (dec.slot_ss_hor[s] as! u32)) as! i64;
-            let ch = ((meta.height + dec.slot_ss_ver[s]) >> (dec.slot_ss_ver[s] as! u32)) as! i64;
-            if cw > 0 && ch > 0 {
-                av1_dec_copy_rows_desc(w.pool_u[..], s * old_cap, s * w.slot_cap_uv, old_stride, w.uv_stride, ch, cw);
-                av1_dec_copy_rows_desc(w.pool_v[..], s * old_cap, s * w.slot_cap_uv, old_stride, w.uv_stride, ch, cw);
-            }
-        }
-        s -= 1;
+fn av1_dec_repack_slot_eligible(dec: const Av1Decoder&, w: const Av1TileWork&, s: i64, is_16: bool) -> bool {
+    guard s >= 0 && s < AV1_POOL_SLOTS else { return false; }
+    if !dec.pool_refs[s].valid || s == w.cur_slot || s == w.sr_slot { return false; }
+    let match_bd = if is_16 { dec.slot_bit_depth[s] > 8 } else { dec.slot_bit_depth[s] <= 8 };
+    return match_bd && av1_dec_slot_in_dpb(dec, s);
+}
+
+fn av1_dec_repack_y_slot(dec: const Av1Decoder&, w: Av1TileWork&, s: i64, old_cap: i64, old_stride: i64, is_16: bool) {
+    if !av1_dec_repack_slot_eligible(dec, w, s, is_16) { return; }
+    let meta = dec.pool_refs[s];
+    let rw = meta.width as! i64;
+    let rh = meta.height as! i64;
+    if rw <= 0 || rh <= 0 { return; }
+    if is_16 {
+        av1_dec_copy_rows_desc_u16(w.pool_y16[..], s * old_cap, s * w.slot_cap_y, old_stride, w.y_stride, rh, rw);
+    } else {
+        av1_dec_copy_rows_desc(w.pool_y[..], s * old_cap, s * w.slot_cap_y, old_stride, w.y_stride, rh, rw);
+    }
+}
+
+fn av1_dec_repack_y(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64, old_stride: i64, is_16: bool) {
+    for i in 0..AV1_POOL_SLOTS {
+        av1_dec_repack_y_slot(dec, w, AV1_POOL_SLOTS - 1 - i, old_cap, old_stride, is_16);
+    }
+}
+
+fn av1_dec_repack_uv_slot(dec: const Av1Decoder&, w: Av1TileWork&, s: i64, old_cap: i64, old_stride: i64, is_16: bool) {
+    if !av1_dec_repack_slot_eligible(dec, w, s, is_16) || dec.slot_mono[s] { return; }
+    let meta = dec.pool_refs[s];
+    let cw = ((meta.width + dec.slot_ss_hor[s]) >> (dec.slot_ss_hor[s] as! u32)) as! i64;
+    let ch = ((meta.height + dec.slot_ss_ver[s]) >> (dec.slot_ss_ver[s] as! u32)) as! i64;
+    if cw <= 0 || ch <= 0 { return; }
+    if is_16 {
+        av1_dec_copy_rows_desc_u16(w.pool_u16[..], s * old_cap, s * w.slot_cap_uv, old_stride, w.uv_stride, ch, cw);
+        av1_dec_copy_rows_desc_u16(w.pool_v16[..], s * old_cap, s * w.slot_cap_uv, old_stride, w.uv_stride, ch, cw);
+    } else {
+        av1_dec_copy_rows_desc(w.pool_u[..], s * old_cap, s * w.slot_cap_uv, old_stride, w.uv_stride, ch, cw);
+        av1_dec_copy_rows_desc(w.pool_v[..], s * old_cap, s * w.slot_cap_uv, old_stride, w.uv_stride, ch, cw);
+    }
+}
+
+fn av1_dec_repack_uv(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64, old_stride: i64, is_16: bool) {
+    for i in 0..AV1_POOL_SLOTS {
+        av1_dec_repack_uv_slot(dec, w, AV1_POOL_SLOTS - 1 - i, old_cap, old_stride, is_16);
     }
 }
 
 fn av1_dec_repack_seg(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64, new_cap: i64) {
-    var s = AV1_POOL_SLOTS - 1;
-    while s >= 0 {
-        if dec.slot_has_seg[s] && av1_dec_slot_in_dpb(dec, s) {
-            let src = s * old_cap;
-            let dst = s * new_cap;
-            let copy_len = imax64(0, imin64(old_cap, new_cap));
-            var i = copy_len - 1;
-            while i >= 0 {
-                w.seg_slots[dst + i] = w.seg_slots[src + i];
-                i -= 1;
-            }
+    let copy_len = imax64(0, imin64(old_cap, new_cap));
+    guard copy_len > 0 else { return; }
+    for si in 0..AV1_POOL_SLOTS {
+        let s = AV1_POOL_SLOTS - 1 - si;
+        if !dec.slot_has_seg[s] || !av1_dec_slot_in_dpb(dec, s) { continue; }
+        let src = s * old_cap;
+        let dst = s * new_cap;
+        guard src >= 0 && dst >= 0 && src + copy_len <= w.seg_slots.len && dst + copy_len <= w.seg_slots.len else { continue; }
+        for k in 0..copy_len {
+            let i = copy_len - 1 - k;
+            w.seg_slots[dst + i] = w.seg_slots[src + i];
         }
-        s -= 1;
     }
 }
 
-fn av1_dec_ensure_scratch(w: Av1TileWork&, cap_y: i64, cap_uv: i64) {
+fn av1_dec_ensure_scratch_8(w: Av1TileWork&, cap_y: i64, cap_uv: i64) {
     if w.post_lf_y.len < cap_y { w.post_lf_y.resize(cap_y, 0); }
     if w.pre_lr_y.len < cap_y { w.pre_lr_y.resize(cap_y, 0); }
-    if w.has_chroma {
-        if w.post_lf_u.len < cap_uv { w.post_lf_u.resize(cap_uv, 0); }
-        if w.post_lf_v.len < cap_uv { w.post_lf_v.resize(cap_uv, 0); }
-        if w.pre_lr_u.len < cap_uv { w.pre_lr_u.resize(cap_uv, 0); }
-        if w.pre_lr_v.len < cap_uv { w.pre_lr_v.resize(cap_uv, 0); }
+    if !w.has_chroma { return; }
+    if w.post_lf_u.len < cap_uv { w.post_lf_u.resize(cap_uv, 0); }
+    if w.post_lf_v.len < cap_uv { w.post_lf_v.resize(cap_uv, 0); }
+    if w.pre_lr_u.len < cap_uv { w.pre_lr_u.resize(cap_uv, 0); }
+    if w.pre_lr_v.len < cap_uv { w.pre_lr_v.resize(cap_uv, 0); }
+}
+
+fn av1_dec_ensure_scratch_u16(w: Av1TileWork&, cap_y: i64, cap_uv: i64) {
+    if w.post_lf_y16.len < cap_y { w.post_lf_y16.resize(cap_y, 0); }
+    if w.pre_lr_y16.len < cap_y { w.pre_lr_y16.resize(cap_y, 0); }
+    if !w.has_chroma { return; }
+    if w.post_lf_u16.len < cap_uv { w.post_lf_u16.resize(cap_uv, 0); }
+    if w.post_lf_v16.len < cap_uv { w.post_lf_v16.resize(cap_uv, 0); }
+    if w.pre_lr_u16.len < cap_uv { w.pre_lr_u16.resize(cap_uv, 0); }
+    if w.pre_lr_v16.len < cap_uv { w.pre_lr_v16.resize(cap_uv, 0); }
+}
+
+fn av1_dec_ensure_scratch(w: Av1TileWork&, cap_y: i64, cap_uv: i64) {
+    if w.bd > 8 {
+        av1_dec_ensure_scratch_u16(w, cap_y, cap_uv);
+    } else {
+        av1_dec_ensure_scratch_8(w, cap_y, cap_uv);
     }
 }
 
 fn av1_dec_clear_cur_slot(w: Av1TileWork&, slot: i64, y_rows: i64, uv_rows: i64) {
     let y_cnt = y_rows * w.y_stride;
-    av1_fill_u8(w.pool_y[..], slot * w.slot_cap_y, if y_cnt <= w.slot_cap_y { y_cnt } else { w.slot_cap_y }, 0);
+    let clr_y = if y_cnt <= w.slot_cap_y { y_cnt } else { w.slot_cap_y };
+    if w.bd > 8 {
+        av1_fill_u16(w.pool_y16[..], slot * w.slot_cap_y, clr_y, 0);
+        if !w.has_chroma || w.slot_cap_uv <= 0 { return; }
+        let uv_cnt = uv_rows * w.uv_stride;
+        let clr_uv = if uv_cnt <= w.slot_cap_uv { uv_cnt } else { w.slot_cap_uv };
+        let mid_uv: u16 = (1 << ((w.bd - 1) as! u32)) as! u16;
+        av1_fill_u16(w.pool_u16[..], slot * w.slot_cap_uv, clr_uv, mid_uv);
+        av1_fill_u16(w.pool_v16[..], slot * w.slot_cap_uv, clr_uv, mid_uv);
+        return;
+    }
+    av1_fill_u8(w.pool_y[..], slot * w.slot_cap_y, clr_y, 0);
     if !w.has_chroma || w.slot_cap_uv <= 0 { return; }
     let uv_cnt = uv_rows * w.uv_stride;
     let clr_uv = if uv_cnt <= w.slot_cap_uv { uv_cnt } else { w.slot_cap_uv };
@@ -179,36 +254,87 @@ fn av1_dec_clear_cur_slot(w: Av1TileWork&, slot: i64, y_rows: i64, uv_rows: i64)
     av1_fill_u8(w.pool_v[..], slot * w.slot_cap_uv, clr_uv, 128);
 }
 
-fn av1_dec_ensure_pool(dec: const Av1Decoder&, w: Av1TileWork&, hdr: const Av1FrameHeader&) {
-    let max_w = imax(hdr.width[0], hdr.width[1]) as! i64;
+fn av1_dec_grow_y_pool_8(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64, old_ys: i64, new_cap: i64) {
+    if w.bd > 8 && w.pool_y.len == 0 { return; }
+    let had = w.pool_y.len > 0;
+    w.pool_y.resize(AV1_POOL_SLOTS * new_cap, 0);
+    if old_cap > 0 && had { av1_dec_repack_y(dec, w, old_cap, old_ys, false); }
+}
+
+fn av1_dec_grow_y_pool_16(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64, old_ys: i64, new_cap: i64) {
+    if w.bd <= 8 && w.pool_y16.len == 0 { return; }
+    let had = w.pool_y16.len > 0;
+    w.pool_y16.resize(AV1_POOL_SLOTS * new_cap, 0);
+    if old_cap > 0 && had { av1_dec_repack_y(dec, w, old_cap, old_ys, true); }
+}
+
+fn av1_dec_ensure_y_pool(dec: const Av1Decoder&, w: Av1TileWork&, max_w: i64, h: i64) {
     let new_ys = imax64(w.y_stride, av1_dec_align64(max_w));
-    let new_cap_y = imax64(w.slot_cap_y, new_ys * av1_dec_align64(hdr.height));
+    let new_cap_y = imax64(w.slot_cap_y, new_ys * av1_dec_align64(h));
     if new_cap_y > w.slot_cap_y || new_ys > w.y_stride {
         let old_cap_y = w.slot_cap_y;
         let old_ys = w.y_stride;
         w.y_stride = new_ys;
         w.slot_cap_y = new_cap_y;
-        w.pool_y.resize(AV1_POOL_SLOTS * new_cap_y, 0);
-        if old_cap_y > 0 { av1_dec_repack_y(dec, w, old_cap_y, old_ys); }
+        av1_dec_grow_y_pool_8(dec, w, old_cap_y, old_ys, new_cap_y);
+        av1_dec_grow_y_pool_16(dec, w, old_cap_y, old_ys, new_cap_y);
+        return;
     }
-    if w.has_chroma {
-        let cw = (max_w + w.ss_hor) >> (w.ss_hor as! u32);
-        let ch = ((hdr.height as! i64) + w.ss_ver) >> (w.ss_ver as! u32);
-        let new_uvs = imax64(w.uv_stride, av1_dec_align64(cw));
-        let new_cap_uv = imax64(w.slot_cap_uv, new_uvs * av1_dec_align64(ch));
-        if new_cap_uv > w.slot_cap_uv || new_uvs > w.uv_stride {
-            let old_cap_uv = w.slot_cap_uv;
-            let old_uvs = w.uv_stride;
-            w.uv_stride = new_uvs;
-            w.slot_cap_uv = new_cap_uv;
-            w.pool_u.resize(AV1_POOL_SLOTS * new_cap_uv, 0);
-            w.pool_v.resize(AV1_POOL_SLOTS * new_cap_uv, 0);
-            if old_cap_uv > 0 { av1_dec_repack_uv(dec, w, old_cap_uv, old_uvs); }
-        }
+    let need = AV1_POOL_SLOTS * w.slot_cap_y;
+    if w.bd > 8 && w.pool_y16.len < need { w.pool_y16.resize(need, 0); }
+    if w.bd <= 8 && w.pool_y.len < need { w.pool_y.resize(need, 0); }
+}
+
+fn av1_dec_grow_uv_pool_8(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64, old_uvs: i64, new_cap: i64) {
+    if w.bd > 8 && w.pool_u.len == 0 { return; }
+    let had = w.pool_u.len > 0;
+    w.pool_u.resize(AV1_POOL_SLOTS * new_cap, 0);
+    w.pool_v.resize(AV1_POOL_SLOTS * new_cap, 0);
+    if old_cap > 0 && had { av1_dec_repack_uv(dec, w, old_cap, old_uvs, false); }
+}
+
+fn av1_dec_grow_uv_pool_16(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64, old_uvs: i64, new_cap: i64) {
+    if w.bd <= 8 && w.pool_u16.len == 0 { return; }
+    let had = w.pool_u16.len > 0;
+    w.pool_u16.resize(AV1_POOL_SLOTS * new_cap, 0);
+    w.pool_v16.resize(AV1_POOL_SLOTS * new_cap, 0);
+    if old_cap > 0 && had { av1_dec_repack_uv(dec, w, old_cap, old_uvs, true); }
+}
+
+fn av1_dec_ensure_uv_pool(dec: const Av1Decoder&, w: Av1TileWork&, max_w: i64, h: i64) {
+    if !w.has_chroma { return; }
+    let cw = (max_w + w.ss_hor) >> (w.ss_hor as! u32);
+    let ch = (h + w.ss_ver) >> (w.ss_ver as! u32);
+    let new_uvs = imax64(w.uv_stride, av1_dec_align64(cw));
+    let new_cap_uv = imax64(w.slot_cap_uv, new_uvs * av1_dec_align64(ch));
+    if new_cap_uv > w.slot_cap_uv || new_uvs > w.uv_stride {
+        let old_cap_uv = w.slot_cap_uv;
+        let old_uvs = w.uv_stride;
+        w.uv_stride = new_uvs;
+        w.slot_cap_uv = new_cap_uv;
+        av1_dec_grow_uv_pool_8(dec, w, old_cap_uv, old_uvs, new_cap_uv);
+        av1_dec_grow_uv_pool_16(dec, w, old_cap_uv, old_uvs, new_cap_uv);
+        return;
     }
+    let need = AV1_POOL_SLOTS * w.slot_cap_uv;
+    if w.bd > 8 && w.pool_u16.len < need {
+        w.pool_u16.resize(need, 0);
+        w.pool_v16.resize(need, 0);
+    }
+    if w.bd <= 8 && w.pool_u.len < need {
+        w.pool_u.resize(need, 0);
+        w.pool_v.resize(need, 0);
+    }
+}
+
+fn av1_dec_ensure_pool(dec: const Av1Decoder&, w: Av1TileWork&, hdr: const Av1FrameHeader&) {
+    let max_w = imax(hdr.width[0], hdr.width[1]) as! i64;
+    let h = hdr.height as! i64;
+    av1_dec_ensure_y_pool(dec, w, max_w, h);
+    av1_dec_ensure_uv_pool(dec, w, max_w, h);
     av1_dec_ensure_scratch(w, w.slot_cap_y, w.slot_cap_uv);
     let y_rows = av1_dec_align64(hdr.height);
-    let uv_rows = av1_dec_align64(((hdr.height as! i64) + w.ss_ver) >> (w.ss_ver as! u32));
+    let uv_rows = av1_dec_align64((h + w.ss_ver) >> (w.ss_ver as! u32));
     av1_dec_clear_cur_slot(w, w.cur_slot, y_rows, uv_rows);
     if w.sr_slot != w.cur_slot { av1_dec_clear_cur_slot(w, w.sr_slot, y_rows, uv_rows); }
 }
@@ -223,7 +349,7 @@ fn av1_dec_setup_inter_ref(dec: const Av1Decoder&, w: Av1TileWork&, seq: const A
     let rw = dec.dpb_refs[ridx].width;
     let rh = dec.dpb_refs[ridx].height;
     guard 2 * w0 >= rw && 2 * h0 >= rh && w0 <= rw * 16 && h0 <= rh * 16 else { return false; }
-    guard dec.slot_bit_depth[pslot] == 8 && dec.slot_mono[pslot] == seq.monochrome else { return false; }
+    guard dec.slot_bit_depth[pslot] == seq.bit_depth && dec.slot_mono[pslot] == seq.monochrome else { return false; }
     guard seq.monochrome || (dec.slot_ss_hor[pslot] == seq.ss_hor && dec.slot_ss_ver[pslot] == seq.ss_ver) else { return false; }
     w.ref_slot[i] = pslot;
     w.ref_poc[i] = dec.dpb_refs[ridx].frame_offset;
@@ -333,7 +459,7 @@ fn av1_dec_setup_cdf_and_lf(dec: const Av1Decoder&, w: Av1TileWork&, seq: const 
         w.in_cdf = w.slot_cdf[pslot];
     }
     w.out_cdf = w.in_cdf;
-    av1_init_quant_tables(hdr, hdr.quant.yac, w.dq_frame[..]);
+    av1_init_quant_tables_bd(hdr, hdr.quant.yac, seq.bit_depth, w.dq_frame[..]);
     let zero_dlf: i32[4] = [0; 4];
     av1_calc_lf_values(w.lflvl_frame[..], hdr, zero_dlf);
     if w.lf_sharpness != hdr.lf.sharpness {
@@ -397,10 +523,11 @@ fn av1_dec_prepare_frame(dec: Av1Decoder&, w: Av1TileWork&, rf: Av1RefMvFrame&) 
         return VideoError.InvalidDimensions;
     }
     let _, ok_fmt = av1_dec_pixel_format(dec.seq.monochrome, dec.seq.ss_hor, dec.seq.ss_ver);
-    if dec.seq.bit_depth != 8 || !ok_fmt { return VideoError.UnsupportedFormat; }
+    if (dec.seq.bit_depth != 8 && dec.seq.bit_depth != 10) || !ok_fmt { return VideoError.UnsupportedFormat; }
     w.cur_slot = av1_dec_pick_slot(dec, -1);
     w.sr_slot = if dec.hdr.width[0] == dec.hdr.width[1] { w.cur_slot } else { av1_dec_pick_slot(dec, w.cur_slot) };
     if !av1_dec_init_ref_geom(dec, w, dec.seq, dec.hdr) { return VideoError.CorruptedBitstream; }
+    w.bd = dec.seq.bit_depth;
     av1_dec_alloc_frame_buffers(w, dec.seq, dec.hdr);
     av1_dec_ensure_pool(dec, w, dec.hdr);
     av1_dec_setup_segmap(dec, w, dec.hdr);
@@ -410,7 +537,7 @@ fn av1_dec_prepare_frame(dec: Av1Decoder&, w: Av1TileWork&, rf: Av1RefMvFrame&) 
     dec.slot_mono[w.cur_slot] = dec.seq.monochrome;
     dec.slot_ss_hor[w.cur_slot] = dec.seq.ss_hor;
     dec.slot_ss_ver[w.cur_slot] = dec.seq.ss_ver;
-    dec.slot_bit_depth[w.cur_slot] = 8;
+    dec.slot_bit_depth[w.cur_slot] = dec.seq.bit_depth;
     let rp_stride: i64 = ((dec.hdr.width[0] + 127) & ~127) >> 3;
     let new_flen = rp_stride * ((dec.hdr.height + 7) >> 3);
     if new_flen > rf.rp_frame_len {
@@ -475,7 +602,7 @@ fn av1_dec_sbrow_cols(dec: const Av1Decoder&, w: Av1TileWork&, rf: Av1RefMvFrame
     return false;
 }
 
-fn av1_dec_decode_tiles(dec: const Av1Decoder&, w: Av1TileWork&, rf: Av1RefMvFrame&, wm: const Av1WedgeMaster&, pkt: const u8[:]) -> bool {
+fn av1_dec_init_tile_frame(dec: const Av1Decoder&, w: Av1TileWork&, pkt: const u8[:]) {
     for tr in 0..dec.hdr.tiling.rows {
         for tc in 0..dec.hdr.tiling.cols {
             let tidx = tr * (dec.hdr.tiling.cols as! i64) + tc;
@@ -487,6 +614,12 @@ fn av1_dec_decode_tiles(dec: const Av1Decoder&, w: Av1TileWork&, rf: Av1RefMvFra
         for c in 0..w.sb128w {
             av1_reset_block_ctx(w.a_ctx[tr * (w.sb128w as! i64) + c], is_key_or_intra);
         }
+    }
+}
+
+fn av1_dec_decode_tiles(dec: const Av1Decoder&, w: Av1TileWork&, rf: Av1RefMvFrame&, wm: const Av1WedgeMaster&, pkt: const u8[:]) -> bool {
+    av1_dec_init_tile_frame(dec, w, pkt);
+    for tr in 0..dec.hdr.tiling.rows {
         let r0 = dec.hdr.tiling.row_start_sb[tr];
         let r1 = imin(dec.hdr.tiling.row_start_sb[tr + 1], w.sbh);
         for sby in r0..r1 {
@@ -548,6 +681,11 @@ fn av1_dec_copy_plane_rows(dst: u8[:], src: const u8[:], stride: i64, rows: i64)
     for i in 0..n { dst[i] = src[i]; }
 }
 
+fn av1_dec_copy_plane_rows_u16(dst: u16[:], src: const u16[:], stride: i64, rows: i64) {
+    let n = rows * stride;
+    for i in 0..n { dst[i] = src[i]; }
+}
+
 fn av1_dec_snapshot_slots(w: Av1TileWork&, slot: i64, dst_y: u8[:], dst_u: u8[:], dst_v: u8[:], h: i64, ch: i64) {
     let off_y = slot * w.slot_cap_y;
     av1_dec_copy_plane_rows(dst_y, w.pool_y[off_y..], w.y_stride, h);
@@ -558,36 +696,190 @@ fn av1_dec_snapshot_slots(w: Av1TileWork&, slot: i64, dst_y: u8[:], dst_u: u8[:]
     }
 }
 
-fn av1_dec_run_lr(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1SequenceHeader&, hdr: const Av1FrameHeader&, slot: i64) {
+fn av1_dec_snapshot_slots_u16(w: Av1TileWork&, slot: i64, dst_y: u16[:], dst_u: u16[:], dst_v: u16[:], h: i64, ch: i64) {
+    let off_y = slot * w.slot_cap_y;
+    av1_dec_copy_plane_rows_u16(dst_y, w.pool_y16[off_y..], w.y_stride, h);
+    if w.has_chroma {
+        let off_uv = slot * w.slot_cap_uv;
+        av1_dec_copy_plane_rows_u16(dst_u, w.pool_u16[off_uv..], w.uv_stride, ch);
+        av1_dec_copy_plane_rows_u16(dst_v, w.pool_v16[off_uv..], w.uv_stride, ch);
+    }
+}
+
+fn av1_dec_snapshot_lr(w: Av1TileWork&, slot: i64, h: i64, ch: i64) {
+    let rp = w.restore_planes;
+    if (rp & 1) != 0 { av1_dec_copy_plane_rows(w.pre_lr_y[..], w.pool_y[slot * w.slot_cap_y..], w.y_stride, h); }
+    if !w.has_chroma { return; }
+    let off_uv = slot * w.slot_cap_uv;
+    if (rp & 2) != 0 { av1_dec_copy_plane_rows(w.pre_lr_u[..], w.pool_u[off_uv..], w.uv_stride, ch); }
+    if (rp & 4) != 0 { av1_dec_copy_plane_rows(w.pre_lr_v[..], w.pool_v[off_uv..], w.uv_stride, ch); }
+}
+
+fn av1_dec_snapshot_lr_u16(w: Av1TileWork&, slot: i64, h: i64, ch: i64) {
+    let rp = w.restore_planes;
+    if (rp & 1) != 0 { av1_dec_copy_plane_rows_u16(w.pre_lr_y16[..], w.pool_y16[slot * w.slot_cap_y..], w.y_stride, h); }
+    if !w.has_chroma { return; }
+    let off_uv = slot * w.slot_cap_uv;
+    if (rp & 2) != 0 { av1_dec_copy_plane_rows_u16(w.pre_lr_u16[..], w.pool_u16[off_uv..], w.uv_stride, ch); }
+    if (rp & 4) != 0 { av1_dec_copy_plane_rows_u16(w.pre_lr_v16[..], w.pool_v16[off_uv..], w.uv_stride, ch); }
+}
+
+fn av1_dec_lr_planes_8(
+    lr:         Av1LrScratch&,
+    y:          u8[:],
+    u:          u8[:],
+    v:          u8[:],
+    pre_y:      const u8[:],
+    pre_u:      const u8[:],
+    pre_v:      const u8[:],
+    post_y:     const u8[:],
+    post_u:     const u8[:],
+    post_v:     const u8[:],
+    y_stride:   i64,
+    uv_stride:  i64,
+    seq:        const Av1SequenceHeader&,
+    hdr:        const Av1FrameHeader&,
+    lr_masks:   const Av1Restoration[:],
+    sr_sb128w:  i32,
+    sbh:        i32,
+    ss_hor:     i32,
+    ss_ver:     i32,
+    has_chroma: bool,
+    rp:         i32,
+) {
     let w1 = hdr.width[1];
     let h = hdr.height;
-    let cw1 = (w1 + w.ss_hor) >> (w.ss_hor as! u32);
+    let cw1 = (w1 + ss_hor) >> (ss_hor as! u32);
+    let ch = (h + ss_ver) >> (ss_ver as! u32);
+    if (rp & 1) != 0 { av1_lr_frame(lr, y, pre_y, post_y, y_stride, w1, h, 0, 0, 0, seq.sb128, hdr, sr_sb128w, sbh, lr_masks); }
+    if !has_chroma { return; }
+    if (rp & 2) != 0 { av1_lr_frame(lr, u, pre_u, post_u, uv_stride, cw1, ch, 1, ss_hor, ss_ver, seq.sb128, hdr, sr_sb128w, sbh, lr_masks); }
+    if (rp & 4) != 0 { av1_lr_frame(lr, v, pre_v, post_v, uv_stride, cw1, ch, 2, ss_hor, ss_ver, seq.sb128, hdr, sr_sb128w, sbh, lr_masks); }
+}
+
+fn av1_dec_lr_planes_u16(
+    lr:         Av1LrScratch&,
+    y:          u16[:],
+    u:          u16[:],
+    v:          u16[:],
+    pre_y:      const u16[:],
+    pre_u:      const u16[:],
+    pre_v:      const u16[:],
+    post_y:     const u16[:],
+    post_u:     const u16[:],
+    post_v:     const u16[:],
+    y_stride:   i64,
+    uv_stride:  i64,
+    seq:        const Av1SequenceHeader&,
+    hdr:        const Av1FrameHeader&,
+    lr_masks:   const Av1Restoration[:],
+    sr_sb128w:  i32,
+    sbh:        i32,
+    ss_hor:     i32,
+    ss_ver:     i32,
+    has_chroma: bool,
+    rp:         i32,
+    bd:         i32,
+) {
+    let w1 = hdr.width[1];
+    let h = hdr.height;
+    let cw1 = (w1 + ss_hor) >> (ss_hor as! u32);
+    let ch = (h + ss_ver) >> (ss_ver as! u32);
+    if (rp & 1) != 0 { av1_lr_frame_u16(lr, y, pre_y, post_y, y_stride, w1, h, 0, 0, 0, seq.sb128, hdr, sr_sb128w, sbh, lr_masks, bd); }
+    if !has_chroma { return; }
+    if (rp & 2) != 0 { av1_lr_frame_u16(lr, u, pre_u, post_u, uv_stride, cw1, ch, 1, ss_hor, ss_ver, seq.sb128, hdr, sr_sb128w, sbh, lr_masks, bd); }
+    if (rp & 4) != 0 { av1_lr_frame_u16(lr, v, pre_v, post_v, uv_stride, cw1, ch, 2, ss_hor, ss_ver, seq.sb128, hdr, sr_sb128w, sbh, lr_masks, bd); }
+}
+
+fn av1_dec_run_lr_8(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1SequenceHeader&, hdr: const Av1FrameHeader&, slot: i64, same_post_lf: bool) {
+    let h = hdr.height as! i64;
     let ch = (h + w.ss_ver) >> (w.ss_ver as! u32);
+    av1_dec_snapshot_lr(w, slot, h, ch);
     let sy = slot * w.slot_cap_y;
-    let suv = slot * w.slot_cap_uv;
-    if (w.restore_planes & 1) != 0 {
-        av1_lr_frame(lr, w.pool_y[sy..], w.pre_lr_y[..], w.post_lf_y[..], w.y_stride, w1, h, 0, 0, 0, seq.sb128, hdr, w.sr_sb128w, w.sbh, w.lr_masks[..]);
+    let suv = if w.has_chroma { slot * w.slot_cap_uv } else { 0 };
+    if same_post_lf {
+        av1_dec_lr_planes_8(
+            lr, w.pool_y[sy..], w.pool_u[suv..], w.pool_v[suv..],
+            w.pre_lr_y[..], w.pre_lr_u[..], w.pre_lr_v[..],
+            w.pre_lr_y[..], w.pre_lr_u[..], w.pre_lr_v[..],
+            w.y_stride, w.uv_stride, seq, hdr, w.lr_masks[..],
+            w.sr_sb128w, w.sbh, w.ss_hor, w.ss_ver, w.has_chroma, w.restore_planes,
+        );
+        return;
     }
-    if w.has_chroma && (w.restore_planes & 2) != 0 {
-        av1_lr_frame(lr, w.pool_u[suv..], w.pre_lr_u[..], w.post_lf_u[..], w.uv_stride, cw1, ch, 1, w.ss_hor, w.ss_ver, seq.sb128, hdr, w.sr_sb128w, w.sbh, w.lr_masks[..]);
+    av1_dec_lr_planes_8(
+        lr, w.pool_y[sy..], w.pool_u[suv..], w.pool_v[suv..],
+        w.pre_lr_y[..], w.pre_lr_u[..], w.pre_lr_v[..],
+        w.post_lf_y[..], w.post_lf_u[..], w.post_lf_v[..],
+        w.y_stride, w.uv_stride, seq, hdr, w.lr_masks[..],
+        w.sr_sb128w, w.sbh, w.ss_hor, w.ss_ver, w.has_chroma, w.restore_planes,
+    );
+}
+
+fn av1_dec_run_lr_u16(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1SequenceHeader&, hdr: const Av1FrameHeader&, slot: i64, same_post_lf: bool) {
+    let h = hdr.height as! i64;
+    let ch = (h + w.ss_ver) >> (w.ss_ver as! u32);
+    av1_dec_snapshot_lr_u16(w, slot, h, ch);
+    let sy = slot * w.slot_cap_y;
+    let suv = if w.has_chroma { slot * w.slot_cap_uv } else { 0 };
+    if same_post_lf {
+        av1_dec_lr_planes_u16(
+            lr, w.pool_y16[sy..], w.pool_u16[suv..], w.pool_v16[suv..],
+            w.pre_lr_y16[..], w.pre_lr_u16[..], w.pre_lr_v16[..],
+            w.pre_lr_y16[..], w.pre_lr_u16[..], w.pre_lr_v16[..],
+            w.y_stride, w.uv_stride, seq, hdr, w.lr_masks[..],
+            w.sr_sb128w, w.sbh, w.ss_hor, w.ss_ver, w.has_chroma, w.restore_planes, w.bd,
+        );
+        return;
     }
-    if w.has_chroma && (w.restore_planes & 4) != 0 {
-        av1_lr_frame(lr, w.pool_v[suv..], w.pre_lr_v[..], w.post_lf_v[..], w.uv_stride, cw1, ch, 2, w.ss_hor, w.ss_ver, seq.sb128, hdr, w.sr_sb128w, w.sbh, w.lr_masks[..]);
+    av1_dec_lr_planes_u16(
+        lr, w.pool_y16[sy..], w.pool_u16[suv..], w.pool_v16[suv..],
+        w.pre_lr_y16[..], w.pre_lr_u16[..], w.pre_lr_v16[..],
+        w.post_lf_y16[..], w.post_lf_u16[..], w.post_lf_v16[..],
+        w.y_stride, w.uv_stride, seq, hdr, w.lr_masks[..],
+        w.sr_sb128w, w.sbh, w.ss_hor, w.ss_ver, w.has_chroma, w.restore_planes, w.bd,
+    );
+}
+
+fn av1_dec_run_lr(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1SequenceHeader&, hdr: const Av1FrameHeader&, slot: i64, same_post_lf: bool) {
+    if w.bd > 8 {
+        av1_dec_run_lr_u16(w, lr, seq, hdr, slot, same_post_lf);
+        return;
     }
+    av1_dec_run_lr_8(w, lr, seq, hdr, slot, same_post_lf);
+}
+
+fn av1_dec_postfilter_nosr_u16(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1SequenceHeader&, hdr: const Av1FrameHeader&, cdef_on: bool, lr_on: bool) {
+    if cdef_on {
+        let cdef_h = (w.bh as! i64) * 4;
+        let cdef_ch = cdef_h >> (w.ss_ver as! u32);
+        av1_dec_snapshot_slots_u16(w, w.cur_slot, w.post_lf_y16[..], w.post_lf_u16[..], w.post_lf_v16[..], cdef_h, cdef_ch);
+        let cy = w.cur_slot * w.slot_cap_y;
+        let cuv = if w.has_chroma { w.cur_slot * w.slot_cap_uv } else { 0 };
+        av1_cdef_frame_u16(
+            w.pool_y16[cy..], w.pool_u16[cuv..], w.pool_v16[cuv..],
+            w.post_lf_y16[..], w.post_lf_u16[..], w.post_lf_v16[..],
+            w.y_stride, w.uv_stride, w.bw * 4, w.bh * 4,
+            w.bw, w.bh, w.ss_hor, w.ss_ver, w.has_chroma, hdr, w.lf_masks[..], w.sb128w, w.bd,
+        );
+    }
+    if lr_on { av1_dec_run_lr(w, lr, seq, hdr, w.cur_slot, !cdef_on); }
 }
 
 fn av1_dec_postfilter_nosr(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1SequenceHeader&, hdr: const Av1FrameHeader&) {
     let cdef_on = av1_dec_cdef_active(seq, hdr);
     let lr_on = w.restore_planes != 0;
     if !cdef_on && !lr_on { return; }
-    let h = hdr.height as! i64;
-    let ch = (h + w.ss_ver) >> (w.ss_ver as! u32);
-    let snap_h = if cdef_on { (w.bh as! i64) * 4 } else { h };
-    let snap_ch = if cdef_on { snap_h >> (w.ss_ver as! u32) } else { ch };
-    av1_dec_snapshot_slots(w, w.cur_slot, w.post_lf_y[..], w.post_lf_u[..], w.post_lf_v[..], snap_h, snap_ch);
-    let cy = w.cur_slot * w.slot_cap_y;
-    let cuv = w.cur_slot * w.slot_cap_uv;
+    if w.bd > 8 {
+        av1_dec_postfilter_nosr_u16(w, lr, seq, hdr, cdef_on, lr_on);
+        return;
+    }
     if cdef_on {
+        let cdef_h = (w.bh as! i64) * 4;
+        let cdef_ch = cdef_h >> (w.ss_ver as! u32);
+        av1_dec_snapshot_slots(w, w.cur_slot, w.post_lf_y[..], w.post_lf_u[..], w.post_lf_v[..], cdef_h, cdef_ch);
+        let cy = w.cur_slot * w.slot_cap_y;
+        let cuv = if w.has_chroma { w.cur_slot * w.slot_cap_uv } else { 0 };
         av1_cdef_frame(
             w.pool_y[cy..], w.pool_u[cuv..], w.pool_v[cuv..],
             w.post_lf_y[..], w.post_lf_u[..], w.post_lf_v[..],
@@ -595,13 +887,10 @@ fn av1_dec_postfilter_nosr(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1Seq
             w.bw, w.bh, w.ss_hor, w.ss_ver, w.has_chroma, hdr, w.lf_masks[..], w.sb128w,
         );
     }
-    if lr_on {
-        av1_dec_snapshot_slots(w, w.cur_slot, w.pre_lr_y[..], w.pre_lr_u[..], w.pre_lr_v[..], h, ch);
-        av1_dec_run_lr(w, lr, seq, hdr, w.cur_slot);
-    }
+    if lr_on { av1_dec_run_lr(w, lr, seq, hdr, w.cur_slot, !cdef_on); }
 }
 
-fn av1_dec_postfilter_sr(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1SequenceHeader&, hdr: const Av1FrameHeader&) {
+fn av1_dec_sr_post_lf_u16(w: Av1TileWork&, hdr: const Av1FrameHeader&) {
     let w0 = hdr.width[0];
     let w1 = hdr.width[1];
     let h = hdr.height;
@@ -609,14 +898,75 @@ fn av1_dec_postfilter_sr(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1Seque
     let cw1 = (w1 + w.ss_hor) >> (w.ss_hor as! u32);
     let ch = (h + w.ss_ver) >> (w.ss_ver as! u32);
     let cy = w.cur_slot * w.slot_cap_y;
-    let cuv = w.cur_slot * w.slot_cap_uv;
+    let cuv = if w.has_chroma { w.cur_slot * w.slot_cap_uv } else { 0 };
+    if (w.restore_planes & 1) != 0 { av1_superres_frame_plane_u16(w.post_lf_y16[..], w.y_stride, w.pool_y16[cy..], w.y_stride, w1, w0, h, w.bd); }
+    if !w.has_chroma { return; }
+    if (w.restore_planes & 2) != 0 { av1_superres_frame_plane_u16(w.post_lf_u16[..], w.uv_stride, w.pool_u16[cuv..], w.uv_stride, cw1, cw0, ch, w.bd); }
+    if (w.restore_planes & 4) != 0 { av1_superres_frame_plane_u16(w.post_lf_v16[..], w.uv_stride, w.pool_v16[cuv..], w.uv_stride, cw1, cw0, ch, w.bd); }
+}
+
+fn av1_dec_postfilter_sr_u16(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1SequenceHeader&, hdr: const Av1FrameHeader&) {
+    let cdef_on = av1_dec_cdef_active(seq, hdr);
+    let lr_on = w.restore_planes != 0;
+    if cdef_on && lr_on { av1_dec_sr_post_lf_u16(w, hdr); }
+    let cy = w.cur_slot * w.slot_cap_y;
+    let cuv = if w.has_chroma { w.cur_slot * w.slot_cap_uv } else { 0 };
+    if cdef_on {
+        let cdef_h = (w.bh as! i64) * 4;
+        let cdef_ch = cdef_h >> (w.ss_ver as! u32);
+        av1_dec_snapshot_slots_u16(w, w.cur_slot, w.pre_lr_y16[..], w.pre_lr_u16[..], w.pre_lr_v16[..], cdef_h, cdef_ch);
+        av1_cdef_frame_u16(
+            w.pool_y16[cy..], w.pool_u16[cuv..], w.pool_v16[cuv..],
+            w.pre_lr_y16[..], w.pre_lr_u16[..], w.pre_lr_v16[..],
+            w.y_stride, w.uv_stride, w.bw * 4, w.bh * 4,
+            w.bw, w.bh, w.ss_hor, w.ss_ver, w.has_chroma, hdr, w.lf_masks[..], w.sb128w, w.bd,
+        );
+    }
+    let w0 = hdr.width[0];
+    let w1 = hdr.width[1];
+    let h = hdr.height;
+    let cw0 = (w0 + w.ss_hor) >> (w.ss_hor as! u32);
+    let cw1 = (w1 + w.ss_hor) >> (w.ss_hor as! u32);
+    let ch = (h + w.ss_ver) >> (w.ss_ver as! u32);
     let sy = w.sr_slot * w.slot_cap_y;
-    let suv = w.sr_slot * w.slot_cap_uv;
+    let suv = if w.has_chroma { w.sr_slot * w.slot_cap_uv } else { 0 };
+    av1_superres_frame_plane_u16(w.pool_y16[sy..], w.y_stride, w.pool_y16[cy..], w.y_stride, w1, w0, h, w.bd);
+    if w.has_chroma {
+        av1_superres_frame_plane_u16(w.pool_u16[suv..], w.uv_stride, w.pool_u16[cuv..], w.uv_stride, cw1, cw0, ch, w.bd);
+        av1_superres_frame_plane_u16(w.pool_v16[suv..], w.uv_stride, w.pool_v16[cuv..], w.uv_stride, cw1, cw0, ch, w.bd);
+    }
+    if lr_on { av1_dec_run_lr(w, lr, seq, hdr, w.sr_slot, !cdef_on); }
+}
+
+fn av1_dec_sr_post_lf_8(w: Av1TileWork&, hdr: const Av1FrameHeader&) {
+    let w0 = hdr.width[0];
+    let w1 = hdr.width[1];
+    let h = hdr.height;
+    let cw0 = (w0 + w.ss_hor) >> (w.ss_hor as! u32);
+    let cw1 = (w1 + w.ss_hor) >> (w.ss_hor as! u32);
+    let ch = (h + w.ss_ver) >> (w.ss_ver as! u32);
+    let cy = w.cur_slot * w.slot_cap_y;
+    let cuv = if w.has_chroma { w.cur_slot * w.slot_cap_uv } else { 0 };
     if (w.restore_planes & 1) != 0 { av1_superres_frame_plane(w.post_lf_y[..], w.y_stride, w.pool_y[cy..], w.y_stride, w1, w0, h); }
-    if w.has_chroma && (w.restore_planes & 2) != 0 { av1_superres_frame_plane(w.post_lf_u[..], w.uv_stride, w.pool_u[cuv..], w.uv_stride, cw1, cw0, ch); }
-    if w.has_chroma && (w.restore_planes & 4) != 0 { av1_superres_frame_plane(w.post_lf_v[..], w.uv_stride, w.pool_v[cuv..], w.uv_stride, cw1, cw0, ch); }
-    if av1_dec_cdef_active(seq, hdr) {
-        av1_dec_snapshot_slots(w, w.cur_slot, w.pre_lr_y[..], w.pre_lr_u[..], w.pre_lr_v[..], (w.bh as! i64) * 4, ((w.bh as! i64) * 4) >> (w.ss_ver as! u32));
+    if !w.has_chroma { return; }
+    if (w.restore_planes & 2) != 0 { av1_superres_frame_plane(w.post_lf_u[..], w.uv_stride, w.pool_u[cuv..], w.uv_stride, cw1, cw0, ch); }
+    if (w.restore_planes & 4) != 0 { av1_superres_frame_plane(w.post_lf_v[..], w.uv_stride, w.pool_v[cuv..], w.uv_stride, cw1, cw0, ch); }
+}
+
+fn av1_dec_postfilter_sr(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1SequenceHeader&, hdr: const Av1FrameHeader&) {
+    if w.bd > 8 {
+        av1_dec_postfilter_sr_u16(w, lr, seq, hdr);
+        return;
+    }
+    let cdef_on = av1_dec_cdef_active(seq, hdr);
+    let lr_on = w.restore_planes != 0;
+    if cdef_on && lr_on { av1_dec_sr_post_lf_8(w, hdr); }
+    let cy = w.cur_slot * w.slot_cap_y;
+    let cuv = if w.has_chroma { w.cur_slot * w.slot_cap_uv } else { 0 };
+    if cdef_on {
+        let cdef_h = (w.bh as! i64) * 4;
+        let cdef_ch = cdef_h >> (w.ss_ver as! u32);
+        av1_dec_snapshot_slots(w, w.cur_slot, w.pre_lr_y[..], w.pre_lr_u[..], w.pre_lr_v[..], cdef_h, cdef_ch);
         av1_cdef_frame(
             w.pool_y[cy..], w.pool_u[cuv..], w.pool_v[cuv..],
             w.pre_lr_y[..], w.pre_lr_u[..], w.pre_lr_v[..],
@@ -624,28 +974,42 @@ fn av1_dec_postfilter_sr(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1Seque
             w.bw, w.bh, w.ss_hor, w.ss_ver, w.has_chroma, hdr, w.lf_masks[..], w.sb128w,
         );
     }
+    let w0 = hdr.width[0];
+    let w1 = hdr.width[1];
+    let h = hdr.height;
+    let cw0 = (w0 + w.ss_hor) >> (w.ss_hor as! u32);
+    let cw1 = (w1 + w.ss_hor) >> (w.ss_hor as! u32);
+    let ch = (h + w.ss_ver) >> (w.ss_ver as! u32);
+    let sy = w.sr_slot * w.slot_cap_y;
+    let suv = if w.has_chroma { w.sr_slot * w.slot_cap_uv } else { 0 };
     av1_superres_frame_plane(w.pool_y[sy..], w.y_stride, w.pool_y[cy..], w.y_stride, w1, w0, h);
     if w.has_chroma {
         av1_superres_frame_plane(w.pool_u[suv..], w.uv_stride, w.pool_u[cuv..], w.uv_stride, cw1, cw0, ch);
         av1_superres_frame_plane(w.pool_v[suv..], w.uv_stride, w.pool_v[cuv..], w.uv_stride, cw1, cw0, ch);
     }
-    if w.restore_planes != 0 {
-        av1_dec_snapshot_slots(w, w.sr_slot, w.pre_lr_y[..], w.pre_lr_u[..], w.pre_lr_v[..], h, ch);
-        av1_dec_run_lr(w, lr, seq, hdr, w.sr_slot);
-    }
+    if lr_on { av1_dec_run_lr(w, lr, seq, hdr, w.sr_slot, !cdef_on); }
 }
 
 fn av1_dec_postfilter(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1SequenceHeader&, hdr: const Av1FrameHeader&) {
     if hdr.lf.level_y[0] != 0 || hdr.lf.level_y[1] != 0 {
         av1_dec_fix_tile_edges(w, hdr);
         let cy = w.cur_slot * w.slot_cap_y;
-        let cuv = w.cur_slot * w.slot_cap_uv;
-        av1_loopfilter_frame(
-            w.pool_y[cy..], w.pool_u[cuv..], w.pool_v[cuv..],
-            w.y_stride, w.uv_stride, w.w4, w.h4, w.ss_hor, w.ss_ver,
-            w.has_chroma, hdr, w.lf_lut, w.lf_masks[..], w.lf_level[..],
-            w.b4_stride, w.sb128w, w.sb128h,
-        );
+        let cuv = if w.has_chroma { w.cur_slot * w.slot_cap_uv } else { 0 };
+        if w.bd > 8 {
+            av1_loopfilter_frame_u16(
+                w.pool_y16[cy..], w.pool_u16[cuv..], w.pool_v16[cuv..],
+                w.y_stride, w.uv_stride, w.w4, w.h4, w.ss_hor, w.ss_ver,
+                w.has_chroma, hdr, w.lf_lut, w.lf_masks[..], w.lf_level[..],
+                w.b4_stride, w.sb128w, w.sb128h, w.bd,
+            );
+        } else {
+            av1_loopfilter_frame(
+                w.pool_y[cy..], w.pool_u[cuv..], w.pool_v[cuv..],
+                w.y_stride, w.uv_stride, w.w4, w.h4, w.ss_hor, w.ss_ver,
+                w.has_chroma, hdr, w.lf_lut, w.lf_masks[..], w.lf_level[..],
+                w.b4_stride, w.sb128w, w.sb128h,
+            );
+        }
     }
     if hdr.width[0] == hdr.width[1] {
         av1_dec_postfilter_nosr(w, lr, seq, hdr);
@@ -654,20 +1018,49 @@ fn av1_dec_postfilter(w: Av1TileWork&, lr: Av1LrScratch&, seq: const Av1Sequence
     }
 }
 
-fn av1_dec_export_slot(dec: const Av1Decoder&, w: const Av1TileWork&, slot: i64, keyframe: bool, out: VideoFrame&) -> VideoError {
+fn av1_dec_export_slot(
+    dec:      const Av1Decoder&,
+    w:        const Av1TileWork&,
+    slot:     i64,
+    keyframe: bool,
+    grain:    const Av1FilmGrainParams&,
+    out:      VideoFrame&,
+) -> VideoError {
     let meta = dec.pool_refs[slot];
-    let fmt, ok_fmt = av1_dec_pixel_format(dec.slot_mono[slot], dec.slot_ss_hor[slot], dec.slot_ss_ver[slot]);
-    if dec.slot_bit_depth[slot] != 8 || !ok_fmt { return VideoError.UnsupportedFormat; }
+    let fmt8, ok_fmt = av1_dec_pixel_format(dec.slot_mono[slot], dec.slot_ss_hor[slot], dec.slot_ss_ver[slot]);
+    let sbd = dec.slot_bit_depth[slot];
+    guard (sbd == 8 || sbd == 10) && ok_fmt else { return VideoError.UnsupportedFormat; }
     let cs = color_space_from_mc(dec.slot_matrix_coeff[slot]);
     let rng = if dec.slot_color_range[slot] != 0 { ColorRange.Full } else { ColorRange.Limited };
     let sy = slot * w.slot_cap_y;
     let suv = slot * w.slot_cap_uv;
-    return export_planar_frame(
-        out, meta.width, meta.height, fmt, cs, rng, keyframe,
-        w.pool_y[..], sy, w.y_stride,
-        w.pool_u[..], suv, w.uv_stride,
-        w.pool_v[..], suv,
-    );
+    var err = VideoError.Ok;
+    if sbd == 10 {
+        let fmt10 = format_for_subsampling(dec.slot_ss_hor[slot], dec.slot_ss_ver[slot], dec.slot_mono[slot], 10);
+        err = export_planar_frame_u16(
+            out, meta.width, meta.height, fmt10, cs, rng, keyframe,
+            w.pool_y16[..], sy, w.y_stride,
+            w.pool_u16[..], suv, w.uv_stride,
+            w.pool_v16[..], suv,
+        );
+    } else {
+        err = export_planar_frame(
+            out, meta.width, meta.height, fmt8, cs, rng, keyframe,
+            w.pool_y[..], sy, w.y_stride,
+            w.pool_u[..], suv, w.uv_stride,
+            w.pool_v[..], suv,
+        );
+    }
+    if !ok(err) { return err; }
+    out.render_width = if meta.render_width > 0 { meta.render_width } else { meta.width };
+    out.render_height = if meta.render_height > 0 { meta.render_height } else { meta.height };
+    out.color_primaries = dec.slot_color_primaries[slot];
+    out.transfer_chars = dec.slot_transfer_chars[slot];
+    out.chroma_sample_pos = dec.slot_chroma_sample_pos[slot];
+    if grain.apply_grain {
+        return av1_apply_film_grain(grain, out, dec.slot_mono[slot], dec.slot_ss_hor[slot], dec.slot_ss_ver[slot]);
+    }
+    return VideoError.Ok;
 }
 
 fn av1_dec_build_ref_meta(dec: const Av1Decoder&, hdr: const Av1FrameHeader&, is_inter: bool) -> Av1RefMeta {
@@ -684,6 +1077,7 @@ fn av1_dec_build_ref_meta(dec: const Av1Decoder&, hdr: const Av1FrameHeader&, is
         seg_data:        hdr.seg.seg_data,
         mode_ref_deltas: hdr.lf.mode_ref_deltas,
         gmv:             hdr.gmv,
+        film_grain:      hdr.film_grain,
     };
     for m in 7 {
         let ridx = hdr.refidx[m];
@@ -743,12 +1137,15 @@ fn av1_dec_finish_frame(
     dec.slot_mono[w.sr_slot] = dec.seq.monochrome;
     dec.slot_ss_hor[w.sr_slot] = dec.seq.ss_hor;
     dec.slot_ss_ver[w.sr_slot] = dec.seq.ss_ver;
-    dec.slot_bit_depth[w.sr_slot] = 8;
+    dec.slot_bit_depth[w.sr_slot] = dec.seq.bit_depth;
     dec.slot_matrix_coeff[w.sr_slot] = dec.seq.matrix_coeffs;
     dec.slot_color_range[w.sr_slot] = dec.seq.color_range;
+    dec.slot_color_primaries[w.sr_slot] = dec.seq.color_primaries;
+    dec.slot_transfer_chars[w.sr_slot] = dec.seq.transfer_chars;
+    dec.slot_chroma_sample_pos[w.sr_slot] = dec.seq.chroma_sample_pos;
     av1_dec_refresh_dpb(dec, w, rf, meta, is_inter);
     if dec.hdr.show_frame {
-        let err = av1_dec_export_slot(dec, w, w.sr_slot, dec.hdr.frame_type == AV1_FRAME_KEY, out);
+        let err = av1_dec_export_slot(dec, w, w.sr_slot, dec.hdr.frame_type == AV1_FRAME_KEY, dec.hdr.film_grain, out);
         if !ok(err) { return err; }
         shown_any = true;
         dec.last_shown = true;
@@ -764,7 +1161,7 @@ fn av1_dec_show_existing(dec: Av1Decoder&, w: const Av1TileWork&, out: VideoFram
     guard pslot >= 0 && pslot < AV1_POOL_SLOTS && dec.pool_refs[pslot].valid else { return VideoError.CorruptedBitstream; }
     var meta = dec.dpb_refs[idx];
     let is_key = meta.frame_type == AV1_FRAME_KEY;
-    let err = av1_dec_export_slot(dec, w, pslot, is_key, out);
+    let err = av1_dec_export_slot(dec, w, pslot, is_key, meta.film_grain, out);
     if !ok(err) { return err; }
     if is_key {
         meta.showable_frame = false;
@@ -781,6 +1178,34 @@ fn av1_dec_show_existing(dec: Av1Decoder&, w: const Av1TileWork&, out: VideoFram
     return VideoError.Ok;
 }
 
+fn av1_dec_decode_single_tile(
+    dec:  const Av1Decoder&,
+    w:    Av1TileWork&,
+    rf:   Av1RefMvFrame&,
+    wm:   const Av1WedgeMaster&,
+    pkt:  const u8[:],
+    tidx: i64,
+) -> bool {
+    var cur_ts = w.ts[tidx];
+    let err = av1_decode_tile(w, cur_ts, rf, wm, dec.seq, dec.hdr, dec.pool_refs[..], pkt);
+    w.ts[tidx] = cur_ts;
+    return !err;
+}
+
+fn av1_dec_finish_tile_frame(
+    dec:       Av1Decoder&,
+    w:         Av1TileWork&,
+    rf:        Av1RefMvFrame&,
+    lr:        Av1LrScratch&,
+    out:       VideoFrame&,
+    shown_any: bool&,
+) -> VideoError {
+    dec.have_hdr = false;
+    dec.tiles_got = 0;
+    av1_dec_postfilter(w, lr, dec.seq, dec.hdr);
+    return av1_dec_finish_frame(dec, w, rf, out, shown_any);
+}
+
 fn av1_dec_decode_and_commit(
     dec:       Av1Decoder&,
     w:         Av1TileWork&,
@@ -791,11 +1216,33 @@ fn av1_dec_decode_and_commit(
     out:       VideoFrame&,
     shown_any: bool&,
 ) -> VideoError {
-    dec.have_hdr = false;
-    dec.tiles_got = 0;
-    if !av1_dec_decode_tiles(dec, w, rf, wm, pkt) { return VideoError.CorruptedBitstream; }
-    av1_dec_postfilter(w, lr, dec.seq, dec.hdr);
-    return av1_dec_finish_frame(dec, w, rf, out, shown_any);
+    if !av1_dec_decode_tiles(dec, w, rf, wm, pkt) {
+        dec.have_hdr = false;
+        dec.tiles_got = 0;
+        return VideoError.CorruptedBitstream;
+    }
+    return av1_dec_finish_tile_frame(dec, w, rf, lr, out, shown_any);
+}
+
+fn av1_dec_parse_tile_grp_obu(
+    dec:     Av1Decoder&,
+    w:       Av1TileWork&,
+    pkt:     const u8[:],
+    br:      Av1BitReader&,
+    p_start: i64,
+    p_end:   i64,
+) -> VideoError {
+    let payload = pkt[p_start..p_end];
+    if !av1_parse_tile_group_hdr(dec.hdr, br, payload) {
+        dec.have_hdr = false;
+        return VideoError.CorruptedBitstream;
+    }
+    let start_byte = p_start + (br.bit_pos >> 3);
+    if !av1_dec_parse_tile_grp_spans(dec, w, pkt, start_byte, p_end) {
+        dec.have_hdr = false;
+        return VideoError.CorruptedBitstream;
+    }
+    return VideoError.Ok;
 }
 
 fn av1_dec_consume_tile_grp(
@@ -811,16 +1258,8 @@ fn av1_dec_consume_tile_grp(
     out:       VideoFrame&,
     shown_any: bool&,
 ) -> VideoError {
-    let payload = pkt[p_start..p_end];
-    if !av1_parse_tile_group_hdr(dec.hdr, br, payload) {
-        dec.have_hdr = false;
-        return VideoError.CorruptedBitstream;
-    }
-    let start_byte = p_start + (br.bit_pos >> 3);
-    if !av1_dec_parse_tile_grp_spans(dec, w, pkt, start_byte, p_end) {
-        dec.have_hdr = false;
-        return VideoError.CorruptedBitstream;
-    }
+    let perr = av1_dec_parse_tile_grp_obu(dec, w, pkt, br, p_start, p_end);
+    if !ok(perr) { return perr; }
     if dec.tiles_got < dec.n_tiles_exp { return VideoError.Ok; }
     return av1_dec_decode_and_commit(dec, w, rf, wm, lr, pkt, out, shown_any);
 }
@@ -849,6 +1288,32 @@ fn av1_dec_handle_frame_hdr(
     return av1_dec_prepare_frame(dec, w, rf);
 }
 
+fn av1_dec_prepare_frame_obu(
+    dec:       Av1Decoder&,
+    w:         Av1TileWork&,
+    rf:        Av1RefMvFrame&,
+    pkt:       const u8[:],
+    obu:       const Av1ObuHeader&,
+    br:        Av1BitReader&,
+    out:       VideoFrame&,
+    shown_any: bool&,
+) -> VideoError, bool {
+    guard dec.seq.valid else { return VideoError.InvalidHeader, true; }
+    av1_br_init(br);
+    let payload = pkt[obu.payload_start..obu.payload_end];
+    if !av1_parse_frame_header(dec.seq, dec.hdr, dec.dpb_refs[..], br, payload, obu.temporal_id, obu.spatial_id) {
+        return VideoError.InvalidHeader, true;
+    }
+    if dec.hdr.show_existing_frame {
+        dec.have_hdr = false;
+        dec.tiles_got = 0;
+        return av1_dec_show_existing(dec, w, out, shown_any), true;
+    }
+    if !av1_br_byte_align(br, payload) { return VideoError.CorruptedBitstream, true; }
+    let perr = av1_dec_prepare_frame(dec, w, rf);
+    return perr, !ok(perr);
+}
+
 fn av1_dec_handle_frame_obu(
     dec:       Av1Decoder&,
     w:         Av1TileWork&,
@@ -860,22 +1325,55 @@ fn av1_dec_handle_frame_obu(
     out:       VideoFrame&,
     shown_any: bool&,
 ) -> VideoError {
-    guard dec.seq.valid else { return VideoError.InvalidHeader; }
     var br = Av1BitReader {};
-    av1_br_init(br);
-    let payload = pkt[obu.payload_start..obu.payload_end];
-    if !av1_parse_frame_header(dec.seq, dec.hdr, dec.dpb_refs[..], br, payload, obu.temporal_id, obu.spatial_id) {
-        return VideoError.InvalidHeader;
-    }
-    if dec.hdr.show_existing_frame {
+    let perr, done = av1_dec_prepare_frame_obu(dec, w, rf, pkt, obu, br, out, shown_any);
+    if done { return perr; }
+    return av1_dec_consume_tile_grp(dec, w, rf, wm, lr, pkt, br, obu.payload_start, obu.payload_end, out, shown_any);
+}
+
+fn av1_dec_handle_seq_hdr(dec: Av1Decoder&, pkt: const u8[:], p_start: i64, p_end: i64) -> VideoError {
+    var seq = Av1SequenceHeader {};
+    if !av1_parse_sequence_header(seq, pkt[p_start..p_end]) { return VideoError.InvalidHeader; }
+    if seq.bit_depth != 8 && seq.bit_depth != 10 { return VideoError.UnsupportedFormat; }
+    dec.seq = seq;
+    return VideoError.Ok;
+}
+
+fn av1_dec_handle_metadata(pkt: const u8[:], p_start: i64, p_end: i64) -> VideoError {
+    if p_start >= p_end { return VideoError.Ok; }
+    var mpos = p_start;
+    let _, ok_mtype = av1_read_leb128(pkt[0..p_end], mpos);
+    return if ok_mtype { VideoError.Ok } else { VideoError.CorruptedBitstream };
+}
+
+fn av1_dec_handle_meta_obu(
+    dec:       Av1Decoder&,
+    w:         Av1TileWork&,
+    rf:        Av1RefMvFrame&,
+    pkt:       const u8[:],
+    obu:       const Av1ObuHeader&,
+    out:       VideoFrame&,
+    shown_any: bool&,
+) -> VideoError, bool {
+    if obu.obu_type == AV1_OBU_TD {
         dec.have_hdr = false;
         dec.tiles_got = 0;
-        return av1_dec_show_existing(dec, w, out, shown_any);
+        return VideoError.Ok, true;
     }
-    if !av1_br_byte_align(br, payload) { return VideoError.CorruptedBitstream; }
-    let perr = av1_dec_prepare_frame(dec, w, rf);
-    if !ok(perr) { return perr; }
-    return av1_dec_consume_tile_grp(dec, w, rf, wm, lr, pkt, br, obu.payload_start, obu.payload_end, out, shown_any);
+    if obu.obu_type == AV1_OBU_SEQ_HDR {
+        return av1_dec_handle_seq_hdr(dec, pkt, obu.payload_start, obu.payload_end), true;
+    }
+    if obu.obu_type == AV1_OBU_FRAME_HDR {
+        return av1_dec_handle_frame_hdr(dec, w, rf, pkt, obu, out, shown_any), true;
+    }
+    if obu.obu_type == AV1_OBU_REDUNDANT_FRAME_HDR {
+        if dec.have_hdr { return VideoError.Ok, true; }
+        return av1_dec_handle_frame_hdr(dec, w, rf, pkt, obu, out, shown_any), true;
+    }
+    if obu.obu_type == AV1_OBU_METADATA {
+        return av1_dec_handle_metadata(pkt, obu.payload_start, obu.payload_end), true;
+    }
+    return VideoError.Ok, false;
 }
 
 fn av1_dec_handle_obu(
@@ -889,25 +1387,8 @@ fn av1_dec_handle_obu(
     out:       VideoFrame&,
     shown_any: bool&,
 ) -> VideoError {
-    if obu.obu_type == AV1_OBU_TD {
-        dec.have_hdr = false;
-        dec.tiles_got = 0;
-        return VideoError.Ok;
-    }
-    if obu.obu_type == AV1_OBU_SEQ_HDR {
-        var seq = Av1SequenceHeader {};
-        if !av1_parse_sequence_header(seq, pkt[obu.payload_start..obu.payload_end]) { return VideoError.InvalidHeader; }
-        if seq.bit_depth != 8 { return VideoError.UnsupportedFormat; }
-        dec.seq = seq;
-        return VideoError.Ok;
-    }
-    if obu.obu_type == AV1_OBU_FRAME_HDR {
-        return av1_dec_handle_frame_hdr(dec, w, rf, pkt, obu, out, shown_any);
-    }
-    if obu.obu_type == AV1_OBU_REDUNDANT_FRAME_HDR {
-        if dec.have_hdr { return VideoError.Ok; }
-        return av1_dec_handle_frame_hdr(dec, w, rf, pkt, obu, out, shown_any);
-    }
+    let merr, handled = av1_dec_handle_meta_obu(dec, w, rf, pkt, obu, out, shown_any);
+    if handled { return merr; }
     if obu.obu_type == AV1_OBU_TILE_GRP {
         guard dec.have_hdr else { return VideoError.InvalidHeader; }
         var br = Av1BitReader {};
@@ -918,6 +1399,59 @@ fn av1_dec_handle_obu(
         return av1_dec_handle_frame_obu(dec, w, rf, wm, lr, pkt, obu, out, shown_any);
     }
     return VideoError.Ok;
+}
+
+fn av1_dec_setup_obu(
+    dec:       Av1Decoder&,
+    w:         Av1TileWork&,
+    rf:        Av1RefMvFrame&,
+    pkt:       const u8[:],
+    obu:       const Av1ObuHeader&,
+    out:       VideoFrame&,
+    shown_any: bool&,
+) -> VideoError, bool {
+    let merr, handled = av1_dec_handle_meta_obu(dec, w, rf, pkt, obu, out, shown_any);
+    if handled { return merr, false; }
+    if obu.obu_type == AV1_OBU_TILE_GRP {
+        guard dec.have_hdr else { return VideoError.InvalidHeader, false; }
+        var br = Av1BitReader {};
+        av1_br_init(br);
+        let gerr = av1_dec_parse_tile_grp_obu(dec, w, pkt, br, obu.payload_start, obu.payload_end);
+        return gerr, ok(gerr) && dec.tiles_got >= dec.n_tiles_exp;
+    }
+    if obu.obu_type == AV1_OBU_FRAME {
+        var br = Av1BitReader {};
+        let perr, done = av1_dec_prepare_frame_obu(dec, w, rf, pkt, obu, br, out, shown_any);
+        if done { return perr, false; }
+        let gerr = av1_dec_parse_tile_grp_obu(dec, w, pkt, br, obu.payload_start, obu.payload_end);
+        return gerr, ok(gerr) && dec.tiles_got >= dec.n_tiles_exp;
+    }
+    return VideoError.Ok, false;
+}
+
+fn av1_dec_setup_tile_frame(
+    dec:       Av1Decoder&,
+    w:         Av1TileWork&,
+    rf:        Av1RefMvFrame&,
+    pkt:       const u8[:],
+    pos:       i64&,
+    out:       VideoFrame&,
+    shown_any: bool&,
+) -> VideoError, bool {
+    let pkt_len = pkt.len;
+    guard pkt_len > 0 else { return VideoError.CorruptedBitstream, false; }
+    while pos < pkt_len {
+        let obu = av1_parse_obu_header(pkt, pos);
+        if !obu.ok { return VideoError.CorruptedBitstream, false; }
+        pos = obu.payload_end;
+        let err, ready = av1_dec_setup_obu(dec, w, rf, pkt, obu, out, shown_any);
+        if !ok(err) { return err, false; }
+        if ready {
+            av1_dec_init_tile_frame(dec, w, pkt);
+            return VideoError.Ok, true;
+        }
+    }
+    return VideoError.Ok, false;
 }
 
 // Decodes one AV1 temporal unit packet (sequence of OBUs) into `out`.
@@ -932,14 +1466,89 @@ fn av1_decode_packet(
     out: VideoFrame&,
 ) -> VideoError {
     dec.last_shown = false;
-    guard pkt.len > 0 else { return VideoError.CorruptedBitstream; }
+    let pkt_len = pkt.len;
+    guard pkt_len > 0 else { return VideoError.CorruptedBitstream; }
     var pos: i64 = 0;
     var shown_any = false;
-    while pos < pkt.len {
+    while pos < pkt_len {
         let obu = av1_parse_obu_header(pkt, pos);
         if !obu.ok { return VideoError.CorruptedBitstream; }
         pos = obu.payload_end;
         let err = av1_dec_handle_obu(dec, w, rf, wm, lr, pkt, obu, out, shown_any);
+        if !ok(err) { return err; }
+    }
+    dec.last_shown = shown_any;
+    return VideoError.Ok;
+}
+
+fn av1_decode_annexb_frame_unit(
+    dec:       Av1Decoder&,
+    w:         Av1TileWork&,
+    rf:        Av1RefMvFrame&,
+    wm:        const Av1WedgeMaster&,
+    lr:        Av1LrScratch&,
+    pkt:       const u8[:],
+    fu_start:  i64,
+    fu_end:    i64,
+    out:       VideoFrame&,
+    shown_any: bool&,
+) -> VideoError {
+    var obu_pos = fu_start;
+    while obu_pos < fu_end {
+        let obu = av1_next_annexb_obu(pkt, obu_pos, fu_end);
+        if !obu.ok { return VideoError.CorruptedBitstream; }
+        let err = av1_dec_handle_obu(dec, w, rf, wm, lr, pkt, obu, out, shown_any);
+        if !ok(err) { return err; }
+    }
+    guard obu_pos == fu_end else { return VideoError.CorruptedBitstream; }
+    return VideoError.Ok;
+}
+
+fn av1_decode_annexb_tu(
+    dec:       Av1Decoder&,
+    w:         Av1TileWork&,
+    rf:        Av1RefMvFrame&,
+    wm:        const Av1WedgeMaster&,
+    lr:        Av1LrScratch&,
+    pkt:       const u8[:],
+    tu_start:  i64,
+    tu_end:    i64,
+    out:       VideoFrame&,
+    shown_any: bool&,
+) -> VideoError {
+    dec.have_hdr = false;
+    dec.tiles_got = 0;
+    var fu_pos = tu_start;
+    while fu_pos < tu_end {
+        let fu_start, fu_end, ok_fu = av1_next_annexb_frame(pkt, fu_pos, tu_end);
+        if !ok_fu { return VideoError.CorruptedBitstream; }
+        let err = av1_decode_annexb_frame_unit(dec, w, rf, wm, lr, pkt, fu_start, fu_end, out, shown_any);
+        if !ok(err) { return err; }
+    }
+    guard fu_pos == tu_end else { return VideoError.CorruptedBitstream; }
+    return VideoError.Ok;
+}
+
+// Decodes one or more AV1 Annex-B temporal units (TU -> Frame Unit -> OBU) into `out`.
+// Sets `dec.last_shown = true` when at least one visible frame is emitted.
+fn av1_decode_annexb_packet(
+    dec: Av1Decoder&,
+    w:   Av1TileWork&,
+    rf:  Av1RefMvFrame&,
+    wm:  const Av1WedgeMaster&,
+    lr:  Av1LrScratch&,
+    pkt: const u8[:],
+    out: VideoFrame&,
+) -> VideoError {
+    dec.last_shown = false;
+    let pkt_len = pkt.len;
+    guard pkt_len > 0 else { return VideoError.CorruptedBitstream; }
+    var tu_pos: i64 = 0;
+    var shown_any = false;
+    while tu_pos < pkt_len {
+        let tu_start, tu_end, ok_tu = av1_parse_annexb_tu_size(pkt, tu_pos);
+        if !ok_tu { return VideoError.CorruptedBitstream; }
+        let err = av1_decode_annexb_tu(dec, w, rf, wm, lr, pkt, tu_start, tu_end, out, shown_any);
         if !ok(err) { return err; }
     }
     dec.last_shown = shown_any;

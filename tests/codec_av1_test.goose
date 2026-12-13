@@ -416,7 +416,12 @@ fn test_extradata_paths() {
     load_tenbit_pkt(pkt);
     var av1c10: u8[>..] = [0x81, 0x20, 0x0c, 0x00];
     for i in 2..14 { av1c10.push(pkt[i]); }
-    assert(kometa_video::av1_set_extradata(g_dec, g_work, av1c10[..]) == kometa_video::VideoError.UnsupportedFormat);
+    assert(kometa_video::av1_set_extradata(g_dec, g_work, av1c10[..]) == kometa_video::VideoError.Ok);
+    assert(g_dec.seq.valid && g_dec.seq.bit_depth == 10);
+
+    // 12-bit sequence header rejected cleanly as UnsupportedFormat
+    const AV1C_12BIT: u8[12] = [0x81, 0x40, 0x0c, 0x00, 0x0a, 0x06, 0x58, 0x0c, 0xff, 0xc0, 0xc6, 0x10];
+    assert(kometa_video::av1_set_extradata(g_dec, g_work, AV1C_12BIT[..]) == kometa_video::VideoError.UnsupportedFormat);
 }
 
 fn test_error_paths() {
@@ -434,11 +439,19 @@ fn test_error_paths() {
     const TD_ONLY: u8[2] = [0x12, 0x00];
     av1_check_hidden(TD_ONLY[..], 0);
 
-    // 10-bit sequence header rejected as UnsupportedFormat
+    // 10-bit sequence header and keyframe decode cleanly to Yuv420p10le; 12-bit rejected
+    kometa_video::av1_reset(g_dec, g_work, g_rf, g_lr);
     load_tenbit_pkt(pkt);
-    assert(kometa_video::av1_decode_packet(g_dec, g_work, g_rf, g_wm, g_lr, pkt[..], g_frm) == kometa_video::VideoError.UnsupportedFormat);
+    assert(kometa_video::av1_decode_packet(g_dec, g_work, g_rf, g_wm, g_lr, pkt[..], g_frm) == kometa_video::VideoError.Ok);
+    assert(g_dec.last_shown && g_frm.is_valid());
+    assert(g_frm.format == kometa_video::PixelFormat.Yuv420p10le && g_frm.bit_depth == 10);
+
+    kometa_video::av1_reset(g_dec, g_work, g_rf, g_lr);
+    const TEN_OR_TWELVE_12BIT: u8[10] = [0x12, 0x00, 0x0a, 0x06, 0x58, 0x0c, 0xff, 0xc0, 0xc6, 0x10];
+    assert(kometa_video::av1_decode_packet(g_dec, g_work, g_rf, g_wm, g_lr, TEN_OR_TWELVE_12BIT[..], g_frm) == kometa_video::VideoError.UnsupportedFormat);
 
     // Populate sequence header only, then verify DPB/tile-group error rejections
+    kometa_video::av1_reset(g_dec, g_work, g_rf, g_lr);
     load_gop_0(pkt);
     av1_check_hidden(pkt[0..15], 0);
     assert(g_dec.seq.valid);

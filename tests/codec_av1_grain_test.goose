@@ -243,12 +243,14 @@ fn test_chroma_formats_and_clip() {
     let g_luma = make_base_grain(0x3141);
     var g_exp = g_luma; g_exp.chroma_scaling_from_luma = false;
     g_exp.num_cb_points = 2; g_exp.point_cb_val[0] = 0; g_exp.point_cb_val[1] = 255;
-    g_exp.point_cb_scale[0] = 0; g_exp.point_cb_scale[1] = 200; g_exp.cb_offset = 250;
+    g_exp.point_cb_scale[0] = 0; g_exp.point_cb_scale[1] = 200;
+    g_exp.cb_mult = 224; g_exp.cb_luma_mult = 192; g_exp.cb_offset = 192;
     assert(kometa_video::av1_apply_film_grain(g_luma, f_luma, false, 1, 1).ok());
     assert(kometa_video::av1_apply_film_grain(g_exp, f_exp, false, 1, 1).ok());
     assert(count_diffs(f_luma.y_data[..], f_exp.y_data[..], f_luma.y_stride, 36, 36, false) == 0);
     assert(count_diffs(f_luma.u_data[..], f_ref.u_data[..], f_luma.uv_stride, 18, 18, false) > 0);
     assert(count_diffs(f_luma.v_data[..], f_ref.v_data[..], f_luma.uv_stride, 18, 18, false) > 0);
+    assert(count_diffs(f_exp.u_data[..], f_ref.u_data[..], f_exp.uv_stride, 18, 18, false) > 0);
     assert(count_diffs(f_exp.u_data[..], f_luma.u_data[..], f_exp.uv_stride, 18, 18, false) > 0);
     assert(count_diffs(f_exp.v_data[..], f_ref.v_data[..], f_exp.uv_stride, 18, 18, false) == 0);
 
@@ -346,11 +348,175 @@ fn test_parse_gmv_and_grain() {
     assert(!hdr_k.film_grain_present); assert(!hdr_k.film_grain.apply_grain);
 }
 
+var g_dec:  kometa_video::Av1Decoder     = kometa_video::Av1Decoder {};
+var g_work: kometa_video::Av1TileWork    = kometa_video::Av1TileWork {};
+var g_rf:   kometa_video::Av1RefMvFrame  = kometa_video::Av1RefMvFrame {};
+var g_wm:   kometa_video::Av1WedgeMaster = kometa_video::Av1WedgeMaster { data: [] };
+var g_lr:   kometa_video::Av1LrScratch   = kometa_video::Av1LrScratch {};
+var g_frm:  kometa_video::VideoFrame     = kometa_video::VideoFrame { .. };
+
+fn hex_nibble(ch: u8) -> u8 {
+    if ch >= '0' && ch <= '9' { return ch - '0'; }
+    if ch >= 'a' && ch <= 'f' { return ch - 'a' + 10; }
+    if ch >= 'A' && ch <= 'F' { return ch - 'A' + 10; }
+    return 0;
+}
+
+fn hex_append(out: u8[>..]&, hex: const u8[:]) {
+    let pairs = hex.len / 2;
+    for i in pairs {
+        let hi = hex_nibble(hex[i * 2]);
+        let lo = hex_nibble(hex[i * 2 + 1]);
+        out.push((hi << 4) | lo);
+    }
+}
+
+fn crc32_plane(crc: u32, data: const u8[:], base: i64, stride: i64, w: i64, h: i64) -> u32 {
+    var c = crc;
+    for r in h {
+        let off = base + r * stride;
+        for col in w {
+            let b: u32 = data[off + col];
+            c ^= b;
+            for _ in 8 {
+                let mask: u32 = if (c & 1) != 0 { 0xEDB88320 } else { 0 };
+                c = (c >> 1) ^ mask;
+            }
+        }
+    }
+    return c;
+}
+
+fn yuv420_crc32(
+    y: const u8[:], y_off: i64, y_stride: i64,
+    u: const u8[:], u_off: i64, uv_stride: i64,
+    v: const u8[:], v_off: i64,
+    w: i64, h: i64,
+) -> u32 {
+    var crc: u32 = 0xFFFFFFFF;
+    crc = crc32_plane(crc, y, y_off, y_stride, w, h);
+    let cw = (w + 1) >> 1;
+    let ch = (h + 1) >> 1;
+    crc = crc32_plane(crc, u, u_off, uv_stride, cw, ch);
+    crc = crc32_plane(crc, v, v_off, uv_stride, cw, ch);
+    return ~crc;
+}
+
+fn count_plane_diffs(
+    a: const u8[:], a_off: i64, a_stride: i64,
+    b: const u8[:], b_off: i64, b_stride: i64,
+    w: i64, h: i64,
+) -> i64 {
+    var diffs: i64 = 0;
+    for r in h {
+        let ra = a_off + r * a_stride;
+        let rb = b_off + r * b_stride;
+        for c in w {
+            if a[ra + c] != b[rb + c] { diffs += 1; }
+        }
+    }
+    return diffs;
+}
+
+fn append_gop0_tiles(pkt: u8[>..]&) {
+    hex_append(pkt, "da6aa2c0b00d7034fab4129d3c82d26191ef24dd6da3f3244587d07035593dd3093e54a089de747d407fb31584727efac59ea01d789b2ef763e4b72fa412");
+    hex_append(pkt, "0708ea75d40e7c63d7f11943a57a1d21c85071f7efe4ba2db66ed95248bd1035055540119e44db6abec760fd6c779a4f4be6c28d14f161b061d41ed56750e66fcf250e133666f2f0313134c41c8121389df1a71b73220465a667");
+    hex_append(pkt, "fe3c1408ec6d8cf6364561530745c536009253083f7f207b24ed6264babc963340d32a806191766daf5f03414e398fb83d22828c3c8baeb1073378b6caf475db381d3314a2d4b4138fb2377ca113a3e821e11f1857cd80040938");
+    hex_append(pkt, "004491c0106c3523297ac999696e9f86412c33e860b375fbf1b6cf9a4f0b58df4003f391494216e233dce5917264281b02e9608dc10766d0e02b5f517c60cc5d386bd5e3fac69570f228c82316b4052a9fb75e3f7fcfe41b15dc");
+    hex_append(pkt, "fc234c99356b4b5779e81b57a3614f4fffadf454fbb21f225f80ed06fefe1ad0c39303d6534a41404eecd3e6145a4a6227d44a5102e880c22e73b12a6c8ee07bc36c0f1db720757fc5521ab3b85118675102dee5e69736d3557e");
+    hex_append(pkt, "f33dccf4217afa0d6df2a2226415092c8591cd88cdc19d7ee02f9c78f332936bffaee6dac7a4d13dfa3d383da7af143b2daf087f46d433514789b1ddc6281d6ee3cbb6f1d5f3ff678b60519c6719d950b7cbdb10ce82c7e77818");
+    hex_append(pkt, "25a9085871633173ad582f9728d142c9c2ee397fdb871aa169cbab504f8c87d07276b190eb7070204d0f3c7f8a84fd1a494d2904477a6b93cfa65e99c1b5ad02230bd98431a72f6d556fd362dee21c9b3bbd62fb325c2ff4a651");
+    hex_append(pkt, "1beeb246b7cd52e872b734c692afcd8561b8f0fb9b631c7ffafa65659a23c410e3ef4a839ff3be539738f7119b1bf203ae87b49897be2f2b89ba7a249994c7d0d7cf07fd7ec42b93a4fd1ecd5ba3fdbee2f5ea49285347554167");
+    hex_append(pkt, "92439e999fdcd82f7bb69c77d2200e1968ada685fcea74ceab999de17100ca4a23fc62955104d785363c82a94eed83198081e6da915207b1cfe04546e7cae44112622eb07860149ec8113ea3324a5406d3bd99907468d6829219");
+    hex_append(pkt, "06ffcb7b5f1d8e3fbbe17911f024352cea963cf55b4f902ae157877e962d712c0f47f6b8131f620e81dcc4ac830a84b47d274ef423285178699eca770c1113e8e3ed31e662f23d5e262afcaa3e47847a09d564228adaa6f63626");
+    hex_append(pkt, "80c975d81c0300e2d5bab3bebe5daf5da49452244cd9b805ef3927a47c171d8c81107576dbeb9248d5d897854bed9bc2fa7238a412b99a28213922e7bd641ff021211dfeb5501506456b9ef0c86780f9f946d6c1af54f06ff4b6");
+    hex_append(pkt, "e0d9be89efb8252dd0e277b1ab5dfeb043923b2aebba689e8780466c179443c679aaf3892c0c4e2931b16ac7be4e0c224755fafcd780316087c063dbc44a443af3137bb2e3509c8773eb3712c2d058de16693b420b4326a48923");
+    hex_append(pkt, "2075b30f92f19fbdad3768766d0b964c9f077eea86cfb459b211370537b5ded3e9be254973317226fb7a1a2ecafb0701572a8d658c687fb03fc19de82af77028244f23344c710f937f0cda773a1a8b695d85393a77c6612529c0");
+    hex_append(pkt, "b2d9afaaa4b0f9a48dac460ac101f3e13057a6d92fb11dcddac19aa6d0b234e80476e6cb88b5fc4208bce019bc469d5ea6b8cc93003a64d28582878202af1ccfef1b17a426535ab3b44d4906030f6454a76e36de4b6240f2b4d3");
+    hex_append(pkt, "15a21c270719b2b98d2b3763495dc9a34523c28af5d7a353f774c9eb1468f288f9b3d1a0dbed26fea48dce2d2c35671129365826f03cf06ace8459587f03222681cff27f9776f23c69cf2addcc9cb51aebe59e3518a125d2699b");
+    hex_append(pkt, "11cd0b2e7d60d53c4903d4eac611990b8f56b21194ab24ee872268a85d0a5ad5c69d73879b40795981a6c48c0105a46b9c8b4f2654979aaae945f6c367d3869a4f610a3740cd7aef035c06bbf10f2278b4280ca3925ad4a30427");
+    hex_append(pkt, "418ee24726e06024fcedddf07b7ccc0c7f6923c047cb4afd91663a6f27d280ca0e1a83e4a89ae960f22c578f82fc98032bb41b981a673f4c820521508c4b8696a50e25e3eece7c23a27eab58923ad7940605804722d386e79701");
+    hex_append(pkt, "8ac9737c98b6");
+}
+
+fn test_av1_decoder_grain_preserves_dpb_ref() {
+    // Keyframe packet derived from load_gop_0 with CICP (9/16/9, csp=2), render size (48x52),
+    // and active film grain (seed=0xA55A, 2 luma points, chroma_scaling_from_luma=true).
+    var pkt: u8[>..] = [];
+    hex_append(pkt, "12000a0e02000005157ffc4af910910094c0");
+    hex_append(pkt, "32fc0b1002005e00669782020810403e00d2ad1082875a84202013");
+    append_gop0_tiles(pkt);
+
+    kometa_video::av1_init(g_dec, g_work, g_rf, g_wm, g_lr);
+    assert(kometa_video::av1_decode_packet(g_dec, g_work, g_rf, g_wm, g_lr, pkt[..], g_frm) == kometa_video::VideoError.Ok);
+    assert(g_dec.last_shown && g_dec.frame_cnt == 1);
+    assert(g_frm.is_valid() && g_frm.keyframe);
+    assert(g_frm.width == 64 && g_frm.height == 64);
+    assert(g_frm.render_width == 48 && g_frm.render_height == 52);
+    assert(g_frm.color_space == kometa_video::ColorSpace.Bt2020);
+    assert(g_frm.color_primaries == 9);
+    assert(g_frm.transfer_chars == 16);
+    assert(g_frm.chroma_sample_pos == 2);
+
+    let slot = g_dec.ref_frame_map[0] as! i64;
+    assert(slot >= 0 && slot < kometa_video::AV1_POOL_SLOTS);
+    let sy = slot * g_work.slot_cap_y;
+    let suv = slot * g_work.slot_cap_uv;
+
+    // Stored DPB reference slot remains ungrained (matches clean load_gop_0 CRC32), while out has grain applied
+    let pool_crc = yuv420_crc32(
+        g_work.pool_y[..], sy, g_work.y_stride,
+        g_work.pool_u[..], suv, g_work.uv_stride,
+        g_work.pool_v[..], suv,
+        64, 64,
+    );
+    assert(pool_crc == 0xea0d5692);
+    assert(count_plane_diffs(g_frm.y_data[..], 0, g_frm.y_stride, g_work.pool_y[..], sy, g_work.y_stride, 64, 64) > 0);
+    assert(count_plane_diffs(g_frm.u_data[..], 0, g_frm.uv_stride, g_work.pool_u[..], suv, g_work.uv_stride, 32, 32) > 0);
+    assert(count_plane_diffs(g_frm.v_data[..], 0, g_frm.uv_stride, g_work.pool_v[..], suv, g_work.uv_stride, 32, 32) > 0);
+
+    let grained_crc = yuv420_crc32(
+        g_frm.y_data[..], 0, g_frm.y_stride,
+        g_frm.u_data[..], 0, g_frm.uv_stride,
+        g_frm.v_data[..], 0,
+        64, 64,
+    );
+    assert(grained_crc != pool_crc);
+
+    // show_existing_frame(idx=0) exports from the clean DPB slot and re-applies saved film grain
+    const SHOW_EX: u8[5] = [0x12, 0x00, 0x1a, 0x01, 0x88];
+    assert(kometa_video::av1_decode_packet(g_dec, g_work, g_rf, g_wm, g_lr, SHOW_EX[..], g_frm) == kometa_video::VideoError.Ok);
+    assert(g_dec.last_shown && g_dec.frame_cnt == 2);
+    assert(g_frm.width == 64 && g_frm.height == 64);
+    assert(g_frm.render_width == 48 && g_frm.render_height == 52);
+    assert(g_frm.color_space == kometa_video::ColorSpace.Bt2020);
+    assert(g_frm.color_primaries == 9);
+    assert(g_frm.transfer_chars == 16);
+    assert(g_frm.chroma_sample_pos == 2);
+
+    let pool_crc_after = yuv420_crc32(
+        g_work.pool_y[..], sy, g_work.y_stride,
+        g_work.pool_u[..], suv, g_work.uv_stride,
+        g_work.pool_v[..], suv,
+        64, 64,
+    );
+    assert(pool_crc_after == 0xea0d5692);
+
+    let shown_crc = yuv420_crc32(
+        g_frm.y_data[..], 0, g_frm.y_stride,
+        g_frm.u_data[..], 0, g_frm.uv_stride,
+        g_frm.v_data[..], 0,
+        64, 64,
+    );
+    assert(shown_crc == grained_crc);
+}
+
 fn main() {
     test_prng_and_gaussian_table();
     test_apply_grain_noop();
     test_ar_lags_seed_and_overlap();
     test_chroma_formats_and_clip();
     test_parse_gmv_and_grain();
+    test_av1_decoder_grain_preserves_dpb_ref();
     print("codec av1 grain tests ok\n");
 }

@@ -511,6 +511,54 @@ CASES: list[OracleCase] = [
         extra_args=["-threads", "1", "-cpu-used", "8", "-crf", "26", "-b:v", "0"],
         pix_fmt="gray",
     ),
+    # Wave 3A: AV1 film grain and 10-bit (main profile, alt-ref + loop restoration, film grain)
+    OracleCase(
+        name="av1_ivf_film_grain",
+        fmt="ivf",
+        codec="libaom-av1",
+        lavfi_src="testsrc2=s=128x96:rate=25",
+        width=128,
+        height=96,
+        frames=8,
+        extra_args=["-threads", "1", "-cpu-used", "8", "-crf", "28", "-b:v", "0", "-aom-params", "film-grain-test=1"],
+        pix_fmt="yuv420p",
+    ),
+    OracleCase(
+        name="av1_ivf_10bit",
+        fmt="ivf",
+        codec="libaom-av1",
+        lavfi_src="testsrc2=s=162x122:rate=25",
+        width=162,
+        height=122,
+        frames=8,
+        extra_args=["-threads", "1", "-cpu-used", "8", "-g", "4", "-crf", "26", "-b:v", "0"],
+        pix_fmt="yuv420p10le",
+    ),
+    OracleCase(
+        name="av1_ivf_10bit_altref_lr",
+        fmt="ivf",
+        codec="libaom-av1",
+        lavfi_src="mandelbrot=s=128x96:rate=25",
+        width=128,
+        height=96,
+        frames=10,
+        extra_args=[
+            "-threads", "1", "-cpu-used", "8", "-auto-alt-ref", "1", "-lag-in-frames", "6",
+            "-crf", "26", "-b:v", "0",
+        ],
+        pix_fmt="yuv420p10le",
+    ),
+    OracleCase(
+        name="av1_ivf_10bit_film_grain",
+        fmt="ivf",
+        codec="libaom-av1",
+        lavfi_src="testsrc2=s=128x96:rate=25",
+        width=128,
+        height=96,
+        frames=6,
+        extra_args=["-threads", "1", "-cpu-used", "8", "-crf", "26", "-b:v", "0", "-aom-params", "film-grain-test=1"],
+        pix_fmt="yuv420p10le",
+    ),
     # Wave 2: MKV container (H.264, VP9, AV1, audio track alongside H.264)
     OracleCase(
         name="h264_mkv_cabac_high",
@@ -675,16 +723,17 @@ def find_first_diff(got: bytes, ref: bytes, w: int, h: int, pix_fmt: str) -> str
                 r, c = px // w, px % w
                 return f"frame={fidx} RGBA({r},{c}) ch={ch} got={got[i]} ref={ref[i]}"
         return f"length mismatch got={len(got)} ref={len(ref)}"
-    if pix_fmt in ("gray", "gray8"):
+    if pix_fmt in ("gray", "gray8", "gray10le"):
         cw, ch = 0, 0
-    elif pix_fmt == "yuv444p":
+    elif pix_fmt in ("yuv444p", "yuv444p10le"):
         cw, ch = w, h
-    elif pix_fmt == "yuv422p":
+    elif pix_fmt in ("yuv422p", "yuv422p10le"):
         cw, ch = (w + 1) // 2, h
     else:
         cw, ch = (w + 1) // 2, (h + 1) // 2
-    y_sz = w * h
-    uv_sz = cw * ch
+    bps = 2 if pix_fmt.endswith("10le") else 1
+    y_sz = w * h * bps
+    uv_sz = cw * ch * bps
     frame_sz = y_sz + 2 * uv_sz
     if frame_sz == 0:
         return f"empty frame dimensions w={w} h={h} pix_fmt={pix_fmt}"
@@ -694,16 +743,27 @@ def find_first_diff(got: bytes, ref: bytes, w: int, h: int, pix_fmt: str) -> str
             fidx = i // frame_sz
             rem = i % frame_sz
             if rem < y_sz:
-                plane, r, c = "Y", rem // w, rem % w
+                sample_off = rem // bps
+                plane, r, c = "Y", sample_off // w, sample_off % w
             elif uv_sz > 0 and rem < y_sz + uv_sz:
-                off = rem - y_sz
-                plane, r, c = "U", off // cw, off % cw
+                sample_off = (rem - y_sz) // bps
+                plane, r, c = "U", sample_off // cw, sample_off % cw
             elif uv_sz > 0:
-                off = rem - y_sz - uv_sz
-                plane, r, c = "V", off // cw, off % cw
+                sample_off = (rem - y_sz - uv_sz) // bps
+                plane, r, c = "V", sample_off // cw, sample_off % cw
             else:
-                plane, r, c = "Y", rem // w, rem % w
-            return f"frame={fidx} {plane}({r},{c}) got={got[i]} ref={ref[i]}"
+                sample_off = rem // bps
+                plane, r, c = "Y", sample_off // w, sample_off % w
+            if bps == 2:
+                s_idx = (i // 2) * 2
+                if s_idx + 1 < limit:
+                    got_val = int.from_bytes(got[s_idx : s_idx + 2], "little")
+                    ref_val = int.from_bytes(ref[s_idx : s_idx + 2], "little")
+                else:
+                    got_val, ref_val = got[i], ref[i]
+            else:
+                got_val, ref_val = got[i], ref[i]
+            return f"frame={fidx} {plane}({r},{c}) got={got_val} ref={ref_val}"
     return f"length mismatch got={len(got)} ref={len(ref)}"
 
 

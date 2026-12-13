@@ -124,6 +124,10 @@ fn av1_fill_u8(buf: u8[:], off: i64, cnt: i64, val: u8) {
     for i in cnt { buf[off + i] = val; }
 }
 
+fn av1_fill_u16(buf: u16[:], off: i64, cnt: i64, val: u16) {
+    for i in cnt { buf[off + i] = val; }
+}
+
 fn av1_fill_i8(buf: i8[:], off: i64, cnt: i64, val: i8) {
     for i in cnt { buf[off + i] = val; }
 }
@@ -460,8 +464,9 @@ fn av1_ctx_lo(levels: const u8[:], off: i64, tx_class: i32, hi_mag: i32&, lo_off
     return offset + (if mag > 512 { 4 } else { (mag + 64) >> 7 });
 }
 
-fn av1_init_quant_tables(hdr: const Av1FrameHeader&, qidx: i32, dq: u16[:]) {
-    let n_seg: i64 = if hdr.seg.enabled { 8 } else { 1 };
+fn av1_init_quant_tables_bd(hdr: const Av1FrameHeader&, qidx: i32, bd: i32, dq: u16[:]) {
+    let tbl:   const u16[:] = if bd == 10 { AV1_DQ_TBL_10[..] } else { AV1_DQ_TBL_8[..] };
+    let n_seg: i64          = if hdr.seg.enabled { 8 } else { 1 };
     for i in n_seg {
         let yac = if hdr.seg.enabled { iclip(qidx + hdr.seg.seg_data.d[i].delta_q, 0, 255) } else { qidx };
         let ydc = iclip(yac + hdr.quant.ydc_delta, 0, 255);
@@ -469,12 +474,12 @@ fn av1_init_quant_tables(hdr: const Av1FrameHeader&, qidx: i32, dq: u16[:]) {
         let uac = iclip(yac + hdr.quant.uac_delta, 0, 255);
         let vdc = iclip(yac + hdr.quant.vdc_delta, 0, 255);
         let vac = iclip(yac + hdr.quant.vac_delta, 0, 255);
-        dq[i * 6 + 0] = AV1_DQ_TBL_8[ydc * 2];
-        dq[i * 6 + 1] = AV1_DQ_TBL_8[yac * 2 + 1];
-        dq[i * 6 + 2] = AV1_DQ_TBL_8[udc * 2];
-        dq[i * 6 + 3] = AV1_DQ_TBL_8[uac * 2 + 1];
-        dq[i * 6 + 4] = AV1_DQ_TBL_8[vdc * 2];
-        dq[i * 6 + 5] = AV1_DQ_TBL_8[vac * 2 + 1];
+        dq[i * 6 + 0] = tbl[ydc * 2];
+        dq[i * 6 + 1] = tbl[yac * 2 + 1];
+        dq[i * 6 + 2] = tbl[udc * 2];
+        dq[i * 6 + 3] = tbl[uac * 2 + 1];
+        dq[i * 6 + 4] = tbl[vdc * 2];
+        dq[i * 6 + 5] = tbl[vac * 2 + 1];
     }
 }
 
@@ -547,17 +552,24 @@ root struct Av1TileWork {
     wmask:           u8[1024]            = [0; 1024],
     ii_mask:         u8[1024]            = [0; 1024],
     lap:             u8[4096]            = [0; 4096],
+    lap16:           u16[4096]           = [0; 4096],
     emu:             u8[>..]             = [],
+    emu16:           u16[>..]            = [],
     levels:          u8[1280]            = [0; 1280],
     edge_buf:        u8[512]             = [0; 512],
+    edge_buf16:      u16[512]            = [0; 512],
     ii_tmp:          u8[1024]            = [0; 1024],
+    ii_tmp16:        u16[1024]           = [0; 1024],
     ac:              i16[1024]           = [0; 1024],
     pal:             u8[24]              = [0; 24],
+    pal16:           u16[24]             = [0; 24],
     pal_idx_y:       u8[2048]            = [0; 2048],
     pal_idx_uv:      u8[2048]            = [0; 2048],
     pal_tmp:         u8[4096]            = [0; 4096],
+    pal_tmp16:       u16[4096]           = [0; 4096],
     txtp_map:        u8[1024]            = [0; 1024],
     al_pal:          u8[1536]            = [0; 1536], // [2=al][32=pos][3=pl][8]
+    al_pal16:        u16[1536]           = [0; 1536], // [2=al][32=pos][3=pl][8]
     pal_sz_uv:       u8[64]              = [0; 64],
     warpmv:          Av1WarpedParams     = Av1WarpedParams {},
     tl_4x4_filter:   i32                 = 0,
@@ -575,6 +587,7 @@ root struct Av1TileWork {
     sbh:             i32                 = 0,
     sr_sb128w:       i32                 = 0,
     b4_stride:       i64                 = 0,
+    bd:              i32                 = 8,
     ss_hor:          i32                 = 1,
     ss_ver:          i32                 = 1,
     has_chroma:      bool                = true,
@@ -600,12 +613,21 @@ root struct Av1TileWork {
     pool_y:          u8[>..]             = [],
     pool_u:          u8[>..]             = [],
     pool_v:          u8[>..]             = [],
+    pool_y16:        u16[>..]            = [],
+    pool_u16:        u16[>..]            = [],
+    pool_v16:        u16[>..]            = [],
     post_lf_y:       u8[>..]             = [],
     post_lf_u:       u8[>..]             = [],
     post_lf_v:       u8[>..]             = [],
+    post_lf_y16:     u16[>..]            = [],
+    post_lf_u16:     u16[>..]            = [],
+    post_lf_v16:     u16[>..]            = [],
     pre_lr_y:        u8[>..]             = [],
     pre_lr_u:        u8[>..]             = [],
     pre_lr_v:        u8[>..]             = [],
+    pre_lr_y16:      u16[>..]            = [],
+    pre_lr_u16:      u16[>..]            = [],
+    pre_lr_v16:      u16[>..]            = [],
     ts:              Av1TileState[>..]   = [],
     a_ctx:           Av1BlockCtx[>..]    = [],
     l_ctx:           Av1BlockCtx         = Av1BlockCtx {},
@@ -635,6 +657,7 @@ fn av1_work_init(w: Av1TileWork&) {
     w.mc_mid.resize(136 * 128, 0);
     w.seg_mask.resize(16384, 0);
     w.emu.resize(320 * 272, 0);
+    w.emu16.resize(320 * 272, 0);
     w.slot_cdf.resize(AV1_POOL_SLOTS, Av1CdfContext {});
     w.inited = true;
 }

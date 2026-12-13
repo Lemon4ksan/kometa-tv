@@ -588,7 +588,7 @@ fn av1_read_delta_q_lf(w: const Av1TileWork&, ts: Av1TileState&, seq: const Av1S
     if ts.last_qidx == hdr.quant.yac {
         ts.use_frame_dq = true;
     } else if ts.last_qidx != prev_q {
-        av1_init_quant_tables(hdr, ts.last_qidx, ts.dq_sb[..]);
+        av1_init_quant_tables_bd(hdr, ts.last_qidx, w.bd, ts.dq_sb[..]);
         ts.use_frame_dq = false;
     }
     if ts.last_dlf_u32 == 0 {
@@ -2111,16 +2111,17 @@ fn av1_decode_tile(
     pkt:  const u8[:],
 ) -> bool {
     let tile_bytes = pkt[ts.data_start..ts.data_end];
-    let is_key_or_intra = hdr.frame_type == AV1_FRAME_KEY || hdr.frame_type == AV1_FRAME_INTRA;
-    let c0 = hdr.tiling.col_start_sb[ts.col] >> (if seq.sb128 { 0 } else { 1 });
-    let c1 = (hdr.tiling.col_start_sb[ts.col + 1] + (if seq.sb128 { 0 } else { 1 })) >> (if seq.sb128 { 0 } else { 1 });
-    for c in c0..imin(c1, w.sb128w) {
-        av1_reset_block_ctx(w.a_ctx[(ts.row as! i64) * w.sb128w + c], is_key_or_intra);
+    var cur_by = ts.row_start;
+    while cur_by < ts.row_end {
+        w.by = cur_by;
+        if hdr.use_ref_frame_mvs {
+            av1_refmvs_load_tmvs(rf, ts.col_start >> 1, ts.col_end >> 1, w.by >> 1, (w.by + w.sb_step) >> 1);
+        }
+        let err = av1_decode_tile_sbrow(w, ts, rf, wm, seq, hdr, refs, tile_bytes);
+        w.by = 0;
+        if err { return true; }
+        cur_by += w.sb_step;
     }
-    w.by = ts.row_start;
-    while w.by < ts.row_end {
-        if av1_decode_tile_sbrow(w, ts, rf, wm, seq, hdr, refs, tile_bytes) { return true; }
-        w.by += w.sb_step;
-    }
+    w.by = 0;
     return false;
 }

@@ -718,8 +718,10 @@ fn av1_grain_apply_uv_block(
     let xstart: i32 = if ctx.overlap && has_lft { (2 as i32) >> shx } else { 0 };
     let ystart: i32 = if ctx.overlap && has_top { (2 as i32) >> shy } else { 0 };
     let sh = (ctx.bd - 8) as! u32;
-    let uv_off_sh: i32 = uv_offset << sh;
-    let peak:      i32 = ((1 as i32) << (ctx.bd as! u32)) - 1;
+    let eff_mult:      i32 = mult - 128;
+    let eff_luma_mult: i32 = luma_mult - 128;
+    let uv_off_sh:     i32 = (uv_offset - 256) << sh;
+    let peak:          i32 = ((1 as i32) << (ctx.bd as! u32)) - 1;
     for y in bh {
         let cy64: i64 = y0 + y;
         let row_off = cy64 * ctx.uv_stride + x0_64 * ctx.pb;
@@ -728,7 +730,7 @@ fn av1_grain_apply_uv_block(
             let off = row_off + x64 * ctx.pb;
             av1_grain_apply_uv_px(
                 uv_data, y_data, ctx, uv_lut, sc_uv, offs, ss_x, ss_y,
-                off, x, y, x0 + x, y0 + y, xstart, ystart, mult, luma_mult, uv_off_sh, peak, from_luma,
+                off, x, y, x0 + x, y0 + y, xstart, ystart, eff_mult, eff_luma_mult, uv_off_sh, peak, from_luma,
             );
         }
     }

@@ -40,6 +40,7 @@ fn append_plane_bytes(
     h:        i64,
 ) -> bool {
     guard w >= 0 && h >= 0 && stride >= 0 else { return false; }
+    if w == 0 || h == 0 { return true; }
     g_out.clear();
     for r in h {
         let off = r * stride;
@@ -51,14 +52,19 @@ fn append_plane_bytes(
 }
 
 fn emit_frame_yuv(out_path: const u8[:], f: const kometa_video::VideoFrame&) -> bool {
-    if !append_plane_bytes(out_path, f.y_data[..], f.y_stride, f.width, f.height) {
+    let bps: i64 = if kometa_video::is_10bit_format(f.format) { 2 } else { 1 };
+    if !append_plane_bytes(out_path, f.y_data[..], f.y_stride, f.width * bps, f.height) {
         return false;
     }
-    if !append_plane_bytes(out_path, f.u_data[..], f.uv_stride, f.chroma_width, f.chroma_height) {
+    if kometa_video::is_gray_format(f.format) { return true; }
+    guard f.u_data.len > 0 && f.v_data.len > 0 else { return false; }
+    if !append_plane_bytes(
+        out_path, f.u_data[..], f.uv_stride, f.chroma_width * bps, f.chroma_height,
+    ) {
         return false;
     }
     return append_plane_bytes(
-        out_path, f.v_data[..], f.uv_stride, f.chroma_width, f.chroma_height,
+        out_path, f.v_data[..], f.uv_stride, f.chroma_width * bps, f.chroma_height,
     );
 }
 

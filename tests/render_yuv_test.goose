@@ -666,6 +666,7 @@ fn check_case10_all_orders(
 fn test_10bit_meta_and_helpers() {
     var f = kometa_video::VideoFrame { .. };
     assert(f.bit_depth == 8);
+    assert(f.render_width == 0 && f.render_height == 0);
     assert(f.color_primaries == 2);
     assert(f.transfer_chars == 2);
     assert(f.chroma_sample_pos == 0);
@@ -699,6 +700,7 @@ fn test_10bit_meta_and_helpers() {
         f, 3, 3, kometa_video::PixelFormat.Yuv420p10le, kometa_video::ColorSpace.Bt709, kometa_video::ColorRange.Limited,
     ).ok());
     assert(f.is_valid());
+    assert(f.render_width == 3 && f.render_height == 3);
     assert(f.bit_depth == 10);
     assert(f.chroma_width == 2 && f.chroma_height == 2);
     assert(f.y_stride == 16 && f.uv_stride == 16);
@@ -717,6 +719,7 @@ fn test_10bit_meta_and_helpers() {
 
     f.reset();
     assert(!f.is_valid());
+    assert(f.render_width == 0 && f.render_height == 0);
     assert(f.bit_depth == 8);
     assert(f.color_primaries == 2);
     assert(f.transfer_chars == 2);
@@ -726,6 +729,7 @@ fn test_10bit_meta_and_helpers() {
         f, 5, 3, kometa_video::PixelFormat.Gray10le, kometa_video::ColorSpace.Bt2020, kometa_video::ColorRange.Full,
     ).ok());
     assert(f.is_valid());
+    assert(f.render_width == 5 && f.render_height == 3);
     assert(f.bit_depth == 10);
     assert(f.y_stride == 16 && f.uv_stride == 0);
     assert(f.u_data.len == 0 && f.v_data.len == 0);

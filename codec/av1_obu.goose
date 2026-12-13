@@ -285,32 +285,80 @@ fn av1_tile_log2(sz: i32, tgt: i32) -> i32 {
     return k;
 }
 
-fn av1_parse_obu_header(src: const u8[:], start: i64) -> Av1ObuHeader {
+// Parses an AV1 OBU header within `src[start..end]`, clamping `has_length == false` to `end`.
+fn av1_parse_obu_header_in(src: const u8[:], start: i64, end: i64) -> Av1ObuHeader {
     var h = Av1ObuHeader {};
-    guard start >= 0 && start < src.len else { return h; }
+    guard start >= 0 && end <= src.len && start < end else { return h; }
     var pos = start;
     let b0 = src[pos];
     pos += 1;
+    guard (b0 & 0x80) == 0 else { return h; }
     h.obu_type = (b0 >> 3) & 0x0f;
     h.has_extension = (b0 & 0x04) != 0;
     h.has_length = (b0 & 0x02) != 0;
     if h.has_extension {
-        guard pos < src.len else { return h; }
+        guard pos < end else { return h; }
         let ext = src[pos];
         pos += 1;
         h.temporal_id = (ext >> 5) & 0x07;
         h.spatial_id = (ext >> 3) & 0x03;
     }
-    var payload_end = src.len;
+    var payload_end = end;
     if h.has_length {
-        let len, ok_leb = av1_read_leb128(src, pos);
-        guard ok_leb && pos + (len as! i64) <= src.len else { return h; }
-        payload_end = pos + (len as! i64);
+        let len, ok_leb = av1_read_leb128(src[0..end], pos);
+        let len_i64 = len as! i64;
+        guard ok_leb && len_i64 >= 0 && len_i64 <= end - pos else { return h; }
+        payload_end = pos + len_i64;
     }
     h.payload_start = pos;
     h.payload_end = payload_end;
     h.ok = true;
     return h;
+}
+
+// Parses an AV1 OBU header starting at `start` within `src`.
+fn av1_parse_obu_header(src: const u8[:], start: i64) -> Av1ObuHeader {
+    return av1_parse_obu_header_in(src, start, src.len);
+}
+
+// Reads an Annex-B LEB128 size-delimited span `[span_start, span_end)` within `[pos, end)`.
+// Advances `pos` to `span_end` on success.
+fn av1_next_annexb_span(src: const u8[:], pos: i64&, end: i64) -> i64, i64, bool {
+    guard pos >= 0 && end <= src.len && pos < end else { return 0, 0, false; }
+    var p = pos;
+    let sz_u64, ok_leb = av1_read_leb128(src[0..end], p);
+    guard ok_leb && sz_u64 > 0 else { return 0, 0, false; }
+    let sz = sz_u64 as! i64;
+    guard p <= end && sz <= end - p else { return 0, 0, false; }
+    let span_end = p + sz;
+    pos = span_end;
+    return p, span_end, true;
+}
+
+// Reads the next Annex-B temporal_unit_size span `(tu_start, tu_end, ok)` at `pos`.
+// Advances `pos` to `tu_end` on success.
+fn av1_parse_annexb_tu_size(src: const u8[:], pos: i64&) -> i64, i64, bool {
+    return av1_next_annexb_span(src, pos, src.len);
+}
+
+// Reads the next Annex-B frame_unit_size span `(frame_start, frame_end, ok)` within `[pos, tu_end)`.
+// Advances `pos` to `frame_end` on success.
+fn av1_next_annexb_frame(src: const u8[:], pos: i64&, tu_end: i64) -> i64, i64, bool {
+    return av1_next_annexb_span(src, pos, tu_end);
+}
+
+// Reads the next Annex-B OBU (`obu_length` LEB128 + `obu_header`) within `[pos, frame_end)`.
+// Supports `has_length == false` inside Annex-B OBUs and advances `pos` to `obu_end` on success.
+fn av1_next_annexb_obu(src: const u8[:], pos: i64&, frame_end: i64) -> Av1ObuHeader {
+    var p = pos;
+    let obu_start, obu_end, ok_span = av1_next_annexb_span(src, p, frame_end);
+    guard ok_span && p <= frame_end else { return Av1ObuHeader {}; }
+    let obu = av1_parse_obu_header_in(src, obu_start, obu_end);
+    guard obu.ok && obu.payload_start <= obu.payload_end && obu.payload_end <= obu_end else {
+        return Av1ObuHeader {};
+    }
+    pos = obu_end;
+    return obu;
 }
 
 fn av1_skip_timing_model(seq: Av1SequenceHeader&, br: Av1BitReader&, src: const u8[:]) -> bool {

@@ -205,6 +205,7 @@ fn av1_dequant_val(
     sign:     i32,
     qm_val:   i32,
     use_qm:   bool,
+    bd:       i32,
 ) -> i32, i32 {
     var tok = tok_in;
     var base = dq_base;
@@ -212,8 +213,9 @@ fn av1_dequant_val(
     var dq: i32 = 0;
     if tok == 15 {
         tok = (av1_read_golomb(ts.msac, src) + 15) & 0xfffff;
-        dq = ((base * tok) & 0xffffff) >> dq_shift;
-        dq = imin(dq, 32767 + sign);
+        let coef_mx: i32 = (1 << (7 + bd)) - 1;
+        dq = ((((base as! i64) * tok) & 0xffffff) >> dq_shift) as! i32;
+        dq = imin(dq, coef_mx + sign);
     } else {
         dq = (base * tok) >> dq_shift;
     }
@@ -239,7 +241,7 @@ fn av1_dequant_ac_list(
         let sign = av1_msac_decode_bool_equi(ts.msac, src);
         let rc_tok = w.cf[rc];
         let qm_v = if use_qm { av1_qm_weight(qm_lvl, is_uv, tx, rc) } else { 32 };
-        let val, tok = av1_dequant_val(ts, src, rc_tok >> 11, ac_dq, dq_shift, sign, qm_v, use_qm);
+        let val, tok = av1_dequant_val(ts, src, rc_tok >> 11, ac_dq, dq_shift, sign, qm_v, use_qm, w.bd);
         cul += tok;
         w.cf[rc] = val;
         rc = rc_tok & 0x3ff;
@@ -313,7 +315,7 @@ fn av1_dequant_coefs(
         let dcs = av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.m_dc_sign[(cflag * 3 + sctx_dc) * 2..]);
         dc_sign_lvl = (dcs - 1) & 0x80;
         let qm0 = if use_qm { av1_qm_weight(qm_lvl, cflag as! i32, tx, 0) } else { 32 };
-        let dc_val, dtok = av1_dequant_val(ts, src, dc_tok, dq_tbl[dq_base], dq_shift, dcs, qm0, use_qm);
+        let dc_val, dtok = av1_dequant_val(ts, src, dc_tok, dq_tbl[dq_base], dq_shift, dcs, qm0, use_qm, w.bd);
         cul = dtok;
         w.cf[0] = dc_val;
     }
@@ -447,20 +449,122 @@ fn av1_pal_parse_new(
     av1_pal_merge_used(w.pal[..], poff, pal_sz, n_used, used);
 }
 
+fn av1_pal_push_unique_u16(cache: u16[:], n: i32&, val: u16) {
+    if n == 0 || cache[n - 1] != val {
+        cache[n] = val;
+        n += 1;
+    }
+}
+
+fn av1_pal_collect_cache_u16(
+    w:      const Av1TileWork&,
+    pl:     i64,
+    l_cnt0: i32,
+    a_cnt0: i32,
+    bx4:    i32,
+    by4:    i32,
+    cache:  u16[:],
+) -> i32 {
+    let l_off = av1_alpal_off(1, by4, pl);
+    let a_off = av1_alpal_off(0, bx4, pl);
+    var li: i64 = 0; var lc = l_cnt0;
+    var ai: i64 = 0; var ac = a_cnt0;
+    var n:  i32 = 0;
+    while lc > 0 && ac > 0 {
+        let lv = w.al_pal16[l_off + li];
+        let av = w.al_pal16[a_off + ai];
+        if lv <= av { li += 1; lc -= 1; }
+        if av <= lv { ai += 1; ac -= 1; }
+        av1_pal_push_unique_u16(cache, n, if lv <= av { lv } else { av });
+    }
+    while lc > 0 { av1_pal_push_unique_u16(cache, n, w.al_pal16[l_off + li]); li += 1; lc -= 1; }
+    while ac > 0 { av1_pal_push_unique_u16(cache, n, w.al_pal16[a_off + ai]); ai += 1; ac -= 1; }
+    return n;
+}
+
+fn av1_pal_merge_used_u16(pal: u16[:], poff: i64, pal_sz: i32, n_used: i32, used: const u16[:]) {
+    var nu: i32 = 0; var nm: i32 = n_used;
+    for k in 0..pal_sz {
+        if nu < n_used && (nm >= pal_sz || used[nu] <= pal[poff + nm]) {
+            pal[poff + k] = used[nu]; nu += 1;
+        } else {
+            pal[poff + k] = pal[poff + nm]; nm += 1;
+        }
+    }
+}
+
+fn av1_pal_parse_new_u16(
+    w:      Av1TileWork&,
+    ts:     Av1TileState&,
+    src:    const u8[:],
+    poff:   i64,
+    pal_sz: i32,
+    n_used: i32,
+    pl:     i64,
+    used:   const u16[:],
+) {
+    let b_len = w.bd;
+    let max_val: i32 = (1 << b_len) - 1;
+    var i = n_used;
+    var prev = av1_msac_decode_bools(ts.msac, src, b_len);
+    w.pal16[poff + i] = prev as! u16;
+    i += 1;
+    if i < pal_sz {
+        var bits: i32 = b_len - 3 + av1_msac_decode_bools(ts.msac, src, 2);
+        let step_min: i32 = if pl == 0 { 1 } else { 0 };
+        while i < pal_sz {
+            let delta = av1_msac_decode_bools(ts.msac, src, bits);
+            prev = imin(prev + delta + step_min, max_val);
+            w.pal16[poff + i] = prev as! u16;
+            i += 1;
+            if prev + step_min >= max_val {
+                while i < pal_sz { w.pal16[poff + i] = max_val as! u16; i += 1; }
+                break;
+            }
+            let rem = max_val - prev - step_min;
+            bits = imin(bits, 1 + (floor_log2_u64(rem as! u64) as! i32));
+        }
+    }
+    av1_pal_merge_used_u16(w.pal16[..], poff, pal_sz, n_used, used);
+}
+
+fn av1_read_pal_plane_u16(
+    w:     Av1TileWork&, ts: Av1TileState&, src: const u8[:], pal_sz: i32,
+    l_cnt: i32, a_cnt: i32, pl: i64, bx4: i32, by4: i32, poff: i64,
+) {
+    var cache: u16[16] = [0; 16];
+    var used:  u16[8]  = [0; 8];
+    let n_cache = av1_pal_collect_cache_u16(w, pl, l_cnt, a_cnt, bx4, by4, cache[..]);
+    var n_used: i32 = 0;
+    for n in 0..n_cache {
+        if n_used >= pal_sz { break; }
+        if av1_msac_decode_bool_equi(ts.msac, src) != 0 { used[n_used] = cache[n]; n_used += 1; }
+    }
+    if n_used < pal_sz {
+        av1_pal_parse_new_u16(w, ts, src, poff, pal_sz, n_used, pl, used[..]);
+        return;
+    }
+    for k in 0..n_used { w.pal16[poff + k] = used[k]; }
+}
+
 fn av1_read_pal_plane(w: Av1TileWork&, ts: Av1TileState&, src: const u8[:], b: Av1Block&, a_ctx: const Av1BlockCtx&, pl: i64, sz_ctx: i64, bx4: i32, by4: i32) {
     let pal_sz = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_pal_sz[(pl * 7 + sz_ctx) * 8..], 6) + 2;
     b.pal_sz[pl] = pal_sz;
-    var cache: u8[16] = [0; 16];
-    var used:  u8[8]  = [0; 8];
     let l_cnt: i32 = if pl != 0 { w.pal_sz_uv[32 + by4] } else { w.l_ctx.pal_sz[by4] };
     let a_cnt: i32 = if (by4 & 15) == 0 { 0 } else if pl != 0 { w.pal_sz_uv[bx4] } else { a_ctx.pal_sz[bx4] };
+    let poff = pl * 8;
+    if w.bd > 8 {
+        av1_read_pal_plane_u16(w, ts, src, pal_sz, l_cnt, a_cnt, pl, bx4, by4, poff);
+        return;
+    }
+    var cache: u8[16] = [0; 16];
+    var used:  u8[8]  = [0; 8];
     let n_cache = av1_pal_collect_cache(w, pl, l_cnt, a_cnt, bx4, by4, cache[..]);
     var n_used: i32 = 0;
     for n in 0..n_cache {
         if n_used >= pal_sz { break; }
         if av1_msac_decode_bool_equi(ts.msac, src) != 0 { used[n_used] = cache[n]; n_used += 1; }
     }
-    let poff = pl * 8;
     if n_used < pal_sz {
         av1_pal_parse_new(w, ts, src, poff, pal_sz, n_used, pl, used[..]);
         return;
@@ -468,36 +572,56 @@ fn av1_read_pal_plane(w: Av1TileWork&, ts: Av1TileState&, src: const u8[:], b: A
     for k in 0..n_used { w.pal[poff + k] = used[k]; }
 }
 
+fn av1_pal_set_v(w: Av1TileWork&, idx: i32, val: i32) {
+    let off = 16 + (idx & 7);
+    if w.bd > 8 { w.pal16[off] = val as! u16; } else { w.pal[off] = val as! u8; }
+}
+
+fn av1_read_pal_v_delta(w: Av1TileWork&, ts: Av1TileState&, src: const u8[:], psz: i32) {
+    let b_len = w.bd;
+    let max_val: i32 = (1 << b_len) - 1;
+    let bits = b_len - 4 + av1_msac_decode_bools(ts.msac, src, 2);
+    var prev = av1_msac_decode_bools(ts.msac, src, b_len);
+    av1_pal_set_v(w, 0, prev);
+    for i in 1..psz {
+        var delta = av1_msac_decode_bools(ts.msac, src, bits);
+        if delta != 0 && av1_msac_decode_bool_equi(ts.msac, src) != 0 { delta = -delta; }
+        prev = (prev + delta) & max_val;
+        av1_pal_set_v(w, i, prev);
+    }
+}
+
 fn av1_read_pal_uv(w: Av1TileWork&, ts: Av1TileState&, src: const u8[:], b: Av1Block&, a_ctx: const Av1BlockCtx&, sz_ctx: i64, bx4: i32, by4: i32) {
     av1_read_pal_plane(w, ts, src, b, a_ctx, 1, sz_ctx, bx4, by4);
     let psz = b.pal_sz[1];
     if av1_msac_decode_bool_equi(ts.msac, src) != 0 {
-        let bits = 4 + av1_msac_decode_bools(ts.msac, src, 2);
-        var prev = av1_msac_decode_bools(ts.msac, src, 8);
-        w.pal[16] = prev as! u8;
-        for i in 1..psz {
-            var delta = av1_msac_decode_bools(ts.msac, src, bits);
-            if delta != 0 {
-                if av1_msac_decode_bool_equi(ts.msac, src) != 0 { delta = -delta; }
-            }
-            prev = (prev + delta) & 255;
-            w.pal[16 + i] = prev as! u8;
-        }
+        av1_read_pal_v_delta(w, ts, src, psz);
         return;
     }
-    for i in 0..psz { w.pal[16 + i] = av1_msac_decode_bools(ts.msac, src, 8) as! u8; }
+    let b_len = w.bd;
+    for i in 0..psz {
+        av1_pal_set_v(w, i, av1_msac_decode_bools(ts.msac, src, b_len));
+    }
+}
+
+fn av1_copy_pal_entry(w: Av1TileWork&, dst_off: i64, poff: i64) {
+    if w.bd > 8 {
+        for k in 8 { w.al_pal16[dst_off + k] = w.pal16[poff + k]; }
+        return;
+    }
+    for k in 8 { w.al_pal[dst_off + k] = w.pal[poff + k]; }
+}
+
+fn av1_copy_pal_dir(w: Av1TileWork&, dir: i64, start: i32, cnt: i32, pl: i64, poff: i64) {
+    for i in 0..cnt {
+        av1_copy_pal_entry(w, av1_alpal_off(dir, start + i, pl), poff);
+    }
 }
 
 fn av1_copy_pal_block(w: Av1TileWork&, pl: i64, bx4: i32, by4: i32, bw4: i32, bh4: i32) {
     let poff = pl * 8;
-    for x in 0..bw4 {
-        let a_off = av1_alpal_off(0, bx4 + x, pl);
-        for k in 8 { w.al_pal[a_off + k] = w.pal[poff + k]; }
-    }
-    for y in 0..bh4 {
-        let l_off = av1_alpal_off(1, by4 + y, pl);
-        for k in 8 { w.al_pal[l_off + k] = w.pal[poff + k]; }
-    }
+    av1_copy_pal_dir(w, 0, bx4, bw4, pl, poff);
+    av1_copy_pal_dir(w, 1, by4, bh4, pl, poff);
 }
 
 fn av1_pal_order(tp: i64, l: i64, tl: i64) -> u32 {
@@ -591,6 +715,48 @@ fn av1_read_pal_indices(w: Av1TileWork&, ts: Av1TileState&, src: const u8[:], ds
     }
 }
 
+fn av1_intra_pred_y_bd(
+    w:       Av1TileWork&,
+    ts:      const Av1TileState&,
+    seq:     const Av1SequenceHeader&,
+    hdr:     const Av1FrameHeader&,
+    b:       const Av1Block&,
+    dst_off: i64,
+    tx_tr:   bool,
+    tx_bl:   bool,
+    is_sm:   bool,
+    tw:      i32,
+    th:      i32,
+) {
+    let max_w = hdr.width[0] - w.bx * 4;
+    let max_h = hdr.height - w.by * 4;
+    if w.bd > 8 {
+        let y_buf = w.pool_y16[..];
+        let m, ang = av1_prepare_intra_edges_u16(
+            y_buf, dst_off, w.y_stride, false, y_buf, 0,
+            w.bx, w.by, ts.col_end, ts.row_end, tw, th,
+            w.bx > ts.col_start, w.by > ts.row_start, tx_tr, tx_bl, seq.intra_edge_filter, b.y_mode, b.y_angle, w.edge_buf16[..], w.bd,
+        );
+        av1_intra_pred_u16(y_buf, dst_off, w.y_stride, w.edge_buf16[..], tw * 4, th * 4, max_w, max_h, m, ang, is_sm, seq.intra_edge_filter, w.bd);
+        return;
+    }
+    let y_buf = w.pool_y[..];
+    let m, ang = av1_prepare_intra_edges(
+        y_buf, dst_off, w.y_stride, false, y_buf, 0,
+        w.bx, w.by, ts.col_end, ts.row_end, tw, th,
+        w.bx > ts.col_start, w.by > ts.row_start, tx_tr, tx_bl, seq.intra_edge_filter, b.y_mode, b.y_angle, w.edge_buf[..],
+    );
+    av1_intra_pred(y_buf, dst_off, w.y_stride, w.edge_buf[..], tw * 4, th * 4, max_w, max_h, m, ang, is_sm, seq.intra_edge_filter);
+}
+
+fn av1_inv_txfm_add_y(w: Av1TileWork&, dst_off: i64, eob: i32, tx: i32, txtp: i32) {
+    if w.bd > 8 {
+        av1_inv_txfm_add_u16(w.pool_y16[..], dst_off, w.y_stride, w.cf[..], eob, tx, txtp, w.last_col_lut, w.tmp_tx[..], w.bd);
+        return;
+    }
+    av1_inv_txfm_add(w.pool_y[..], dst_off, w.y_stride, w.cf[..], eob, tx, txtp, w.last_col_lut, w.tmp_tx[..]);
+}
+
 fn av1_recon_intra_y_tx(
     w:         Av1TileWork&,
     ts:        Av1TileState&,
@@ -614,36 +780,31 @@ fn av1_recon_intra_y_tx(
     th:        i32,
 ) {
     let dst_off = w.cur_slot * w.slot_cap_y + ((w.by as! i64) * 4) * w.y_stride + ((w.bx as! i64) * 4);
-    let y_buf = w.pool_y[..];
     if b.pal_sz[0] == 0 {
         let tx_tr = !((y > init_y || !sb_has_tr) && (x + tw >= sub_w4));
         let tx_bl = !(x > init_x || (!sb_has_bl && y + th >= sub_h4));
-        let m, ang = av1_prepare_intra_edges(
-            y_buf, dst_off, w.y_stride, false, y_buf, 0,
-            w.bx, w.by, ts.col_end, ts.row_end, tw, th,
-            w.bx > ts.col_start, w.by > ts.row_start, tx_tr, tx_bl, seq.intra_edge_filter, b.y_mode, b.y_angle, w.edge_buf[..],
-        );
-        let max_w = hdr.width[0] - w.bx * 4;
-        let max_h = hdr.height - w.by * 4;
-        av1_intra_pred(
-            y_buf, dst_off, w.y_stride, w.edge_buf[..],
-            tw * 4, th * 4, max_w, max_h,
-            m, ang, is_sm, seq.intra_edge_filter,
-        );
+        av1_intra_pred_y_bd(w, ts, seq, hdr, b, dst_off, tx_tr, tx_bl, is_sm, tw, th);
     }
-    if !b.skip {
-        var txtp:   i32 = 0;
-        var cf_ctx: u8  = 0x40;
-        let eob = av1_decode_coefs(w, ts, hdr, src, a_ctx.lcoef[..], bx4 + x, w.l_ctx.lcoef[..], by4 + y, b.tx, b, true, 0, txtp, cf_ctx);
-        av1_fill_u8(a_ctx.lcoef[..], bx4 + x, imin(tw, w.bw - w.bx), cf_ctx);
-        av1_fill_u8(w.l_ctx.lcoef[..], by4 + y, imin(th, w.bh - w.by), cf_ctx);
-        if eob >= 0 {
-            av1_inv_txfm_add(y_buf, dst_off, w.y_stride, w.cf[..], eob, b.tx, txtp, w.last_col_lut, w.tmp_tx[..]);
-        }
+    if b.skip {
+        av1_fill_u8(a_ctx.lcoef[..], bx4 + x, tw, 0x40);
+        av1_fill_u8(w.l_ctx.lcoef[..], by4 + y, th, 0x40);
         return;
     }
-    av1_fill_u8(a_ctx.lcoef[..], bx4 + x, tw, 0x40);
-    av1_fill_u8(w.l_ctx.lcoef[..], by4 + y, th, 0x40);
+    var txtp:   i32 = 0;
+    var cf_ctx: u8  = 0x40;
+    let eob = av1_decode_coefs(w, ts, hdr, src, a_ctx.lcoef[..], bx4 + x, w.l_ctx.lcoef[..], by4 + y, b.tx, b, true, 0, txtp, cf_ctx);
+    av1_fill_u8(a_ctx.lcoef[..], bx4 + x, imin(tw, w.bw - w.bx), cf_ctx);
+    av1_fill_u8(w.l_ctx.lcoef[..], by4 + y, imin(th, w.bh - w.by), cf_ctx);
+    if eob >= 0 { av1_inv_txfm_add_y(w, dst_off, eob, b.tx, txtp); }
+}
+
+fn av1_recon_intra_y_pal(w: Av1TileWork&, bw4: i32, bh4: i32) {
+    let doff = w.cur_slot * w.slot_cap_y + ((w.by as! i64) * 4) * w.y_stride + ((w.bx as! i64) * 4);
+    if w.bd > 8 {
+        av1_pal_pred_u16(w.pool_y16[..], doff, w.y_stride, w.pal16[0..8], w.pal_idx_y[..], bw4 * 4, bh4 * 4);
+        return;
+    }
+    av1_pal_pred(w.pool_y[..], doff, w.y_stride, w.pal[0..8], w.pal_idx_y[..], bw4 * 4, bh4 * 4);
 }
 
 fn av1_recon_intra_y_quad(
@@ -666,10 +827,7 @@ fn av1_recon_intra_y_quad(
 ) {
     let tw = AV1_TXFM_DIMS[b.tx * 8] as! i32;
     let th = AV1_TXFM_DIMS[b.tx * 8 + 1] as! i32;
-    if b.pal_sz[0] != 0 && init_x == 0 && init_y == 0 {
-        let doff = w.cur_slot * w.slot_cap_y + ((w.by as! i64) * 4) * w.y_stride + ((w.bx as! i64) * 4);
-        av1_pal_pred(w.pool_y[..], doff, w.y_stride, w.pal[0..8], w.pal_idx_y[..], bw4 * 4, bh4 * 4);
-    }
+    if b.pal_sz[0] != 0 && init_x == 0 && init_y == 0 { av1_recon_intra_y_pal(w, bw4, bh4); }
     let am = a_ctx.mode[bx4] as! i32;
     let lm = w.l_ctx.mode[by4] as! i32;
     let is_sm = (am >= 9 && am <= 11) || (lm >= 9 && lm <= 11);
@@ -694,6 +852,40 @@ fn av1_recon_intra_y_quad(
     w.by = save_by;
 }
 
+fn av1_recon_cfl_plane(
+    w:      Av1TileWork&,
+    ts:     const Av1TileState&,
+    pl:     i64,
+    alpha:  i32,
+    uv_off: i64,
+    xpos:   i64,
+    ypos:   i64,
+    utw:    i64,
+    uth:    i64,
+) {
+    let has_l = xpos > (ts.col_start >> w.ss_hor);
+    let has_t = ypos > (ts.row_start >> w.ss_ver);
+    let ce = ts.col_end >> w.ss_hor;
+    let re = ts.row_end >> w.ss_ver;
+    if w.bd > 8 {
+        let uv_buf = if pl == 0 { w.pool_u16[..] } else { w.pool_v16[..] };
+        let m, _ = av1_prepare_intra_edges_u16(
+            uv_buf, uv_off, w.uv_stride, false, uv_buf, 0,
+            xpos, ypos, ce, re, utw >> 2, uth >> 2, has_l, has_t,
+            false, false, false, AV1_DC_PRED, 0, w.edge_buf16[..], w.bd,
+        );
+        av1_cfl_pred_u16(uv_buf, uv_off, w.uv_stride, w.edge_buf16[..], utw, uth, m, w.ac[..], alpha, w.bd);
+        return;
+    }
+    let uv_buf = if pl == 0 { w.pool_u[..] } else { w.pool_v[..] };
+    let m, _ = av1_prepare_intra_edges(
+        uv_buf, uv_off, w.uv_stride, false, uv_buf, 0,
+        xpos, ypos, ce, re, utw >> 2, uth >> 2, has_l, has_t,
+        false, false, false, AV1_DC_PRED, 0, w.edge_buf[..],
+    );
+    av1_cfl_pred(uv_buf, uv_off, w.uv_stride, w.edge_buf[..], utw, uth, m, w.ac[..], alpha);
+}
+
 fn av1_recon_intra_cfl(
     w:    Av1TileWork&,
     ts:   const Av1TileState&,
@@ -708,7 +900,11 @@ fn av1_recon_intra_cfl(
     let fr = (((cw4 << w.ss_hor) + tw - 1) & ~(tw - 1)) >> w.ss_hor;
     let fb = (((ch4 << w.ss_ver) + th - 1) & ~(th - 1)) >> w.ss_ver;
     let y_off = w.cur_slot * w.slot_cap_y + ((w.by & ~w.ss_ver) * 4) * w.y_stride + ((w.bx & ~w.ss_hor) * 4);
-    av1_cfl_ac(w.ac[..], w.pool_y[..], y_off, w.y_stride, cbw4 - fr, cbh4 - fb, cbw4 * 4, cbh4 * 4, w.ss_hor != 0, w.ss_ver != 0);
+    if w.bd > 8 {
+        av1_cfl_ac_u16(w.ac[..], w.pool_y16[..], y_off, w.y_stride, cbw4 - fr, cbh4 - fb, cbw4 * 4, cbh4 * 4, w.ss_hor != 0, w.ss_ver != 0);
+    } else {
+        av1_cfl_ac(w.ac[..], w.pool_y[..], y_off, w.y_stride, cbw4 - fr, cbh4 - fb, cbw4 * 4, cbh4 * 4, w.ss_hor != 0, w.ss_ver != 0);
+    }
     let utw = (AV1_TXFM_DIMS[b.uvtx * 8] as! i64) * 4;
     let uth = (AV1_TXFM_DIMS[b.uvtx * 8 + 1] as! i64) * 4;
     let xpos = (w.bx >> w.ss_hor) as! i64;
@@ -716,15 +912,60 @@ fn av1_recon_intra_cfl(
     let uv_off = w.cur_slot * w.slot_cap_uv + (ypos * 4) * w.uv_stride + xpos * 4;
     for pl in 2 {
         if b.cfl_alpha[pl] == 0 { continue; }
-        let uv_buf = if pl == 0 { w.pool_u[..] } else { w.pool_v[..] };
-        let m, _ = av1_prepare_intra_edges(
-            uv_buf, uv_off, w.uv_stride, false, uv_buf, 0,
-            xpos, ypos, ts.col_end >> w.ss_hor, ts.row_end >> w.ss_ver,
-            utw >> 2, uth >> 2, xpos > (ts.col_start >> w.ss_hor), ypos > (ts.row_start >> w.ss_ver),
-            false, false, false, AV1_DC_PRED, 0, w.edge_buf[..],
-        );
-        av1_cfl_pred(uv_buf, uv_off, w.uv_stride, w.edge_buf[..], utw, uth, m, w.ac[..], b.cfl_alpha[pl]);
+        av1_recon_cfl_plane(w, ts, pl, b.cfl_alpha[pl], uv_off, xpos, ypos, utw, uth);
     }
+}
+
+fn av1_intra_pred_uv_bd(
+    w:       Av1TileWork&,
+    ts:      const Av1TileState&,
+    seq:     const Av1SequenceHeader&,
+    hdr:     const Av1FrameHeader&,
+    pl:      i64,
+    dst_off: i64,
+    xpos:    i64,
+    ypos:    i64,
+    tx_tr:   bool,
+    tx_bl:   bool,
+    uvm:     i32,
+    angle:   i32,
+    is_sm:   bool,
+    utw:     i32,
+    uth:     i32,
+) {
+    let max_w = ((hdr.width[0] + w.ss_hor) >> w.ss_hor) - (xpos as! i32) * 4;
+    let max_h = ((hdr.height + w.ss_ver) >> w.ss_ver) - (ypos as! i32) * 4;
+    let ce = ts.col_end >> w.ss_hor;
+    let re = ts.row_end >> w.ss_ver;
+    let has_l = xpos > (ts.col_start >> w.ss_hor);
+    let has_t = ypos > (ts.row_start >> w.ss_ver);
+    if w.bd > 8 {
+        let uv_buf = if pl == 0 { w.pool_u16[..] } else { w.pool_v16[..] };
+        let m, ang = av1_prepare_intra_edges_u16(
+            uv_buf, dst_off, w.uv_stride, false, uv_buf, 0,
+            xpos, ypos, ce, re, utw, uth, has_l, has_t,
+            tx_tr, tx_bl, seq.intra_edge_filter, uvm, angle, w.edge_buf16[..], w.bd,
+        );
+        av1_intra_pred_u16(uv_buf, dst_off, w.uv_stride, w.edge_buf16[..], utw * 4, uth * 4, max_w, max_h, m, ang, is_sm, seq.intra_edge_filter, w.bd);
+        return;
+    }
+    let uv_buf = if pl == 0 { w.pool_u[..] } else { w.pool_v[..] };
+    let m, ang = av1_prepare_intra_edges(
+        uv_buf, dst_off, w.uv_stride, false, uv_buf, 0,
+        xpos, ypos, ce, re, utw, uth, has_l, has_t,
+        tx_tr, tx_bl, seq.intra_edge_filter, uvm, angle, w.edge_buf[..],
+    );
+    av1_intra_pred(uv_buf, dst_off, w.uv_stride, w.edge_buf[..], utw * 4, uth * 4, max_w, max_h, m, ang, is_sm, seq.intra_edge_filter);
+}
+
+fn av1_inv_txfm_add_uv(w: Av1TileWork&, pl: i64, dst_off: i64, eob: i32, tx: i32, txtp: i32) {
+    if w.bd > 8 {
+        let uv_buf = if pl == 0 { w.pool_u16[..] } else { w.pool_v16[..] };
+        av1_inv_txfm_add_u16(uv_buf, dst_off, w.uv_stride, w.cf[..], eob, tx, txtp, w.last_col_lut, w.tmp_tx[..], w.bd);
+        return;
+    }
+    let uv_buf = if pl == 0 { w.pool_u[..] } else { w.pool_v[..] };
+    av1_inv_txfm_add(uv_buf, dst_off, w.uv_stride, w.cf[..], eob, tx, txtp, w.last_col_lut, w.tmp_tx[..]);
 }
 
 fn av1_recon_intra_uv_tx(
@@ -735,7 +976,6 @@ fn av1_recon_intra_uv_tx(
     src:       const u8[:],
     b:         const Av1Block&,
     a_ctx:     Av1BlockCtx&,
-    uv_buf:    u8[:],
     pl:        i64,
     cbx4:      i32,
     cby4:      i32,
@@ -754,35 +994,26 @@ fn av1_recon_intra_uv_tx(
     let xpos = (w.bx >> w.ss_hor) as! i64;
     let ypos = (w.by >> w.ss_ver) as! i64;
     let dst_off = w.cur_slot * w.slot_cap_uv + (ypos * 4) * w.uv_stride + xpos * 4;
-    if !((b.uv_mode == AV1_CFL_PRED && b.cfl_alpha[pl] != 0) || b.pal_sz[1] != 0) {
+    let skip_pred = (b.uv_mode == AV1_CFL_PRED && b.cfl_alpha[pl] != 0) || b.pal_sz[1] != 0;
+    if !skip_pred {
         let tx_tr = !((y > init_cy || !uv_has_tr) && (x + utw >= sub_cw4));
         let tx_bl = !(x > init_cx || (!uv_has_bl && y + uth >= sub_ch4));
         let uvm = if b.uv_mode == AV1_CFL_PRED { AV1_DC_PRED } else { b.uv_mode };
-        let m, ang = av1_prepare_intra_edges(
-            uv_buf, dst_off, w.uv_stride, false, uv_buf, 0,
-            xpos, ypos, ts.col_end >> w.ss_hor, ts.row_end >> w.ss_ver,
-            utw, uth, xpos > (ts.col_start >> w.ss_hor), ypos > (ts.row_start >> w.ss_ver),
-            tx_tr, tx_bl, seq.intra_edge_filter, uvm, b.uv_angle, w.edge_buf[..],
-        );
-        let max_w = ((hdr.width[0] + w.ss_hor) >> w.ss_hor) - (xpos as! i32) * 4;
-        let max_h = ((hdr.height + w.ss_ver) >> w.ss_ver) - (ypos as! i32) * 4;
-        av1_intra_pred(uv_buf, dst_off, w.uv_stride, w.edge_buf[..], utw * 4, uth * 4, max_w, max_h, m, ang, is_sm, seq.intra_edge_filter);
+        av1_intra_pred_uv_bd(w, ts, seq, hdr, pl, dst_off, xpos, ypos, tx_tr, tx_bl, uvm, b.uv_angle, is_sm, utw, uth);
     }
-    if !b.skip {
-        var txtp:   i32 = 0;
-        var cf_ctx: u8  = 0x40;
-        let eob = av1_decode_coefs(w, ts, hdr, src, a_ctx.ccoef[..], pl * 32 + cbx4 + x, w.l_ctx.ccoef[..], pl * 32 + cby4 + y, b.uvtx, b, true, 1 + (pl as! i32), txtp, cf_ctx);
-        let ctw = imin(utw, (w.bw - w.bx + w.ss_hor) >> w.ss_hor);
-        let cth = imin(uth, (w.bh - w.by + w.ss_ver) >> w.ss_ver);
-        av1_fill_u8(a_ctx.ccoef[..], pl * 32 + cbx4 + x, ctw, cf_ctx);
-        av1_fill_u8(w.l_ctx.ccoef[..], pl * 32 + cby4 + y, cth, cf_ctx);
-        if eob >= 0 {
-            av1_inv_txfm_add(uv_buf, dst_off, w.uv_stride, w.cf[..], eob, b.uvtx, txtp, w.last_col_lut, w.tmp_tx[..]);
-        }
+    if b.skip {
+        av1_fill_u8(a_ctx.ccoef[..], pl * 32 + cbx4 + x, utw, 0x40);
+        av1_fill_u8(w.l_ctx.ccoef[..], pl * 32 + cby4 + y, uth, 0x40);
         return;
     }
-    av1_fill_u8(a_ctx.ccoef[..], pl * 32 + cbx4 + x, utw, 0x40);
-    av1_fill_u8(w.l_ctx.ccoef[..], pl * 32 + cby4 + y, uth, 0x40);
+    var txtp:   i32 = 0;
+    var cf_ctx: u8  = 0x40;
+    let eob = av1_decode_coefs(w, ts, hdr, src, a_ctx.ccoef[..], pl * 32 + cbx4 + x, w.l_ctx.ccoef[..], pl * 32 + cby4 + y, b.uvtx, b, true, 1 + (pl as! i32), txtp, cf_ctx);
+    let ctw = imin(utw, (w.bw - w.bx + w.ss_hor) >> w.ss_hor);
+    let cth = imin(uth, (w.bh - w.by + w.ss_ver) >> w.ss_ver);
+    av1_fill_u8(a_ctx.ccoef[..], pl * 32 + cbx4 + x, ctw, cf_ctx);
+    av1_fill_u8(w.l_ctx.ccoef[..], pl * 32 + cby4 + y, cth, cf_ctx);
+    if eob >= 0 { av1_inv_txfm_add_uv(w, pl, dst_off, eob, b.uvtx, txtp); }
 }
 
 fn av1_recon_intra_uv_plane(
@@ -793,7 +1024,6 @@ fn av1_recon_intra_uv_plane(
     src:       const u8[:],
     b:         const Av1Block&,
     a_ctx:     Av1BlockCtx&,
-    uv_buf:    u8[:],
     pl:        i64,
     cbx4:      i32,
     cby4:      i32,
@@ -816,7 +1046,7 @@ fn av1_recon_intra_uv_plane(
         while x < sub_cw4 {
             w.bx = save_bx + (x << w.ss_hor);
             av1_recon_intra_uv_tx(
-                w, ts, seq, hdr, src, b, a_ctx, uv_buf, pl, cbx4, cby4,
+                w, ts, seq, hdr, src, b, a_ctx, pl, cbx4, cby4,
                 init_cx, init_cy, sub_cw4, sub_ch4, uv_has_tr, uv_has_bl, is_sm, x, y, utw, uth,
             );
             x += utw;
@@ -829,6 +1059,11 @@ fn av1_recon_intra_uv_plane(
 
 fn av1_recon_intra_uv_pal(w: Av1TileWork&, cbw4: i32, cbh4: i32) {
     let uv_off = w.cur_slot * w.slot_cap_uv + ((w.by >> w.ss_ver) * 4) * w.uv_stride + ((w.bx >> w.ss_hor) * 4);
+    if w.bd > 8 {
+        av1_pal_pred_u16(w.pool_u16[..], uv_off, w.uv_stride, w.pal16[8..16], w.pal_idx_uv[..], cbw4 * 4, cbh4 * 4);
+        av1_pal_pred_u16(w.pool_v16[..], uv_off, w.uv_stride, w.pal16[16..24], w.pal_idx_uv[..], cbw4 * 4, cbh4 * 4);
+        return;
+    }
     av1_pal_pred(w.pool_u[..], uv_off, w.uv_stride, w.pal[8..16], w.pal_idx_uv[..], cbw4 * 4, cbh4 * 4);
     av1_pal_pred(w.pool_v[..], uv_off, w.uv_stride, w.pal[16..24], w.pal_idx_uv[..], cbw4 * 4, cbh4 * 4);
 }
@@ -856,9 +1091,8 @@ fn av1_recon_intra_uv_loop(
     let utw = AV1_TXFM_DIMS[b.uvtx * 8] as! i32;
     let uth = AV1_TXFM_DIMS[b.uvtx * 8 + 1] as! i32;
     for pl in 2 {
-        let uv_buf = if pl == 0 { w.pool_u[..] } else { w.pool_v[..] };
         av1_recon_intra_uv_plane(
-            w, ts, seq, hdr, src, b, a_ctx, uv_buf, pl, cbx4, cby4,
+            w, ts, seq, hdr, src, b, a_ctx, pl, cbx4, cby4,
             init_cx, init_cy, sub_cw4, sub_ch4, uv_has_tr, uv_has_bl, is_sm, utw, uth,
         );
     }
@@ -944,9 +1178,100 @@ fn av1_ref_plane(w: const Av1TileWork&, slot: i64, pl: i32) -> const u8[:], i64,
     return w.pool_v[..], slot * w.slot_cap_uv, w.uv_stride;
 }
 
+fn av1_ref_plane_u16(w: const Av1TileWork&, slot: i64, pl: i32) -> const u16[:], i64, i64 {
+    if pl == 0 { return w.pool_y16[..], slot * w.slot_cap_y, w.y_stride; }
+    if pl == 1 { return w.pool_u16[..], slot * w.slot_cap_uv, w.uv_stride; }
+    return w.pool_v16[..], slot * w.slot_cap_uv, w.uv_stride;
+}
+
+fn av1_mc_unscaled_u16(
+    w:        Av1TileWork&,
+    dst16_px: u16[:],
+    dst16:    i16[:],
+    dst_off:  i64,
+    ds:       i64,
+    bw:       i64,
+    bh:       i64,
+    dx:       i64,
+    dy:       i64,
+    pw:       i32,
+    ph:       i32,
+    pre:      i64,
+    post:     i64,
+    hmx:      i64,
+    hmy:      i64,
+    amx:      i32,
+    amy:      i32,
+    flt_h:    i32,
+    flt_v:    i32,
+    pl:       i32,
+    ref_slot: i64,
+    need_emu: bool,
+    is_prep:  bool,
+) {
+    let ref_px, ref_base, rstride = av1_ref_plane_u16(w, ref_slot, pl);
+    var src_px = ref_px;
+    var soff = ref_base + dy * rstride + dx;
+    var ss = rstride;
+    if need_emu {
+        av1_emu_edge_u16(bw + hmx * (pre + post), bh + hmy * (pre + post), pw, ph, dx - hmx * pre, dy - hmy * pre, w.emu16[..], 192, ref_px, ref_base, rstride, w.bd);
+        src_px = w.emu16[..];
+        soff = 192 * hmy * pre + hmx * pre;
+        ss = 192;
+    }
+    if is_prep {
+        av1_mc_prep_u16(dst16, src_px, soff, ss, bw, bh, amx, amy, flt_h, flt_v, w.mc_mid[..], w.bd);
+    } else {
+        av1_mc_put_u16(dst16_px, dst_off, ds, src_px, soff, ss, bw, bh, amx, amy, flt_h, flt_v, w.mc_mid[..], w.bd);
+    }
+}
+
+fn av1_mc_unscaled_8(
+    w:        Av1TileWork&,
+    dst8:     u8[:],
+    dst16:    i16[:],
+    dst_off:  i64,
+    ds:       i64,
+    bw:       i64,
+    bh:       i64,
+    dx:       i64,
+    dy:       i64,
+    pw:       i32,
+    ph:       i32,
+    pre:      i64,
+    post:     i64,
+    hmx:      i64,
+    hmy:      i64,
+    amx:      i32,
+    amy:      i32,
+    flt_h:    i32,
+    flt_v:    i32,
+    pl:       i32,
+    ref_slot: i64,
+    need_emu: bool,
+    is_prep:  bool,
+) {
+    let ref_px, ref_base, rstride = av1_ref_plane(w, ref_slot, pl);
+    var src_px = ref_px;
+    var soff = ref_base + dy * rstride + dx;
+    var ss = rstride;
+    if need_emu {
+        av1_emu_edge(bw + hmx * (pre + post), bh + hmy * (pre + post), pw, ph, dx - hmx * pre, dy - hmy * pre, w.emu[..], 192, ref_px, ref_base, rstride);
+        src_px = w.emu[..];
+        soff = 192 * hmy * pre + hmx * pre;
+        ss = 192;
+    }
+    if is_prep {
+        av1_mc_prep(dst16, src_px, soff, ss, bw, bh, amx, amy, flt_h, flt_v, w.mc_mid[..]);
+    } else {
+        av1_mc_put(dst8, dst_off, ds, src_px, soff, ss, bw, bh, amx, amy, flt_h, flt_v, w.mc_mid[..]);
+    }
+}
+
 fn av1_mc_unscaled(
     w:        Av1TileWork&,
     dst8:     u8[:],
+    dst16_px: u16[:],
     dst16:    i16[:],
     dst_off:  i64,
     ds:       i64,
@@ -980,25 +1305,16 @@ fn av1_mc_unscaled(
     let bh = bh4 * v_mul;
     let hmx = if mx != 0 { 1 } else { 0 };
     let hmy = if my != 0 { 1 } else { 0 };
-    let ref_px, ref_base, rstride = av1_ref_plane(w, ref_slot, pl);
-    var src_px = ref_px;
-    var soff = ref_base + dy * rstride + dx;
-    var ss = rstride;
-    if dx < hmx * pre || dy < hmy * pre || dx + bw4 * h_mul + hmx * post > pw || dy + bh4 * v_mul + hmy * post > ph {
-        av1_emu_edge(bw + hmx * (pre + post), bh + hmy * (pre + post), pw, ph, dx - hmx * pre, dy - hmy * pre, w.emu[..], 192, ref_px, ref_base, rstride);
-        src_px = w.emu[..];
-        soff = 192 * hmy * pre + hmx * pre;
-        ss = 192;
-    }
     let flt_h = AV1_FILTER_DIR[flt2d * 2] as! i32;
     let flt_v = AV1_FILTER_DIR[flt2d * 2 + 1] as! i32;
     let amx = mx << (1 - ss_hor);
     let amy = my << (1 - ss_ver);
-    if is_prep {
-        av1_mc_prep(dst16, src_px, soff, ss, bw, bh, amx, amy, flt_h, flt_v, w.mc_mid[..]);
-    } else {
-        av1_mc_put(dst8, dst_off, ds, src_px, soff, ss, bw, bh, amx, amy, flt_h, flt_v, w.mc_mid[..]);
+    let need_emu = dx < hmx * pre || dy < hmy * pre || dx + bw + hmx * post > pw || dy + bh + hmy * post > ph;
+    if w.bd > 8 {
+        av1_mc_unscaled_u16(w, dst16_px, dst16, dst_off, ds, bw, bh, dx, dy, pw, ph, pre, post, hmx, hmy, amx, amy, flt_h, flt_v, pl, ref_slot, need_emu, is_prep);
+        return;
     }
+    av1_mc_unscaled_8(w, dst8, dst16, dst_off, ds, bw, bh, dx, dy, pw, ph, pre, post, hmx, hmy, amx, amy, flt_h, flt_v, pl, ref_slot, need_emu, is_prep);
 }
 
 fn av1_scale_mv_coord(val: i64, scale: i64) -> i32 {
@@ -1010,6 +1326,7 @@ fn av1_scale_mv_coord(val: i64, scale: i64) -> i32 {
 fn av1_mc_do_scaled(
     w:        Av1TileWork&,
     dst8:     u8[:],
+    dst16_px: u16[:],
     dst16:    i16[:],
     dst_off:  i64,
     ds:       i64,
@@ -1040,6 +1357,22 @@ fn av1_mc_do_scaled(
     let bottom = ((py + (bh4 * v_mul - 1) * w.ref_step_y[ref_idx]) >> 10) + 1;
     let pw = (ref_w + ss_hor) >> ss_hor;
     let ph = (ref_h + ss_ver) >> ss_ver;
+    let flt_h = AV1_FILTER_DIR[flt2d * 2] as! i32;
+    let flt_v = AV1_FILTER_DIR[flt2d * 2 + 1] as! i32;
+    if w.bd > 8 {
+        let ref_px, ref_base, rstride = av1_ref_plane_u16(w, ref_slot, pl);
+        var src_px = ref_px;
+        var soff = ref_base + top * rstride + left;
+        var ss = rstride;
+        if left < 3 || top < 3 || right + 4 > pw || bottom + 4 > ph {
+            av1_emu_edge_u16(right - left + 7, bottom - top + 7, pw, ph, left - 3, top - 3, w.emu16[..], 320, ref_px, ref_base, rstride, w.bd);
+            src_px = w.emu16[..];
+            soff = 320 * 3 + 3;
+            ss = 320;
+        }
+        av1_mc_scaled_u16(dst16_px, dst16, dst_off, ds, src_px, soff, ss, bw4 * h_mul, bh4 * v_mul, px & 0x3ff, py & 0x3ff, w.ref_step_x[ref_idx], w.ref_step_y[ref_idx], flt_h, flt_v, w.mc_mid[..], is_prep, w.bd);
+        return;
+    }
     let ref_px, ref_base, rstride = av1_ref_plane(w, ref_slot, pl);
     var src_px = ref_px;
     var soff = ref_base + top * rstride + left;
@@ -1050,14 +1383,13 @@ fn av1_mc_do_scaled(
         soff = 320 * 3 + 3;
         ss = 320;
     }
-    let flt_h = AV1_FILTER_DIR[flt2d * 2] as! i32;
-    let flt_v = AV1_FILTER_DIR[flt2d * 2 + 1] as! i32;
     av1_mc_scaled(dst8, dst16, dst_off, ds, src_px, soff, ss, bw4 * h_mul, bh4 * v_mul, px & 0x3ff, py & 0x3ff, w.ref_step_x[ref_idx], w.ref_step_y[ref_idx], flt_h, flt_v, w.mc_mid[..], is_prep);
 }
 
 fn av1_mc(
     w:         Av1TileWork&,
     dst8:      u8[:],
+    dst16_px:  u16[:],
     dst16:     i16[:],
     dst_off:   i64,
     ds:        i64,
@@ -1076,15 +1408,34 @@ fn av1_mc(
     is_prep:   bool,
 ) {
     if is_scaled {
-        av1_mc_do_scaled(w, dst8, dst16, dst_off, ds, bw4, bh4, bx, by, pl, mv, ref_slot, ref_idx, flt2d, ref_w, ref_h, is_prep);
+        av1_mc_do_scaled(w, dst8, dst16_px, dst16, dst_off, ds, bw4, bh4, bx, by, pl, mv, ref_slot, ref_idx, flt2d, ref_w, ref_h, is_prep);
         return;
     }
-    av1_mc_unscaled(w, dst8, dst16, dst_off, ds, bw4, bh4, bx, by, pl, mv, ref_slot, flt2d, ref_w, ref_h, is_prep);
+    av1_mc_unscaled(w, dst8, dst16_px, dst16, dst_off, ds, bw4, bh4, bx, by, pl, mv, ref_slot, flt2d, ref_w, ref_h, is_prep);
 }
 
-fn av1_warp_affine(
+fn av1_warp_block_coords(
+    w:      const Av1TileWork&,
+    wm:     const Av1WarpedParams&,
+    ss_hor: i32,
+    ss_ver: i32,
+    x:      i32,
+    mat3_y: i64,
+    mat5_y: i64,
+) -> i32, i32, i32, i32 {
+    let sx = w.bx * 4 + ((x + 4) << ss_hor);
+    let mvx = ((wm.matrix[2] as! i64) * sx + mat3_y) >> ss_hor;
+    let mvy = ((wm.matrix[4] as! i64) * sx + mat5_y) >> ss_ver;
+    let dx = ((mvx >> 16) as! i32) - 4;
+    let dy = ((mvy >> 16) as! i32) - 4;
+    let mx = (((mvx as! i32) & 0xffff) - wm.alpha * 4 - wm.beta * 7) & ~0x3f;
+    let my = (((mvy as! i32) & 0xffff) - wm.gamma * 4 - wm.delta * 4) & ~0x3f;
+    return dx, dy, mx, my;
+}
+
+fn av1_warp_affine_u16(
     w:        Av1TileWork&,
-    dst8:     u8[:],
+    dst16_px: u16[:],
     dst16:    i16[:],
     dst_off:  i64,
     ds:       i64,
@@ -1105,21 +1456,70 @@ fn av1_warp_affine(
     let v_mul = 4 >> (ss_ver as! u32);
     let pw = (ref_w + ss_hor) >> ss_hor;
     let ph = (ref_h + ss_ver) >> ss_ver;
-    let ref_px, ref_base, rstride = av1_ref_plane(w, ref_slot, pl);
-    var y: i32 = 0;
+    let ref_px, ref_base, rstride = av1_ref_plane_u16(w, ref_slot, pl);
+    var abcd: i32[4] = [wm.alpha, wm.beta, wm.gamma, wm.delta];
+    var y:    i32    = 0;
     while y < bh4 * v_mul {
         let sy = w.by * 4 + ((y + 4) << ss_ver);
         let mat3_y: i64 = (wm.matrix[3] as! i64) * sy + wm.matrix[0];
         let mat5_y: i64 = (wm.matrix[5] as! i64) * sy + wm.matrix[1];
         var x: i32 = 0;
         while x < bw4 * h_mul {
-            let sx = w.bx * 4 + ((x + 4) << ss_hor);
-            let mvx = ((wm.matrix[2] as! i64) * sx + mat3_y) >> ss_hor;
-            let mvy = ((wm.matrix[4] as! i64) * sx + mat5_y) >> ss_ver;
-            let dx = ((mvx >> 16) as! i32) - 4;
-            let dy = ((mvy >> 16) as! i32) - 4;
-            let mx = (((mvx as! i32) & 0xffff) - wm.alpha * 4 - wm.beta * 7) & ~0x3f;
-            let my = (((mvy as! i32) & 0xffff) - wm.gamma * 4 - wm.delta * 4) & ~0x3f;
+            let dx, dy, mx, my = av1_warp_block_coords(w, wm, ss_hor, ss_ver, x, mat3_y, mat5_y);
+            var src_px = ref_px;
+            var soff = ref_base + dy * rstride + dx;
+            var ss = rstride;
+            if dx < 3 || dx + 12 > pw || dy < 3 || dy + 12 > ph {
+                av1_emu_edge_u16(15, 15, pw, ph, dx - 3, dy - 3, w.emu16[..], 32, ref_px, ref_base, rstride, w.bd);
+                src_px = w.emu16[..];
+                soff = 32 * 3 + 3;
+                ss = 32;
+            }
+            av1_warp_8x8_u16(dst16_px, dst16, dst_off + y * ds + x, ds, d16_off + y * d16s + x, d16s, src_px, soff, ss, abcd, mx, my, is_prep, w.bd);
+            x += 8;
+        }
+        y += 8;
+    }
+}
+
+fn av1_warp_affine(
+    w:        Av1TileWork&,
+    dst8:     u8[:],
+    dst16_px: u16[:],
+    dst16:    i16[:],
+    dst_off:  i64,
+    ds:       i64,
+    d16_off:  i64,
+    d16s:     i64,
+    bw4:      i32,
+    bh4:      i32,
+    pl:       i32,
+    ref_slot: i64,
+    ref_w:    i32,
+    ref_h:    i32,
+    wm:       const Av1WarpedParams&,
+    is_prep:  bool,
+) {
+    if w.bd > 8 {
+        av1_warp_affine_u16(w, dst16_px, dst16, dst_off, ds, d16_off, d16s, bw4, bh4, pl, ref_slot, ref_w, ref_h, wm, is_prep);
+        return;
+    }
+    let ss_hor = if pl != 0 { w.ss_hor } else { 0 };
+    let ss_ver = if pl != 0 { w.ss_ver } else { 0 };
+    let h_mul = 4 >> (ss_hor as! u32);
+    let v_mul = 4 >> (ss_ver as! u32);
+    let pw = (ref_w + ss_hor) >> ss_hor;
+    let ph = (ref_h + ss_ver) >> ss_ver;
+    let ref_px, ref_base, rstride = av1_ref_plane(w, ref_slot, pl);
+    var abcd: i32[4] = [wm.alpha, wm.beta, wm.gamma, wm.delta];
+    var y:    i32    = 0;
+    while y < bh4 * v_mul {
+        let sy = w.by * 4 + ((y + 4) << ss_ver);
+        let mat3_y: i64 = (wm.matrix[3] as! i64) * sy + wm.matrix[0];
+        let mat5_y: i64 = (wm.matrix[5] as! i64) * sy + wm.matrix[1];
+        var x: i32 = 0;
+        while x < bw4 * h_mul {
+            let dx, dy, mx, my = av1_warp_block_coords(w, wm, ss_hor, ss_ver, x, mat3_y, mat5_y);
             var src_px = ref_px;
             var soff = ref_base + dy * rstride + dx;
             var ss = rstride;
@@ -1129,12 +1529,42 @@ fn av1_warp_affine(
                 soff = 32 * 3 + 3;
                 ss = 32;
             }
-            var abcd: i32[4] = [wm.alpha, wm.beta, wm.gamma, wm.delta];
             av1_warp_8x8(dst8, dst16, dst_off + y * ds + x, ds, d16_off + y * d16s + x, d16s, src_px, soff, ss, abcd, mx, my, is_prep);
             x += 8;
         }
         y += 8;
     }
+}
+
+fn av1_obmc_mc_blend(
+    w:       Av1TileWork&,
+    refs:    const Av1RefMeta[:],
+    dst:     u8[:],
+    dst16:   u16[:],
+    dst_off: i64,
+    ds:      i64,
+    bx:      i32,
+    by:      i32,
+    pl:      i32,
+    ri:      i32,
+    mv:      Av1Mv,
+    flt:     i32,
+    mc_w4:   i32,
+    mc_h4:   i32,
+    lap_s:   i64,
+    bw_px:   i64,
+    bh_px:   i64,
+    is_vert: bool,
+) {
+    let rslot = w.ref_slot[ri];
+    av1_mc(w, w.lap[..], w.lap16[..], w.comp0[..], 0, lap_s, mc_w4, mc_h4, bx, by, pl, mv, rslot, ri, flt, refs[rslot].width, refs[rslot].height, w.ref_scale_x[ri] != 0, false);
+    if w.bd > 8 {
+        if is_vert { av1_blend_v_u16(dst16, dst_off, ds, w.lap16[..], bw_px, bh_px, w.bd); }
+        else { av1_blend_h_u16(dst16, dst_off, ds, w.lap16[..], bw_px, bh_px, w.bd); }
+        return;
+    }
+    if is_vert { av1_blend_v(dst, dst_off, ds, w.lap[..], bw_px, bh_px); }
+    else { av1_blend_h(dst, dst_off, ds, w.lap[..], bw_px, bh_px); }
 }
 
 fn av1_obmc_top(
@@ -1144,6 +1574,7 @@ fn av1_obmc_top(
     refs:    const Av1RefMeta[:],
     a_ctx:   const Av1BlockCtx&,
     dst:     u8[:],
+    dst16:   u16[:],
     dst_off: i64,
     ds:      i64,
     bs:      i32,
@@ -1171,9 +1602,7 @@ fn av1_obmc_top(
             let ow4 = imin(step4, bw4);
             let oh4 = imin(bh4, 16) >> 1;
             let flt = AV1_FILTER_2D[(a_ctx.filter[32 + bx4 + cx] as! i64) * 4 + a_ctx.filter[bx4 + cx]] as! i32;
-            let rslot = w.ref_slot[ri];
-            av1_mc(w, w.lap[..], w.comp0[..], 0, ow4 * h_mul, ow4, (oh4 * 3 + 3) >> 2, w.bx + x, w.by, pl, ar.mv0, rslot, ri, flt, refs[rslot].width, refs[rslot].height, w.ref_scale_x[ri] != 0, false);
-            av1_blend_h(dst, dst_off + x * h_mul, ds, w.lap[..], h_mul * ow4, v_mul * oh4);
+            av1_obmc_mc_blend(w, refs, dst, dst16, dst_off + x * h_mul, ds, w.bx + x, w.by, pl, ri, ar.mv0, flt, ow4, (oh4 * 3 + 3) >> 2, ow4 * h_mul, h_mul * ow4, v_mul * oh4, false);
             i += 1;
         }
         x += step4;
@@ -1186,6 +1615,7 @@ fn av1_obmc_left(
     rf:      const Av1RefMvFrame&,
     refs:    const Av1RefMeta[:],
     dst:     u8[:],
+    dst16:   u16[:],
     dst_off: i64,
     ds:      i64,
     bs:      i32,
@@ -1213,9 +1643,7 @@ fn av1_obmc_left(
             let ow4 = imin(bw4, 16) >> 1;
             let oh4 = imin(step4, bh4);
             let flt = AV1_FILTER_2D[(w.l_ctx.filter[32 + by4 + ry] as! i64) * 4 + w.l_ctx.filter[by4 + ry]] as! i32;
-            let rslot = w.ref_slot[ri];
-            av1_mc(w, w.lap[..], w.comp0[..], 0, h_mul * ow4, ow4, oh4, w.bx, w.by + y, pl, lr.mv0, rslot, ri, flt, refs[rslot].width, refs[rslot].height, w.ref_scale_x[ri] != 0, false);
-            av1_blend_v(dst, dst_off + (y * v_mul) * ds, ds, w.lap[..], h_mul * ow4, v_mul * oh4);
+            av1_obmc_mc_blend(w, refs, dst, dst16, dst_off + (y * v_mul) * ds, ds, w.bx, w.by + y, pl, ri, lr.mv0, flt, ow4, oh4, h_mul * ow4, h_mul * ow4, v_mul * oh4, true);
             i += 1;
         }
         y += step4;
@@ -1238,8 +1666,9 @@ fn av1_obmc(
     w4:      i32,
     h4:      i32,
 ) {
-    av1_obmc_top(w, ts, rf, refs, a_ctx, dst, dst_off, ds, bs, pl, bx4, w4);
-    av1_obmc_left(w, ts, rf, refs, dst, dst_off, ds, bs, pl, by4, h4);
+    let dst16 = if w.bd <= 8 { w.lap16[..] } else if pl == 0 { w.pool_y16[..] } else if pl == 1 { w.pool_u16[..] } else { w.pool_v16[..] };
+    av1_obmc_top(w, ts, rf, refs, a_ctx, dst, dst16, dst_off, ds, bs, pl, bx4, w4);
+    av1_obmc_left(w, ts, rf, refs, dst, dst16, dst_off, ds, bs, pl, by4, h4);
 }
 
 fn av1_read_coef_leaf(
@@ -1276,7 +1705,11 @@ fn av1_read_coef_leaf(
     av1_fill_u8(w.l_ctx.lcoef[..], by4 + y4, imin(th, w.bh - w.by), cf_ctx);
     if eob >= 0 {
         let doff = w.cur_slot * w.slot_cap_y + ((w.by as! i64) * 4) * ds + ((w.bx as! i64) * 4);
-        av1_inv_txfm_add(dst, doff, ds, w.cf[..], eob, tx, txtp, w.last_col_lut, w.tmp_tx[..]);
+        if w.bd > 8 {
+            av1_inv_txfm_add_u16(w.pool_y16[..], doff, ds, w.cf[..], eob, tx, txtp, w.last_col_lut, w.tmp_tx[..], w.bd);
+        } else {
+            av1_inv_txfm_add(dst, doff, ds, w.cf[..], eob, tx, txtp, w.last_col_lut, w.tmp_tx[..]);
+        }
     }
     w.bx = sx;
     w.by = sy;
@@ -1329,6 +1762,7 @@ fn av1_recon_inter_ii(
     wm:      const Av1WedgeMaster&,
     b:       const Av1Block&,
     dst:     u8[:],
+    dst16:   u16[:],
     dst_off: i64,
     ds:      i64,
     bs:      i32,
@@ -1347,6 +1781,23 @@ fn av1_recon_inter_ii(
     let pw = bw4 * hm;
     let ph = bh4 * vm;
     let mh = h4 * vm;
+    if w.bd > 8 {
+        let m, ang = av1_prepare_intra_edges_u16(
+            dst16, dst_off, ds, false, dst16, 0,
+            xpos, ypos, ts.col_end >> sh, ts.row_end >> sv,
+            pw >> 2, ph >> 2, xpos > (ts.col_start >> sh), ypos > (ts.row_start >> sv),
+            false, false, false, AV1_II_TO_YMODE[b.ii_mode], 0, w.edge_buf16[..], w.bd,
+        );
+        av1_intra_pred_u16(w.ii_tmp16[..], 0, pw, w.edge_buf16[..], pw, ph, pw, mh, m, ang, false, false, w.bd);
+        if b.ii_type == AV1_II_WEDGE {
+            if pl <= 1 { av1_wedge_fill_mask(wm, bs, b.wedge_idx, 0, pl != 0, w.ss_hor != 0, w.ss_ver != 0, w.wmask[..]); }
+            av1_blend_u16(dst16, dst_off, ds, w.ii_tmp16[..], pw, mh, w.wmask[..], 0, w.bd);
+            return;
+        }
+        av1_ii_fill_mask(b.ii_mode, pw, ph, w.ii_mask[..]);
+        av1_blend_u16(dst16, dst_off, ds, w.ii_tmp16[..], pw, mh, w.ii_mask[..], 0, w.bd);
+        return;
+    }
     let m, ang = av1_prepare_intra_edges(
         dst, dst_off, ds, false, dst, 0,
         xpos, ypos, ts.col_end >> sh, ts.row_end >> sv,
@@ -1443,7 +1894,8 @@ fn av1_sub8x8_mc_one(
     let rslot = if ri < 0 { w.cur_slot } else { w.ref_slot[ri] as! i64 };
     let ridx = if ri < 0 { 0 } else { ri };
     let is_sc = ri >= 0 && w.ref_scale_x[ri] != 0;
-    av1_mc(w, dst, w.comp0[..], off, w.uv_stride, cw4, ch4, rx, ry, pl, mv, rslot, ridx, flt, refs[rslot].width, refs[rslot].height, is_sc, false);
+    let dst16 = if w.bd <= 8 { w.lap16[..] } else if pl == 1 { w.pool_u16[..] } else { w.pool_v16[..] };
+    av1_mc(w, dst, dst16, w.comp0[..], off, w.uv_stride, cw4, ch4, rx, ry, pl, mv, rslot, ridx, flt, refs[rslot].width, refs[rslot].height, is_sc, false);
 }
 
 fn av1_sub8x8_mc_grid(
@@ -1509,6 +1961,7 @@ fn av1_recon_inter_single_warp(
     refs:    const Av1RefMeta[:],
     b:       const Av1Block&,
     dst:     u8[:],
+    dst16:   u16[:],
     dst_off: i64,
     ds:      i64,
     pl:      i32,
@@ -1525,7 +1978,7 @@ fn av1_recon_inter_single_warp(
     let gmv_warp = ri >= 0 && b.inter_mode == AV1_GLOBALMV && hdr.gmv[ri].wm_type > AV1_WM_TRANSLATION && w.gmv_warp_allow[ri];
     if b.motion_mode != AV1_MM_WARP && !gmv_warp { return false; }
     let warp = if b.motion_mode == AV1_MM_WARP { w.warpmv } else { hdr.gmv[ri] };
-    av1_warp_affine(w, dst, w.comp0[..], dst_off, ds, 0, bw4 * hm, bw4, bh4, pl, rslot, refs[rslot].width, refs[rslot].height, warp, false);
+    av1_warp_affine(w, dst, dst16, w.comp0[..], dst_off, ds, 0, bw4 * hm, bw4, bh4, pl, rslot, refs[rslot].width, refs[rslot].height, warp, false);
     return true;
 }
 
@@ -1539,6 +1992,7 @@ fn av1_recon_inter_single(
     a_ctx:   const Av1BlockCtx&,
     b:       const Av1Block&,
     dst:     u8[:],
+    dst16:   u16[:],
     dst_off: i64,
     ds:      i64,
     bs:      i32,
@@ -1556,13 +2010,13 @@ fn av1_recon_inter_single(
     }
     let ri = b.ref_i[0];
     let rslot = if ri < 0 { w.cur_slot } else { w.ref_slot[ri] as! i64 };
-    if av1_recon_inter_single_warp(w, hdr, refs, b, dst, dst_off, ds, pl, bw4, bh4, ri, rslot) { return; }
+    if av1_recon_inter_single_warp(w, hdr, refs, b, dst, dst16, dst_off, ds, pl, bw4, bh4, ri, rslot) { return; }
     let is_scaled = ri >= 0 && w.ref_scale_x[ri] != 0;
-    av1_mc(w, dst, w.comp0[..], dst_off, ds, bw4, bh4, w.bx, w.by, pl, b.mv0, rslot, if ri < 0 { 0 } else { ri }, b.filter2d, refs[rslot].width, refs[rslot].height, is_scaled, false);
+    av1_mc(w, dst, dst16, w.comp0[..], dst_off, ds, bw4, bh4, w.bx, w.by, pl, b.mv0, rslot, if ri < 0 { 0 } else { ri }, b.filter2d, refs[rslot].width, refs[rslot].height, is_scaled, false);
     if b.motion_mode == AV1_MM_OBMC {
         av1_obmc(w, ts, rf, refs, a_ctx, dst, dst_off, ds, bs, pl, bx4, by4, w4, h4);
     } else if b.ii_type != AV1_II_NONE {
-        av1_recon_inter_ii(w, ts, wm, b, dst, dst_off, ds, bs, pl, bw4, bh4, w4, h4);
+        av1_recon_inter_ii(w, ts, wm, b, dst, dst16, dst_off, ds, bs, pl, bw4, bh4, w4, h4);
     }
 }
 
@@ -1586,10 +2040,72 @@ fn av1_recon_comp_half(
     let hm = 4 >> (sh as! u32);
     let vm = 4 >> (sv as! u32);
     if gmv && bw4 * hm >= 8 && bh4 * vm >= 8 && hdr.gmv[ri].wm_type > AV1_WM_TRANSLATION && w.gmv_warp_allow[ri] {
-        av1_warp_affine(w, dst, tmp16, 0, 0, 0, bw4 * hm, bw4, bh4, pl, rslot, refs[rslot].width, refs[rslot].height, hdr.gmv[ri], true);
+        av1_warp_affine(w, dst, w.lap16[..], tmp16, 0, 0, 0, bw4 * hm, bw4, bh4, pl, rslot, refs[rslot].width, refs[rslot].height, hdr.gmv[ri], true);
         return;
     }
-    av1_mc(w, dst, tmp16, 0, 0, bw4, bh4, w.bx, w.by, pl, mv, rslot, ri, flt2d, refs[rslot].width, refs[rslot].height, w.ref_scale_x[ri] != 0, true);
+    av1_mc(w, dst, w.lap16[..], tmp16, 0, 0, bw4, bh4, w.bx, w.by, pl, mv, rslot, ri, flt2d, refs[rslot].width, refs[rslot].height, w.ref_scale_x[ri] != 0, true);
+}
+
+fn av1_comp_blend_mask(
+    w:       const Av1TileWork&,
+    dst:     u8[:],
+    dst16:   u16[:],
+    dst_off: i64,
+    ds:      i64,
+    t1:      const i16[:],
+    t2:      const i16[:],
+    bw:      i64,
+    bh:      i64,
+    mask:    const u8[:],
+) {
+    if w.bd > 8 { av1_comp_mask_u16(dst16, dst_off, ds, t1, t2, bw, bh, mask, 0, w.bd); }
+    else { av1_comp_mask(dst, dst_off, ds, t1, t2, bw, bh, mask, 0); }
+}
+
+fn av1_comp_blend_seg(
+    w:       Av1TileWork&,
+    b:       const Av1Block&,
+    dst:     u8[:],
+    dst16:   u16[:],
+    dst_off: i64,
+    ds:      i64,
+    pl:      i32,
+    bw:      i64,
+    bh:      i64,
+    t1:      const i16[:],
+    t2:      const i16[:],
+) {
+    if pl != 0 {
+        av1_comp_blend_mask(w, dst, dst16, dst_off, ds, t1, t2, bw, bh, w.seg_mask[..]);
+        return;
+    }
+    let sh = w.has_chroma && w.ss_hor != 0;
+    let sv = w.has_chroma && w.ss_ver != 0;
+    if w.bd > 8 {
+        av1_comp_w_mask_u16(dst16, dst_off, ds, t1, t2, bw, bh, w.seg_mask[..], b.mask_sign, sh, sv, w.bd);
+        return;
+    }
+    av1_comp_w_mask(dst, dst_off, ds, t1, t2, bw, bh, w.seg_mask[..], b.mask_sign, sh, sv);
+}
+
+fn av1_comp_blend_avg(
+    w:       const Av1TileWork&,
+    b:       const Av1Block&,
+    dst:     u8[:],
+    dst16:   u16[:],
+    dst_off: i64,
+    ds:      i64,
+    bw:      i64,
+    bh:      i64,
+) {
+    if b.comp_type == AV1_COMP_INTER_AVG {
+        if w.bd > 8 { av1_comp_avg_u16(dst16, dst_off, ds, w.comp0[..], w.comp1[..], bw, bh, w.bd); }
+        else { av1_comp_avg(dst, dst_off, ds, w.comp0[..], w.comp1[..], bw, bh); }
+        return;
+    }
+    let wt = w.jnt_weights[b.ref_i[0] * 8 + b.ref_i[1]];
+    if w.bd > 8 { av1_comp_w_avg_u16(dst16, dst_off, ds, w.comp0[..], w.comp1[..], bw, bh, wt, w.bd); }
+    else { av1_comp_w_avg(dst, dst_off, ds, w.comp0[..], w.comp1[..], bw, bh, wt); }
 }
 
 fn av1_recon_inter_comp_blend(
@@ -1597,6 +2113,7 @@ fn av1_recon_inter_comp_blend(
     wm:      const Av1WedgeMaster&,
     b:       const Av1Block&,
     dst:     u8[:],
+    dst16:   u16[:],
     dst_off: i64,
     ds:      i64,
     bs:      i32,
@@ -1604,27 +2121,18 @@ fn av1_recon_inter_comp_blend(
     bw:      i64,
     bh:      i64,
 ) {
-    if b.comp_type == AV1_COMP_INTER_AVG {
-        av1_comp_avg(dst, dst_off, ds, w.comp0[..], w.comp1[..], bw, bh);
-        return;
-    }
-    if b.comp_type == AV1_COMP_INTER_WEIGHTED_AVG {
-        let wt = w.jnt_weights[b.ref_i[0] * 8 + b.ref_i[1]];
-        av1_comp_w_avg(dst, dst_off, ds, w.comp0[..], w.comp1[..], bw, bh, wt);
+    if b.comp_type == AV1_COMP_INTER_AVG || b.comp_type == AV1_COMP_INTER_WEIGHTED_AVG {
+        av1_comp_blend_avg(w, b, dst, dst16, dst_off, ds, bw, bh);
         return;
     }
     let t1 = if b.mask_sign != 0 { w.comp1[..] } else { w.comp0[..] };
     let t2 = if b.mask_sign != 0 { w.comp0[..] } else { w.comp1[..] };
     if b.comp_type == AV1_COMP_INTER_SEG {
-        if pl == 0 {
-            av1_comp_w_mask(dst, dst_off, ds, t1, t2, bw, bh, w.seg_mask[..], b.mask_sign, w.has_chroma && w.ss_hor != 0, w.has_chroma && w.ss_ver != 0);
-        } else {
-            av1_comp_mask(dst, dst_off, ds, t1, t2, bw, bh, w.seg_mask[..], 0);
-        }
+        av1_comp_blend_seg(w, b, dst, dst16, dst_off, ds, pl, bw, bh, t1, t2);
         return;
     }
     if pl <= 1 { av1_wedge_fill_mask(wm, bs, b.wedge_idx, b.mask_sign, pl != 0, w.ss_hor != 0, w.ss_ver != 0, w.wmask[..]); }
-    av1_comp_mask(dst, dst_off, ds, t1, t2, bw, bh, w.wmask[..], 0);
+    av1_comp_blend_mask(w, dst, dst16, dst_off, ds, t1, t2, bw, bh, w.wmask[..]);
 }
 
 fn av1_recon_inter_comp(
@@ -1634,6 +2142,7 @@ fn av1_recon_inter_comp(
     refs:    const Av1RefMeta[:],
     b:       const Av1Block&,
     dst:     u8[:],
+    dst16:   u16[:],
     dst_off: i64,
     ds:      i64,
     bs:      i32,
@@ -1648,7 +2157,7 @@ fn av1_recon_inter_comp(
     let sv = if pl != 0 { w.ss_ver } else { 0 };
     let bw = (bw4 * (4 >> (sh as! u32))) as! i64;
     let bh = (bh4 * (4 >> (sv as! u32))) as! i64;
-    av1_recon_inter_comp_blend(w, wm, b, dst, dst_off, ds, bs, pl, bw, bh);
+    av1_recon_inter_comp_blend(w, wm, b, dst, dst16, dst_off, ds, bs, pl, bw, bh);
 }
 
 fn av1_recon_inter_y_coefs(
@@ -1712,7 +2221,12 @@ fn av1_recon_inter_uv_tx(
         let xpos = (w.bx >> w.ss_hor) as! i64;
         let ypos = (w.by >> w.ss_ver) as! i64;
         let dst_off = w.cur_slot * w.slot_cap_uv + (ypos * 4) * w.uv_stride + xpos * 4;
-        av1_inv_txfm_add(buf, dst_off, w.uv_stride, w.cf[..], eob, b.uvtx, txtp, w.last_col_lut, w.tmp_tx[..]);
+        if w.bd > 8 {
+            let buf16 = if pl == 0 { w.pool_u16[..] } else { w.pool_v16[..] };
+            av1_inv_txfm_add_u16(buf16, dst_off, w.uv_stride, w.cf[..], eob, b.uvtx, txtp, w.last_col_lut, w.tmp_tx[..], w.bd);
+        } else {
+            av1_inv_txfm_add(buf, dst_off, w.uv_stride, w.cf[..], eob, b.uvtx, txtp, w.last_col_lut, w.tmp_tx[..]);
+        }
     }
 }
 
@@ -1757,6 +2271,62 @@ fn av1_recon_inter_uv_coefs(
     w.by = save_by;
 }
 
+fn av1_recon_inter_plane(
+    w:       Av1TileWork&,
+    ts:      Av1TileState&,
+    rf:      const Av1RefMvFrame&,
+    wm:      const Av1WedgeMaster&,
+    hdr:     const Av1FrameHeader&,
+    refs:    const Av1RefMeta[:],
+    a_ctx:   Av1BlockCtx&,
+    b:       const Av1Block&,
+    dst:     u8[:],
+    dst16:   u16[:],
+    dst_off: i64,
+    ds:      i64,
+    bs:      i32,
+    pl:      i32,
+    bx4:     i32,
+    by4:     i32,
+    bw4:     i32,
+    bh4:     i32,
+    w4:      i32,
+    h4:      i32,
+) {
+    if b.comp_type == AV1_COMP_INTER_NONE {
+        av1_recon_inter_single(w, ts, rf, wm, hdr, refs, a_ctx, b, dst, dst16, dst_off, ds, bs, pl, bx4, by4, bw4, bh4, w4, h4);
+        return;
+    }
+    av1_recon_inter_comp(w, wm, hdr, refs, b, dst, dst16, dst_off, ds, bs, pl, bw4, bh4);
+}
+
+fn av1_recon_inter_chroma(
+    w:     Av1TileWork&,
+    ts:    Av1TileState&,
+    rf:    const Av1RefMvFrame&,
+    wm:    const Av1WedgeMaster&,
+    hdr:   const Av1FrameHeader&,
+    refs:  const Av1RefMeta[:],
+    src:   const u8[:],
+    b:     const Av1Block&,
+    a_ctx: Av1BlockCtx&,
+    bs:    i32,
+    bx4:   i32,
+    by4:   i32,
+    bw4:   i32,
+    bh4:   i32,
+    w4:    i32,
+    h4:    i32,
+) {
+    let uv_off = w.cur_slot * w.slot_cap_uv + ((w.by >> w.ss_ver) * 4) * w.uv_stride + ((w.bx >> w.ss_hor) * 4);
+    for pl in 1..3 {
+        let uvb = if pl == 1 { w.pool_u[..] } else { w.pool_v[..] };
+        let uv16 = if w.bd <= 8 { w.lap16[..] } else if pl == 1 { w.pool_u16[..] } else { w.pool_v16[..] };
+        av1_recon_inter_plane(w, ts, rf, wm, hdr, refs, a_ctx, b, uvb, uv16, uv_off, w.uv_stride, bs, pl as! i32, bx4, by4, bw4, bh4, w4, h4);
+    }
+    av1_recon_inter_uv_coefs(w, ts, hdr, src, b, a_ctx, bx4 >> w.ss_hor, by4 >> w.ss_ver, (w4 + w.ss_hor) >> w.ss_hor, (h4 + w.ss_ver) >> w.ss_ver);
+}
+
 fn av1_recon_b_inter(
     w:     Av1TileWork&,
     ts:    Av1TileState&,
@@ -1776,25 +2346,13 @@ fn av1_recon_b_inter(
     let w4 = imin(bw4, w.bw - w.bx);
     let h4 = imin(bh4, w.bh - w.by);
     let y_off = w.cur_slot * w.slot_cap_y + ((w.by as! i64) * 4) * w.y_stride + ((w.bx as! i64) * 4);
-    if b.comp_type == AV1_COMP_INTER_NONE {
-        av1_recon_inter_single(w, ts, rf, wm, hdr, refs, a_ctx, b, w.pool_y[..], y_off, w.y_stride, bs, 0, bx4, by4, bw4, bh4, w4, h4);
-    } else {
-        av1_recon_inter_comp(w, wm, hdr, refs, b, w.pool_y[..], y_off, w.y_stride, bs, 0, bw4, bh4);
-    }
+    let y16 = if w.bd > 8 { w.pool_y16[..] } else { w.lap16[..] };
+    av1_recon_inter_plane(w, ts, rf, wm, hdr, refs, a_ctx, b, w.pool_y[..], y16, y_off, w.y_stride, bs, 0, bx4, by4, bw4, bh4, w4, h4);
     av1_recon_inter_y_coefs(w, ts, hdr, src, b, a_ctx, bx4, by4, w4, h4);
     if !w.has_chroma || (bw4 <= w.ss_hor && (w.bx & 1) == 0) || (bh4 <= w.ss_ver && (w.by & 1) == 0) {
         w.tl_4x4_filter = b.filter2d;
         return;
     }
-    let uv_off = w.cur_slot * w.slot_cap_uv + ((w.by >> w.ss_ver) * 4) * w.uv_stride + ((w.bx >> w.ss_hor) * 4);
-    for pl in 1..3 {
-        let uvb = if pl == 1 { w.pool_u[..] } else { w.pool_v[..] };
-        if b.comp_type == AV1_COMP_INTER_NONE {
-            av1_recon_inter_single(w, ts, rf, wm, hdr, refs, a_ctx, b, uvb, uv_off, w.uv_stride, bs, pl as! i32, bx4, by4, bw4, bh4, w4, h4);
-        } else {
-            av1_recon_inter_comp(w, wm, hdr, refs, b, uvb, uv_off, w.uv_stride, bs, pl as! i32, bw4, bh4);
-        }
-    }
+    av1_recon_inter_chroma(w, ts, rf, wm, hdr, refs, src, b, a_ctx, bs, bx4, by4, bw4, bh4, w4, h4);
     w.tl_4x4_filter = b.filter2d;
-    av1_recon_inter_uv_coefs(w, ts, hdr, src, b, a_ctx, bx4 >> w.ss_hor, by4 >> w.ss_ver, (w4 + w.ss_hor) >> w.ss_hor, (h4 + w.ss_ver) >> w.ss_ver);
 }

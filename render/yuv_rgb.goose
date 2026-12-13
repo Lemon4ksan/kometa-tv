@@ -144,7 +144,7 @@ fn write_px4(dst: u8[:], off: i64, r: u8, g: u8, b: u8, order: RgbaOrder) {
     }
 }
 
-fn convert_gray_row_fast(
+simd fn convert_gray_row_fast(
     y_row: const u8[:],
     dst:   u8[:],
     width: i64,
@@ -160,7 +160,7 @@ fn convert_gray_row_fast(
     }
 }
 
-fn convert_gray10_row_fast(
+simd fn convert_gray10_row_fast(
     y_row: const u8[:],
     dst:   u8[:],
     width: i64,
@@ -263,7 +263,7 @@ inline fn convert_yuv_row_subx_tail(
     }
 }
 
-fn convert_yuv_row_subx_rgba(
+simd fn convert_yuv_row_subx_rgba(
     y_row: const u8[:],
     u_row: const u8[:],
     v_row: const u8[:],
@@ -285,7 +285,7 @@ fn convert_yuv_row_subx_rgba(
     }
 }
 
-fn convert_yuv_row_subx_bgra(
+simd fn convert_yuv_row_subx_bgra(
     y_row: const u8[:],
     u_row: const u8[:],
     v_row: const u8[:],
@@ -356,7 +356,7 @@ inline fn convert_yuv_row_444_impl(
     }
 }
 
-fn convert_yuv_row_444_rgba(
+simd fn convert_yuv_row_444_rgba(
     y_row: const u8[:],
     u_row: const u8[:],
     v_row: const u8[:],
@@ -367,7 +367,7 @@ fn convert_yuv_row_444_rgba(
     convert_yuv_row_444_impl(y_row, u_row, v_row, dst, width, c, false);
 }
 
-fn convert_yuv_row_444_bgra(
+simd fn convert_yuv_row_444_bgra(
     y_row: const u8[:],
     u_row: const u8[:],
     v_row: const u8[:],
@@ -518,7 +518,7 @@ inline fn convert_yuv_row10_subx_impl(
     }
 }
 
-fn convert_yuv_row10_subx_rgba(
+simd fn convert_yuv_row10_subx_rgba(
     y_row: const u8[:],
     u_row: const u8[:],
     v_row: const u8[:],
@@ -529,7 +529,7 @@ fn convert_yuv_row10_subx_rgba(
     convert_yuv_row10_subx_impl(y_row, u_row, v_row, dst, width, c, false);
 }
 
-fn convert_yuv_row10_subx_bgra(
+simd fn convert_yuv_row10_subx_bgra(
     y_row: const u8[:],
     u_row: const u8[:],
     v_row: const u8[:],
@@ -566,7 +566,7 @@ inline fn convert_yuv_row10_444_impl(
     }
 }
 
-fn convert_yuv_row10_444_rgba(
+simd fn convert_yuv_row10_444_rgba(
     y_row: const u8[:],
     u_row: const u8[:],
     v_row: const u8[:],
@@ -577,7 +577,7 @@ fn convert_yuv_row10_444_rgba(
     convert_yuv_row10_444_impl(y_row, u_row, v_row, dst, width, c, false);
 }
 
-fn convert_yuv_row10_444_bgra(
+simd fn convert_yuv_row10_444_bgra(
     y_row: const u8[:],
     u_row: const u8[:],
     v_row: const u8[:],

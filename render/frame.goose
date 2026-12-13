@@ -57,6 +57,8 @@ fn ok(err: VideoError) -> bool {
 root struct VideoFrame {
     width:             i64,
     height:            i64,
+    render_width:      i64 = 0,
+    render_height:     i64 = 0,
     y_stride:          i64,
     uv_stride:         i64,
     chroma_width:      i64,
@@ -228,6 +230,8 @@ fn init_frame_meta(
     let cw, ch = chroma_dims(fmt, width, height);
     f.width = width;
     f.height = height;
+    f.render_width = width;
+    f.render_height = height;
     f.y_stride = align16(width * pb);
     f.uv_stride = align16(cw * pb);
     f.chroma_width = cw;
@@ -568,6 +572,8 @@ fn export_planar_frame_u16(
 fn reset(f: VideoFrame&) {
     f.width = 0;
     f.height = 0;
+    f.render_width = 0;
+    f.render_height = 0;
     f.y_stride = 0;
     f.uv_stride = 0;
     f.chroma_width = 0;

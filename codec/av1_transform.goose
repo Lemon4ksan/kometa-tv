@@ -55,8 +55,16 @@ fn av1_last_nonzero_col(lut: const Av1LastColLut&, tx: i32, eob: i32, row_1d: i3
     return lut.data[off + eob];
 }
 
-fn av1_wht4x4_add(dst: u8[:], dst_off: i64, stride: i64, coeff: i32[:]) {
-    var tmp: i32[16] = [0; 16];
+fn clamp_bd(v: i32, max_px: i32) -> u16 {
+    return iclip(v, 0, max_px) as! u16;
+}
+
+fn av1_max_px(bd: i32) -> i32 {
+    let one: i32 = 1;
+    return (one << (iclip(bd, 1, 16) as! u32)) - 1;
+}
+
+fn av1_wht4x4_core(coeff: i32[:], tmp: i32[:]) {
     for y in 4 {
         let base = y * 4;
         for x in 4 {
@@ -68,6 +76,11 @@ fn av1_wht4x4_add(dst: u8[:], dst_off: i64, stride: i64, coeff: i32[:]) {
     for x in 4 {
         av1_wht4_1d(tmp, x, 4);
     }
+}
+
+fn av1_wht4x4_add(dst: u8[:], dst_off: i64, stride: i64, coeff: i32[:]) {
+    var tmp: i32[16] = [0; 16];
+    av1_wht4x4_core(coeff, tmp);
     for y in 4 {
         let roff = dst_off + y * stride;
         let toff = y * 4;
@@ -78,14 +91,32 @@ fn av1_wht4x4_add(dst: u8[:], dst_off: i64, stride: i64, coeff: i32[:]) {
     }
 }
 
-fn av1_inv_txfm_dc_only(dst: u8[:], dst_off: i64, stride: i64, coeff: i32[:], w: i64, h: i64, shift: i32, rect2: bool) {
+fn av1_wht4x4_add_u16(dst: u16[:], dst_off: i64, stride: i64, coeff: i32[:], bd: i32) {
+    var tmp: i32[16] = [0; 16];
+    av1_wht4x4_core(coeff, tmp);
+    let max_px = av1_max_px(bd);
+    for y in 4 {
+        let roff = dst_off + y * stride;
+        let toff = y * 4;
+        for x in 4 {
+            let p: i32 = dst[roff + x];
+            dst[roff + x] = clamp_bd(p + tmp[toff + x], max_px);
+        }
+    }
+}
+
+fn av1_inv_txfm_dc_only_coeff(coeff: i32[:], shift: i32, rect2: bool) -> i32 {
     var dc = coeff[0];
     coeff[0] = 0;
     if rect2 { dc = (dc * 181 + 128) >> 8; }
     dc = (dc * 181 + 128) >> 8;
     let rnd: i32 = (1 << shift) >> 1;
     dc = (dc + rnd) >> shift;
-    dc = (dc * 181 + 128 + 2048) >> 12;
+    return (dc * 181 + 128 + 2048) >> 12;
+}
+
+fn av1_inv_txfm_dc_only(dst: u8[:], dst_off: i64, stride: i64, coeff: i32[:], w: i64, h: i64, shift: i32, rect2: bool) {
+    let dc = av1_inv_txfm_dc_only_coeff(coeff, shift, rect2);
     for y in h {
         let roff = dst_off + y * stride;
         for x in w {
@@ -95,7 +126,19 @@ fn av1_inv_txfm_dc_only(dst: u8[:], dst_off: i64, stride: i64, coeff: i32[:], w:
     }
 }
 
-fn av1_tx_row_pass(
+fn av1_inv_txfm_dc_only_u16(dst: u16[:], dst_off: i64, stride: i64, coeff: i32[:], w: i64, h: i64, shift: i32, rect2: bool, bd: i32) {
+    let dc = av1_inv_txfm_dc_only_coeff(coeff, shift, rect2);
+    let max_px = av1_max_px(bd);
+    for y in h {
+        let roff = dst_off + y * stride;
+        for x in w {
+            let p: i32 = dst[roff + x];
+            dst[roff + x] = clamp_bd(p + dc, max_px);
+        }
+    }
+}
+
+fn av1_tx_row_pass_bd(
     coeff: i32[:],
     tmp:   i32[:],
     w:     i64,
@@ -105,9 +148,9 @@ fn av1_tx_row_pass(
     r1d:   i32,
     lcol:  i64,
     rect2: bool,
+    mn:    i32,
+    mx:    i32,
 ) {
-    let mn: i32 = -32768;
-    let mx: i32 = 32767;
     for y in lcol + 1 {
         let base = y * w;
         for x in sw {
@@ -120,6 +163,51 @@ fn av1_tx_row_pass(
         let start = (lcol + 1) * w;
         let end = sh * w;
         for i in start..end { tmp[i] = 0; }
+    }
+}
+
+fn av1_txfm_dims(tx: i32) -> i64, i64, i32, i32, i32, bool {
+    let d_base: i64 = (tx as! i64) * 8;
+    let w:      i64 = (AV1_TXFM_DIMS[d_base] as! i64) * 4;
+    let h:      i64 = (AV1_TXFM_DIMS[d_base + 1] as! i64) * 4;
+    let lw:     i32 = AV1_TXFM_DIMS[d_base + 2];
+    let lh:     i32 = AV1_TXFM_DIMS[d_base + 3];
+    let shift:  i32 = AV1_TX_SHIFT[tx];
+    let rect2 = (w * 2 == h) || (h * 2 == w);
+    return w, h, lw, lh, shift, rect2;
+}
+
+fn av1_inv_txfm_2d_core(
+    coeff:  i32[:],
+    eob:    i32,
+    tx:     i32,
+    txtp:   i32,
+    lut:    const Av1LastColLut&,
+    tmp:    i32[:],
+    w:      i64,
+    h:      i64,
+    lw:     i32,
+    lh:     i32,
+    shift:  i32,
+    rect2:  bool,
+    row_mn: i32,
+    row_mx: i32,
+    col_mn: i32,
+    col_mx: i32,
+) {
+    let r1d:  i32 = AV1_TX_ROW_1D[txtp];
+    let c1d:  i32 = AV1_TX_COL_1D[txtp];
+    let sw:   i64 = if w < 32 { w } else { 32 };
+    let sh:   i64 = if h < 32 { h } else { 32 };
+    let lcol: i64 = av1_last_nonzero_col(lut, tx, eob, r1d, c1d, lw, sh as! i32);
+    av1_tx_row_pass_bd(coeff, tmp, w, sw, sh, lw, r1d, lcol, rect2, row_mn, row_mx);
+    for i in sw * sh { coeff[i] = 0; }
+    let rnd: i32 = (1 << shift) >> 1;
+    for i in w * sh {
+        tmp[i] = iclip((tmp[i] + rnd) >> shift, col_mn, col_mx);
+    }
+    for x in w {
+        av1_apply_1d_tx(tmp, x, w, lh, c1d, col_mn, col_mx);
     }
 }
 
@@ -138,37 +226,69 @@ fn av1_inv_txfm_add(
         av1_wht4x4_add(dst, dst_off, stride, coeff);
         return;
     }
-    let d_base: i64 = (tx as! i64) * 8;
-    let w:      i64 = (AV1_TXFM_DIMS[d_base] as! i64) * 4;
-    let h:      i64 = (AV1_TXFM_DIMS[d_base + 1] as! i64) * 4;
-    let lw:     i32 = AV1_TXFM_DIMS[d_base + 2];
-    let lh:     i32 = AV1_TXFM_DIMS[d_base + 3];
-    let shift:  i32 = AV1_TX_SHIFT[tx];
-    let rect2 = (w * 2 == h) || (h * 2 == w);
+    let w, h, lw, lh, shift, rect2 = av1_txfm_dims(tx);
     if txtp == AV1_DCT_DCT && eob < 1 {
         av1_inv_txfm_dc_only(dst, dst_off, stride, coeff, w, h, shift, rect2);
         return;
     }
-    let r1d:  i32 = AV1_TX_ROW_1D[txtp];
-    let c1d:  i32 = AV1_TX_COL_1D[txtp];
-    let sw:   i64 = if w < 32 { w } else { 32 };
-    let sh:   i64 = if h < 32 { h } else { 32 };
-    let lcol: i64 = av1_last_nonzero_col(lut, tx, eob, r1d, c1d, lw, sh as! i32);
-    av1_tx_row_pass(coeff, tmp, w, sw, sh, lw, r1d, lcol, rect2);
-    for i in sw * sh { coeff[i] = 0; }
-    let rnd: i32 = (1 << shift) >> 1;
-    for i in w * sh {
-        tmp[i] = iclip((tmp[i] + rnd) >> shift, -32768, 32767);
-    }
-    for x in w {
-        av1_apply_1d_tx(tmp, x, w, lh, c1d, -32768, 32767);
-    }
+    av1_inv_txfm_2d_core(
+        coeff, eob, tx, txtp, lut, tmp,
+        w, h, lw, lh, shift, rect2,
+        -32768, 32767, -32768, 32767,
+    );
     for y in h {
         let roff = dst_off + y * stride;
         let toff = y * w;
         for x in w {
             let p: i32 = dst[roff + x];
             dst[roff + x] = clamp_u8(p + ((tmp[toff + x] + 8) >> 4));
+        }
+    }
+}
+
+fn av1_inv_txfm_add_u16(
+    dst:     u16[:],
+    dst_off: i64,
+    stride:  i64,
+    coeff:   i32[:],
+    eob:     i32,
+    tx:      i32,
+    txtp:    i32,
+    lut:     const Av1LastColLut&,
+    tmp:     i32[:],
+    bd:      i32,
+) {
+    if txtp == AV1_WHT_WHT {
+        av1_wht4x4_add_u16(dst, dst_off, stride, coeff, bd);
+        return;
+    }
+    let w, h, lw, lh, shift, rect2 = av1_txfm_dims(tx);
+    if txtp == AV1_DCT_DCT && eob < 1 {
+        av1_inv_txfm_dc_only_u16(dst, dst_off, stride, coeff, w, h, shift, rect2, bd);
+        return;
+    }
+    let one:    i32 = 1;
+    let b:      i32 = iclip(bd, 1, 16);
+    let row_sh: u32 = (b + 7) as! u32;
+    let row_r:  i32 = one << row_sh;
+    let row_mn: i32 = -row_r;
+    let row_mx: i32 = row_r - 1;
+    let col_sh: u32 = imax(15, b + 5) as! u32;
+    let col_r:  i32 = one << col_sh;
+    let col_mn: i32 = -col_r;
+    let col_mx: i32 = col_r - 1;
+    let max_px: i32 = av1_max_px(b);
+    av1_inv_txfm_2d_core(
+        coeff, eob, tx, txtp, lut, tmp,
+        w, h, lw, lh, shift, rect2,
+        row_mn, row_mx, col_mn, col_mx,
+    );
+    for y in h {
+        let roff = dst_off + y * stride;
+        let toff = y * w;
+        for x in w {
+            let p: i32 = dst[roff + x];
+            dst[roff + x] = clamp_bd(p + ((tmp[toff + x] + 8) >> 4), max_px);
         }
     }
 }
