@@ -733,6 +733,172 @@ fn test_mkv_seekhead_and_parse_cues() {
     assert(cues.len == 1);
 }
 
+fn build_sub_block_group(
+    out:     u8[>..]&,
+    track:   u8,
+    rel_tc:  i16,
+    dur_ms:  u16,
+    payload: const u8[:],
+) {
+    var blk: u8[>..] = [];
+    build_block_payload(blk, track, rel_tc, 0x00, payload);
+    var grp: u8[>..] = [];
+    ebml_write_elem(grp, 0xA1, blk[..]);
+    ebml_write_u16_be(grp, 0x9B, dur_ms);
+    ebml_write_elem(out, 0xA0, grp[..]);
+}
+
+fn test_mkv_multitrack_metadata_and_sub_cues() {
+    var info_body: u8[>..] = [];
+    const TC_SCALE: u8[3] = [0x0F, 0x42, 0x40];
+    ebml_write_elem(info_body, 0x2AD7B1, TC_SCALE[..]);
+
+    var t1: u8[>..] = [];
+    build_vp8_track(t1, 1, 0);
+
+    // Track 2: Audio A_OPUS 48kHz 2ch eng "Main Audio"
+    var a2_box: u8[>..] = [];
+    const SR_48K: u8[4] = [0x47, 0x3B, 0x80, 0x00];
+    ebml_write_elem(a2_box, 0xB5, SR_48K[..]);
+    ebml_write_u8(a2_box, 0x9F, 2);
+    var t2: u8[>..] = [];
+    ebml_write_u8(t2, 0xD7, 2);
+    ebml_write_u8(t2, 0x83, 2);
+    ebml_write_elem(t2, 0x86, "A_OPUS");
+    ebml_write_elem(t2, 0x22B59C, "eng");
+    ebml_write_elem(t2, 0x536E, "Main Audio");
+    ebml_write_elem(t2, 0xE1, a2_box[..]);
+
+    // Track 3: Audio A_AAC 44.1kHz 6ch jpn (IETF ja-JP overrides legacy lang)
+    var a3_box: u8[>..] = [];
+    const SR_44K: u8[4] = [0x47, 0x2C, 0x44, 0x00];
+    ebml_write_elem(a3_box, 0xB5, SR_44K[..]);
+    ebml_write_u8(a3_box, 0x9F, 6);
+    var t3: u8[>..] = [];
+    ebml_write_u8(t3, 0xD7, 3);
+    ebml_write_u8(t3, 0x83, 2);
+    ebml_write_u8(t3, 0x88, 0);
+    ebml_write_elem(t3, 0x86, "A_AAC");
+    ebml_write_elem(t3, 0x22B59C, "jpn");
+    ebml_write_elem(t3, 0x22B59D, "ja-JP");
+    ebml_write_elem(t3, 0xE1, a3_box[..]);
+
+    // Track 4: Disabled audio track (must not be recorded)
+    var t4: u8[>..] = [];
+    ebml_write_u8(t4, 0xD7, 4);
+    ebml_write_u8(t4, 0x83, 2);
+    ebml_write_u8(t4, 0xB9, 0);
+    ebml_write_elem(t4, 0x86, "A_VORBIS");
+
+    // Track 5: Subtitle S_TEXT/UTF8 default "English"
+    var t5: u8[>..] = [];
+    ebml_write_u8(t5, 0xD7, 5);
+    ebml_write_u8(t5, 0x83, 0x11);
+    ebml_write_elem(t5, 0x86, "S_TEXT/UTF8");
+    ebml_write_elem(t5, 0x22B59C, "eng");
+    ebml_write_elem(t5, 0x536E, "English");
+
+    // Track 6: Subtitle S_TEXT/ASS non-default "Styled"
+    var t6: u8[>..] = [];
+    ebml_write_u8(t6, 0xD7, 6);
+    ebml_write_u8(t6, 0x83, 0x11);
+    ebml_write_u8(t6, 0x88, 0);
+    ebml_write_elem(t6, 0x86, "S_TEXT/ASS");
+    ebml_write_elem(t6, 0x22B59C, "rus");
+    ebml_write_elem(t6, 0x536E, "Styled");
+
+    // Track 7: Subtitle S_VOBSUB (recorded with Unknown sub codec)
+    var t7: u8[>..] = [];
+    ebml_write_u8(t7, 0xD7, 7);
+    ebml_write_u8(t7, 0x83, 0x11);
+    ebml_write_u8(t7, 0x88, 0);
+    ebml_write_elem(t7, 0x86, "S_VOBSUB");
+
+    var tracks: u8[>..] = [];
+    ebml_write_elem(tracks, 0xAE, t1[..]);
+    ebml_write_elem(tracks, 0xAE, t2[..]);
+    ebml_write_elem(tracks, 0xAE, t3[..]);
+    ebml_write_elem(tracks, 0xAE, t4[..]);
+    ebml_write_elem(tracks, 0xAE, t5[..]);
+    ebml_write_elem(tracks, 0xAE, t6[..]);
+    ebml_write_elem(tracks, 0xAE, t7[..]);
+
+    // Cluster 1 at 1000ms: video keyframe + UTF8 sub + ASS sub + Cluster 2 at 5000ms: ASS sub
+    var c1: u8[>..] = [];
+    ebml_write_u16_be(c1, 0xE7, 1000);
+    var vblk: u8[>..] = [];
+    const VP8_KF: u8[3] = [0x10, 0x9D, 0x01];
+    build_block_payload(vblk, 1, 0, 0x80, VP8_KF[..]);
+    ebml_write_elem(c1, 0xA3, vblk[..]);
+    build_sub_block_group(c1, 5, 0, 2000, "Hello UTF-8\\NLine 2\r\n");
+    build_sub_block_group(c1, 6, 500, 1500, "1,0,Default,,0,0,0,,{\\i1}Привет,{\\i0}\\Nмир!\\hok");
+
+    var c2: u8[>..] = [];
+    ebml_write_u16_be(c2, 0xE7, 5000);
+    build_sub_block_group(c2, 6, 0, 1000, "2,0,Default,,0,0,0,,{\\an8}Second cue");
+
+    var seg: u8[>..] = [];
+    ebml_write_elem(seg, 0x1549A966, info_body[..]);
+    ebml_write_elem(seg, 0x1654AE6B, tracks[..]);
+    ebml_write_elem(seg, 0x1F43B675, c1[..]);
+    ebml_write_elem(seg, 0x1F43B675, c2[..]);
+
+    var mkv:       u8[>..] = [];
+    var ebml_body: u8[>..] = [];
+    ebml_write_elem(ebml_body, 0x4282, "matroska");
+    ebml_write_elem(mkv, 0x1A45DFA3, ebml_body[..]);
+    ebml_write_elem(mkv, 0x18538067, seg[..]);
+
+    let info, st = kometa_tv::webm_parse_header(mkv[..]);
+    assert(st.ok());
+    assert(info.audio_track_count == 2);
+    assert(info.audio_tracks[0].track_number == 2);
+    assert(kometa_tv::webm_audio_codec_id(info.audio_tracks[0]) == "A_OPUS");
+    assert(kometa_tv::webm_audio_lang(info.audio_tracks[0]) == "eng");
+    assert(kometa_tv::webm_audio_name(info.audio_tracks[0]) == "Main Audio");
+    assert(info.audio_tracks[0].sample_rate == 48000 && info.audio_tracks[0].channels == 2);
+    assert(info.audio_tracks[0].flag_default);
+
+    assert(info.audio_tracks[1].track_number == 3);
+    assert(kometa_tv::webm_audio_codec_id(info.audio_tracks[1]) == "A_AAC");
+    assert(kometa_tv::webm_audio_lang(info.audio_tracks[1]) == "ja-JP");
+    assert(info.audio_tracks[1].sample_rate == 44100 && info.audio_tracks[1].channels == 6);
+    assert(!info.audio_tracks[1].flag_default);
+
+    assert(info.sub_track_count == 3);
+    assert(info.sub_tracks[0].track_number == 5 && info.sub_tracks[0].codec == kometa_tv::WebmSubCodec.TextUtf8);
+    assert(kometa_tv::webm_sub_lang(info.sub_tracks[0]) == "eng");
+    assert(kometa_tv::webm_sub_name(info.sub_tracks[0]) == "English");
+    assert(info.sub_tracks[1].track_number == 6 && info.sub_tracks[1].codec == kometa_tv::WebmSubCodec.TextAss);
+    assert(kometa_tv::webm_sub_lang(info.sub_tracks[1]) == "rus");
+    assert(info.sub_tracks[2].track_number == 7 && info.sub_tracks[2].codec == kometa_tv::WebmSubCodec.Unknown);
+
+    // Default subtitle track (0) selects Track 5 (S_TEXT/UTF8).
+    var cues:      kometa_tv::WebmSubCue[>..] = [];
+    var text_pool: u8[>..]                    = [];
+    assert(kometa_tv::webm_extract_sub_cues(info, mkv[..], 0, cues, text_pool));
+    assert(cues.len == 1);
+    assert(cues[0].start_us == 1_000_000 && cues[0].end_us == 3_000_000);
+    let u0 = kometa_tv::slice_range(text_pool[..], cues[0].text_off, cues[0].text_len);
+    assert(u0 == "Hello UTF-8\nLine 2\n");
+
+    // Explicit Track 6 extracts S_TEXT/ASS cues with 8-comma header, {...} tag, and \N/\h stripped.
+    assert(kometa_tv::webm_extract_sub_cues(info, mkv[..], 6, cues, text_pool));
+    assert(cues.len == 2);
+    assert(cues[0].start_us == 1_500_000 && cues[0].end_us == 3_000_000);
+    let a0 = kometa_tv::slice_range(text_pool[..], cues[0].text_off, cues[0].text_len);
+    assert(a0 == "Привет,\nмир! ok");
+    assert(cues[1].start_us == 5_000_000 && cues[1].end_us == 6_000_000);
+    let a1 = kometa_tv::slice_range(text_pool[..], cues[1].text_off, cues[1].text_len);
+    assert(a1 == "Second cue");
+
+    // max_cues cap and non-text / missing tracks.
+    assert(kometa_tv::webm_extract_sub_cues(info, mkv[..], 6, cues, text_pool, 1));
+    assert(cues.len == 1);
+    assert(!kometa_tv::webm_extract_sub_cues(info, mkv[..], 7, cues, text_pool));
+    assert(!kometa_tv::webm_extract_sub_cues(info, mkv[..], 99, cues, text_pool));
+}
+
 fn main() {
     test_webm_video_mux_and_demux();
     test_mkv_avc_codec_private_and_trunc();
@@ -744,5 +910,6 @@ fn main() {
     test_mkv_content_encodings_unpack();
     test_mkv_video_lacing_xiph_fixed_ebml();
     test_mkv_seekhead_and_parse_cues();
+    test_mkv_multitrack_metadata_and_sub_cues();
     print("media webm tests ok\n");
 }

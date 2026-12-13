@@ -3,8 +3,11 @@
 
 namespace kometa_tv;
 
-const WEBM_DEFAULT_TC_NS: u64 = 1_000_000;
-const WEBM_TRACK_VIDEO:   u64 = 1;
+const WEBM_DEFAULT_TC_NS:    u64 = 1_000_000;
+const WEBM_TRACK_VIDEO:      u64 = 1;
+const WEBM_TRACK_AUDIO:      u64 = 2;
+const WEBM_TRACK_SUBTITLE:   u64 = 0x11;
+const WEBM_MAX_EXTRA_TRACKS: i32 = 8;
 
 const ID_EBML:              u32 = 0x1A45DFA3;
 const ID_EBML_MAX_ID_LEN:   u32 = 0x42F2;
@@ -27,7 +30,13 @@ const ID_TRACK_TYPE:        u32 = 0x83;
 const ID_DEF_DURATION:      u32 = 0x23E383;
 const ID_CODEC_ID:          u32 = 0x86;
 const ID_CODEC_PRIVATE:     u32 = 0x63A2;
+const ID_TRACK_NAME:        u32 = 0x536E;
+const ID_LANGUAGE:          u32 = 0x22B59C;
+const ID_LANGUAGE_IETF:     u32 = 0x22B59D;
 const ID_VIDEO:             u32 = 0xE0;
+const ID_AUDIO:             u32 = 0xE1;
+const ID_SAMPLING_FREQ:     u32 = 0xB5;
+const ID_CHANNELS:          u32 = 0x9F;
 const ID_PIXEL_WIDTH:       u32 = 0xB0;
 const ID_PIXEL_HEIGHT:      u32 = 0xBA;
 const ID_CLUSTER_TC:        u32 = 0xE7;
@@ -74,24 +83,72 @@ struct WebmVideoTrack {
     found:               bool       = false,
 }
 
+enum WebmSubCodec {
+    Unknown,
+    TextUtf8,
+    TextAss,
+}
+
+struct WebmAudioTrackInfo {
+    track_number:      u64    = 0,
+    codec_id_len:      i32    = 0,
+    codec_id:          u8[32] = [0; 32],
+    lang_len:          i32    = 0,
+    lang:              u8[16] = [0; 16],
+    name_len:          i32    = 0,
+    name:              u8[64] = [0; 64],
+    sample_rate:       u32    = 0,
+    channels:          u32    = 0,
+    codec_private_off: i64    = 0,
+    codec_private_len: i64    = 0,
+    flag_default:      bool   = true,
+}
+
+struct WebmSubTrackInfo {
+    track_number:        u64          = 0,
+    codec:               WebmSubCodec = WebmSubCodec.Unknown,
+    codec_id_len:        i32          = 0,
+    codec_id:            u8[32]       = [0; 32],
+    lang_len:            i32          = 0,
+    lang:                u8[16]       = [0; 16],
+    name_len:            i32          = 0,
+    name:                u8[64]       = [0; 64],
+    default_duration_ns: u64          = 0,
+    codec_private_off:   i64          = 0,
+    codec_private_len:   i64          = 0,
+    flag_default:        bool         = true,
+}
+
+// Decoded embedded WebM/Matroska subtitle cue referencing UTF-8 bytes in an external text pool.
+struct WebmSubCue {
+    start_us: i64 = 0,
+    end_us:   i64 = 0,
+    text_off: i64 = 0,
+    text_len: i64 = 0,
+}
+
 struct WebmInfo {
-    doc_type:             WebmDocType    = WebmDocType.Unknown,
-    segment_end:          i64            = -1,
-    segment_unknown:      bool           = false,
-    timecode_scale_ns:    u64            = WEBM_DEFAULT_TC_NS,
-    duration_us:          i64            = 0,
-    video:                WebmVideoTrack = WebmVideoTrack { .. },
-    first_cluster_offset: i64            = -1,
-    scan_pos:             i64            = -1,
-    has_tracks:           bool           = false,
-    max_id_len:           i64            = 4,
-    max_size_len:         i64            = 8,
-    segment_data_start:   i64            = -1,
-    cues_off:             i64            = -1,
-    cues_len:             i64            = 0,
-    cues_seek_off:        i64            = -1,
-    info_seek_off:        i64            = -1,
-    tracks_seek_off:      i64            = -1,
+    doc_type:             WebmDocType           = WebmDocType.Unknown,
+    segment_end:          i64                   = -1,
+    segment_unknown:      bool                  = false,
+    timecode_scale_ns:    u64                   = WEBM_DEFAULT_TC_NS,
+    duration_us:          i64                   = 0,
+    video:                WebmVideoTrack        = WebmVideoTrack { .. },
+    audio_tracks:         WebmAudioTrackInfo[8] = [WebmAudioTrackInfo { .. }; 8],
+    audio_track_count:    i32                   = 0,
+    sub_tracks:           WebmSubTrackInfo[8]   = [WebmSubTrackInfo { .. }; 8],
+    sub_track_count:      i32                   = 0,
+    first_cluster_offset: i64                   = -1,
+    scan_pos:             i64                   = -1,
+    has_tracks:           bool                  = false,
+    max_id_len:           i64                   = 4,
+    max_size_len:         i64                   = 8,
+    segment_data_start:   i64                   = -1,
+    cues_off:             i64                   = -1,
+    cues_len:             i64                   = 0,
+    cues_seek_off:        i64                   = -1,
+    info_seek_off:        i64                   = -1,
+    tracks_seek_off:      i64                   = -1,
 }
 
 // Parsed WebM CuePoint entry mapping presentation time to a Segment Cluster offset.
@@ -304,7 +361,72 @@ fn webm_parse_content_encoding(src: const u8[:], enc_el: EbmlElement, tr: WebmVi
     return true;
 }
 
-fn webm_apply_track_scalar(src: const u8[:], el: EbmlElement, tr: WebmVideoTrack&, ttype: u64&) -> bool {
+struct WebmTrackMeta {
+    codec_id_len: i32    = 0,
+    codec_id:     u8[32] = [0; 32],
+    lang_len:     i32    = 0,
+    lang:         u8[16] = [0; 16],
+    has_ietf:     bool   = false,
+    name_len:     i32    = 0,
+    name:         u8[64] = [0; 64],
+    sample_rate:  u32    = 0,
+    channels:     u32    = 0,
+}
+
+fn webm_copy_trunc(src: const u8[:], dst: u8[:], out_len: i32&) {
+    let trimmed = ebml_trim_nul(src);
+    let n = if trimmed.len < dst.len { trimmed.len } else { dst.len };
+    out_len = n as! i32;
+    for i in n {
+        dst[i] = trimmed[i];
+    }
+}
+
+fn webm_sub_codec_from_id(raw_id: const u8[:]) -> WebmSubCodec {
+    let s = ebml_trim_nul(raw_id);
+    if s == "S_TEXT/UTF8" { return WebmSubCodec.TextUtf8; }
+    if s == "S_TEXT/ASS" || s == "S_TEXT/SSA" { return WebmSubCodec.TextAss; }
+    return WebmSubCodec.Unknown;
+}
+
+fn webm_parse_audio_box(src: const u8[:], aud_el: EbmlElement, meta: WebmTrackMeta&) -> bool {
+    var pos = aud_el.payload_start;
+    while pos < aud_el.payload_end {
+        let el, st = ebml_next_element(src, pos, aud_el.payload_end, false);
+        guard st.ok() else { return false; }
+        if el.id == ID_SAMPLING_FREQ {
+            let f, ok = ebml_read_float(src, el.payload_start, el.payload_end);
+            guard ok else { return false; }
+            if f > 0.0 && f < 1.0e7 { meta.sample_rate = f as! u32; }
+        } else if el.id == ID_CHANNELS {
+            let v, ok = ebml_read_uint(src, el.payload_start, el.payload_end);
+            guard ok else { return false; }
+            if v <= 256 { meta.channels = v as! u32; }
+        }
+        pos = el.payload_end;
+    }
+    return true;
+}
+
+fn webm_apply_track_meta_text(src: const u8[:], el: EbmlElement, meta: WebmTrackMeta&) {
+    let sl = slice_range(src, el.payload_start, el.payload_end - el.payload_start);
+    if el.id == ID_LANGUAGE && !meta.has_ietf {
+        webm_copy_trunc(sl, meta.lang[..], meta.lang_len);
+    } else if el.id == ID_LANGUAGE_IETF {
+        webm_copy_trunc(sl, meta.lang[..], meta.lang_len);
+        meta.has_ietf = true;
+    } else if el.id == ID_TRACK_NAME {
+        webm_copy_trunc(sl, meta.name[..], meta.name_len);
+    }
+}
+
+fn webm_apply_track_scalar(
+    src:   const u8[:],
+    el:    EbmlElement,
+    tr:    WebmVideoTrack&,
+    meta:  WebmTrackMeta&,
+    ttype: u64&,
+) -> bool {
     if el.id == ID_TRACK_NUMBER {
         let v, ok = ebml_read_uint(src, el.payload_start, el.payload_end);
         guard ok else { return false; }
@@ -320,9 +442,12 @@ fn webm_apply_track_scalar(src: const u8[:], el: EbmlElement, tr: WebmVideoTrack
     } else if el.id == ID_CODEC_ID {
         let cid = slice_range(src, el.payload_start, el.payload_end - el.payload_start);
         tr.codec = webm_codec_from_id(cid);
+        webm_copy_trunc(cid, meta.codec_id[..], meta.codec_id_len);
     } else if el.id == ID_CODEC_PRIVATE {
         tr.codec_private_off = el.payload_start;
         tr.codec_private_len = el.payload_end - el.payload_start;
+    } else {
+        webm_apply_track_meta_text(src, el, meta);
     }
     return true;
 }
@@ -359,8 +484,103 @@ fn webm_apply_track_flag(src: const u8[:], el: EbmlElement, tr: WebmVideoTrack&,
     return true;
 }
 
+fn webm_record_audio_track(
+    tr:           WebmVideoTrack,
+    meta:         WebmTrackMeta,
+    flag_enabled: bool,
+    enc_ok:       bool,
+    info:         WebmInfo&,
+) {
+    guard flag_enabled && enc_ok && tr.track_number > 0 else { return; }
+    let idx = info.audio_track_count;
+    guard idx >= 0 && idx < WEBM_MAX_EXTRA_TRACKS else { return; }
+    info.audio_tracks[idx] = WebmAudioTrackInfo {
+        track_number:      tr.track_number,
+        codec_id_len:      meta.codec_id_len,
+        codec_id:          meta.codec_id,
+        lang_len:          meta.lang_len,
+        lang:              meta.lang,
+        name_len:          meta.name_len,
+        name:              meta.name,
+        sample_rate:       meta.sample_rate,
+        channels:          meta.channels,
+        codec_private_off: tr.codec_private_off,
+        codec_private_len: tr.codec_private_len,
+        flag_default:      tr.flag_default,
+    };
+    info.audio_track_count = idx + 1;
+}
+
+fn webm_record_sub_track(
+    tr:           WebmVideoTrack,
+    meta:         WebmTrackMeta,
+    flag_enabled: bool,
+    enc_ok:       bool,
+    info:         WebmInfo&,
+) {
+    guard flag_enabled && enc_ok && tr.track_number > 0 else { return; }
+    let idx = info.sub_track_count;
+    guard idx >= 0 && idx < WEBM_MAX_EXTRA_TRACKS else { return; }
+    let cid_len: i64 = meta.codec_id_len;
+    let cid_sl = if cid_len >= 0 && cid_len <= 32 { meta.codec_id[0..cid_len] } else { meta.codec_id[0..0] };
+    info.sub_tracks[idx] = WebmSubTrackInfo {
+        track_number:        tr.track_number,
+        codec:               webm_sub_codec_from_id(cid_sl),
+        codec_id_len:        meta.codec_id_len,
+        codec_id:            meta.codec_id,
+        lang_len:            meta.lang_len,
+        lang:                meta.lang,
+        name_len:            meta.name_len,
+        name:                meta.name,
+        default_duration_ns: tr.default_duration_ns,
+        codec_private_off:   tr.codec_private_off,
+        codec_private_len:   tr.codec_private_len,
+        flag_default:        tr.flag_default,
+    };
+    info.sub_track_count = idx + 1;
+}
+
+fn webm_dispatch_track_elem(
+    src:          const u8[:],
+    el:           EbmlElement,
+    tr:           WebmVideoTrack&,
+    meta:         WebmTrackMeta&,
+    ttype:        u64&,
+    flag_enabled: bool&,
+    enc_count:    i32&,
+    enc_ok:       bool&,
+) -> bool {
+    if el.id == ID_VIDEO { return webm_parse_video_box(src, el, tr); }
+    if el.id == ID_AUDIO { return webm_parse_audio_box(src, el, meta); }
+    if el.id == ID_CONTENT_ENCODINGS {
+        return webm_parse_content_encodings(src, el, tr, enc_count, enc_ok);
+    }
+    if el.id == ID_FLAG_ENABLED || el.id == ID_FLAG_DEFAULT {
+        return webm_apply_track_flag(src, el, tr, flag_enabled);
+    }
+    return webm_apply_track_scalar(src, el, tr, meta, ttype);
+}
+
+fn webm_finalize_track_entry(
+    tr:           WebmVideoTrack,
+    meta:         WebmTrackMeta,
+    ttype:        u64,
+    flag_enabled: bool,
+    enc_ok:       bool,
+    info:         WebmInfo&,
+) {
+    if ttype == WEBM_TRACK_VIDEO {
+        webm_select_video_track(tr, ttype, flag_enabled, enc_ok, info);
+    } else if ttype == WEBM_TRACK_AUDIO {
+        webm_record_audio_track(tr, meta, flag_enabled, enc_ok, info);
+    } else if ttype == WEBM_TRACK_SUBTITLE {
+        webm_record_sub_track(tr, meta, flag_enabled, enc_ok, info);
+    }
+}
+
 fn webm_parse_track_entry(src: const u8[:], entry: EbmlElement, info: WebmInfo&) -> bool {
     var tr = WebmVideoTrack { .. };
+    var meta = WebmTrackMeta { .. };
     var ttype = 0 as u64;
     var flag_enabled: bool = true;
     var enc_count:    i32  = 0;
@@ -369,18 +589,12 @@ fn webm_parse_track_entry(src: const u8[:], entry: EbmlElement, info: WebmInfo&)
     while pos < entry.payload_end {
         let el, st = ebml_next_element(src, pos, entry.payload_end, false);
         guard st.ok() else { return false; }
-        if el.id == ID_VIDEO {
-            guard webm_parse_video_box(src, el, tr) else { return false; }
-        } else if el.id == ID_CONTENT_ENCODINGS {
-            guard webm_parse_content_encodings(src, el, tr, enc_count, enc_ok) else { return false; }
-        } else if el.id == ID_FLAG_ENABLED || el.id == ID_FLAG_DEFAULT {
-            guard webm_apply_track_flag(src, el, tr, flag_enabled) else { return false; }
-        } else {
-            guard webm_apply_track_scalar(src, el, tr, ttype) else { return false; }
+        guard webm_dispatch_track_elem(src, el, tr, meta, ttype, flag_enabled, enc_count, enc_ok) else {
+            return false;
         }
         pos = el.payload_end;
     }
-    webm_select_video_track(tr, ttype, flag_enabled, enc_ok, info);
+    webm_finalize_track_entry(tr, meta, ttype, flag_enabled, enc_ok, info);
     return true;
 }
 
@@ -733,6 +947,31 @@ fn safe_drop_offset(cur: const WebmVideoCursor&) -> i64 {
     return if pos > 0 { pos } else { 0 };
 }
 
+fn webm_rebase_priv(off: i64&, len: i64&, drop: i64) {
+    if len > 0 && off >= 0 {
+        off -= drop;
+        if off < 0 {
+            off = 0;
+            len = 0;
+        }
+    }
+}
+
+fn webm_rebase_extra_tracks(info: WebmInfo&, drop: i64) {
+    let acnt = info.audio_track_count;
+    if acnt > 0 && acnt <= WEBM_MAX_EXTRA_TRACKS {
+        for i in acnt {
+            webm_rebase_priv(info.audio_tracks[i].codec_private_off, info.audio_tracks[i].codec_private_len, drop);
+        }
+    }
+    let scnt = info.sub_track_count;
+    if scnt > 0 && scnt <= WEBM_MAX_EXTRA_TRACKS {
+        for i in scnt {
+            webm_rebase_priv(info.sub_tracks[i].codec_private_off, info.sub_tracks[i].codec_private_len, drop);
+        }
+    }
+}
+
 // Adjusts cursor and header offsets after dropping `drop` consumed bytes from the front of the buffer.
 fn rebase(cur: WebmVideoCursor&, drop: i64) {
     guard drop > 0 else { return; }
@@ -747,13 +986,8 @@ fn rebase(cur: WebmVideoCursor&, drop: i64) {
         if cur.info.cues_off < drop { cur.info.cues_len = 0; }
         webm_shift_off(cur.info.cues_off, drop);
     }
-    if cur.info.video.codec_private_len > 0 && cur.info.video.codec_private_off >= 0 {
-        cur.info.video.codec_private_off -= drop;
-        if cur.info.video.codec_private_off < 0 {
-            cur.info.video.codec_private_off = 0;
-            cur.info.video.codec_private_len = 0;
-        }
-    }
+    webm_rebase_priv(cur.info.video.codec_private_off, cur.info.video.codec_private_len, drop);
+    webm_rebase_extra_tracks(cur.info, drop);
     webm_shift_off(cur.cluster_pos, drop);
     webm_shift_off(cur.cluster_end, drop);
     webm_shift_off(cur.elem_pos, drop);
@@ -1180,4 +1414,349 @@ fn next(cur: WebmVideoCursor&, src: const u8[:]) -> VideoPacket, DemuxStatus {
         if !st.ok() { return pkt, st; }
         if emit { return pkt, DemuxStatus.Ok; }
     }
+}
+
+fn webm_fixed_slice(buf: const u8[:], len_i32: i32) -> const u8[:] {
+    let n: i64 = len_i32;
+    guard n > 0 && n <= buf.len else { return buf[0..0]; }
+    return buf[0..n];
+}
+
+// Returns the CodecID slice for audio track entry `tr`.
+fn webm_audio_codec_id(tr: const WebmAudioTrackInfo&) -> const u8[:] {
+    return webm_fixed_slice(tr.codec_id[..], tr.codec_id_len);
+}
+
+// Returns the language tag slice for audio track entry `tr`.
+fn webm_audio_lang(tr: const WebmAudioTrackInfo&) -> const u8[:] {
+    return webm_fixed_slice(tr.lang[..], tr.lang_len);
+}
+
+// Returns the display name slice for audio track entry `tr`.
+fn webm_audio_name(tr: const WebmAudioTrackInfo&) -> const u8[:] {
+    return webm_fixed_slice(tr.name[..], tr.name_len);
+}
+
+// Returns the CodecID slice for subtitle track entry `tr`.
+fn webm_sub_codec_id(tr: const WebmSubTrackInfo&) -> const u8[:] {
+    return webm_fixed_slice(tr.codec_id[..], tr.codec_id_len);
+}
+
+// Returns the language tag slice for subtitle track entry `tr`.
+fn webm_sub_lang(tr: const WebmSubTrackInfo&) -> const u8[:] {
+    return webm_fixed_slice(tr.lang[..], tr.lang_len);
+}
+
+// Returns the display name slice for subtitle track entry `tr`.
+fn webm_sub_name(tr: const WebmSubTrackInfo&) -> const u8[:] {
+    return webm_fixed_slice(tr.name[..], tr.name_len);
+}
+
+fn webm_find_sub_track_by_num(info: const WebmInfo&, cnt: i64, track_number: u64) -> WebmSubTrackInfo, bool {
+    for i in cnt {
+        let tr .= info.sub_tracks[i];
+        if tr.codec != WebmSubCodec.Unknown && tr.track_number == track_number {
+            return tr, true;
+        }
+    }
+    return WebmSubTrackInfo { .. }, false;
+}
+
+fn webm_find_default_sub_track(info: const WebmInfo&, cnt: i64) -> WebmSubTrackInfo, bool {
+    var fallback_idx: i64 = -1;
+    for i in cnt {
+        let tr .= info.sub_tracks[i];
+        guard tr.codec != WebmSubCodec.Unknown else { continue; }
+        if tr.flag_default { return tr, true; }
+        if fallback_idx < 0 { fallback_idx = i; }
+    }
+    if fallback_idx >= 0 && fallback_idx < cnt {
+        return info.sub_tracks[fallback_idx], true;
+    }
+    return WebmSubTrackInfo { .. }, false;
+}
+
+fn webm_find_sub_track(info: const WebmInfo&, track_number: u64) -> WebmSubTrackInfo, bool {
+    let cnt: i64 = info.sub_track_count;
+    guard cnt > 0 && cnt <= WEBM_MAX_EXTRA_TRACKS else { return WebmSubTrackInfo { .. }, false; }
+    if track_number > 0 { return webm_find_sub_track_by_num(info, cnt, track_number); }
+    return webm_find_default_sub_track(info, cnt);
+}
+
+fn webm_scale_ticks_us(ticks: u64, scale_ns: u64, fallback_us: i64) -> i64 {
+    if ticks == 0 { return fallback_us; }
+    guard scale_ns > 0 && ticks <= EBML_ALL_ONES_U64 / scale_ns else { return fallback_us; }
+    let us = (ticks * scale_ns) / 1000;
+    guard us <= EBML_MAX_I64_U64 else { return fallback_us; }
+    return us as! i64;
+}
+
+fn webm_ass_block_text(raw: const u8[:]) -> const u8[:] {
+    var commas: i32 = 0;
+    for i in raw.len {
+        if raw[i] == ',' {
+            commas += 1;
+            if commas == 8 {
+                let start = i + 1;
+                guard start >= 0 && start <= raw.len else { return raw[0..0]; }
+                return raw[start..raw.len];
+            }
+        }
+    }
+    return raw;
+}
+
+fn webm_find_brace_end(raw: const u8[:], start: i64, n: i64) -> i64 {
+    guard start >= 0 && start + 1 < n && n <= raw.len else { return -1; }
+    for j in (start + 1)..n {
+        if raw[j] == '}' { return j; }
+    }
+    return -1;
+}
+
+fn webm_sub_escape_byte(nx: u8) -> u8, bool {
+    if nx == 'N' || nx == 'n' { return '\n', true; }
+    if nx == 'h' { return ' ', true; }
+    return 0, false;
+}
+
+fn webm_trim_trailing_nul(raw: const u8[:]) -> const u8[:] {
+    var end_n = raw.len;
+    for _ in raw.len {
+        guard end_n > 0 && raw[end_n - 1] == 0 else { break; }
+        end_n -= 1;
+    }
+    guard end_n > 0 && end_n <= raw.len else { return raw[0..0]; }
+    return raw[0..end_n];
+}
+
+fn webm_sub_clean_step(s: const u8[:], i: i64, out: u8[>..]&) -> i64 {
+    let ch = s[i];
+    if ch == '\r' || ch == 0 { return i + 1; }
+    if ch == '{' {
+        let close_i = webm_find_brace_end(s, i, s.len);
+        if close_i >= 0 { return close_i + 1; }
+    }
+    if ch == '\\' && i + 1 < s.len {
+        let rep, matched = webm_sub_escape_byte(s[i + 1]);
+        if matched {
+            out.push(rep);
+            return i + 2;
+        }
+    }
+    out.push(ch);
+    return i + 1;
+}
+
+fn webm_append_clean_sub_text(raw: const u8[:], out: u8[>..]&) {
+    let s = webm_trim_trailing_nul(raw);
+    var skip_until: i64 = 0;
+    for i in s.len {
+        if i < skip_until { continue; }
+        skip_until = webm_sub_clean_step(s, i, out);
+    }
+}
+
+fn webm_emit_sub_block(
+    src:        const u8[:],
+    b_start:    i64,
+    b_end:      i64,
+    target:     const WebmSubTrackInfo&,
+    scale_ns:   u64,
+    cluster_tc: u64,
+    dur_us:     i64,
+    out_cues:   WebmSubCue[>..]&,
+    out_text:   u8[>..]&,
+) -> bool {
+    let tr_num, unknown, rel_pos, st_tr = ebml_read_vint_size(src, b_start, b_end, 8, DemuxStatus.Corrupted);
+    guard st_tr.ok() && !unknown else { return false; }
+    guard rel_pos >= 0 && b_end <= src.len && rel_pos <= b_end - 3 else { return false; }
+    if tr_num != target.track_number { return true; }
+
+    let flags = src[rel_pos + 2];
+    let lacing = (flags >> 1) & 3;
+    guard lacing == 0 else { return true; }
+
+    let hi_rel:  u16 = src[rel_pos];
+    let lo_rel:  u16 = src[rel_pos + 1];
+    let raw_rel: u16 = (hi_rel << 8) | lo_rel;
+    let start_us = webm_compute_pts_us(cluster_tc, raw_rel as! i16, scale_ns);
+    let end_us = if dur_us > 0 && start_us <= (EBML_MAX_I64_U64 as! i64) - dur_us {
+        start_us + dur_us
+    } else {
+        start_us
+    };
+
+    let pay = slice_range(src, rel_pos + 3, b_end - (rel_pos + 3));
+    let raw_txt = if target.codec == WebmSubCodec.TextAss { webm_ass_block_text(pay) } else { pay };
+    let text_off = out_text.len;
+    webm_append_clean_sub_text(raw_txt, out_text);
+    let text_len = out_text.len - text_off;
+    if text_len > 0 {
+        out_cues.push(WebmSubCue {
+            start_us: start_us,
+            end_us:   end_us,
+            text_off: text_off,
+            text_len: text_len,
+        });
+    }
+    return true;
+}
+
+fn webm_sub_block_group(
+    src:        const u8[:],
+    grp:        EbmlElement,
+    target:     const WebmSubTrackInfo&,
+    scale_ns:   u64,
+    cluster_tc: u64,
+    out_cues:   WebmSubCue[>..]&,
+    out_text:   u8[>..]&,
+) -> bool {
+    var has_block = false;
+    var blk_s: i64 = 0;
+    var blk_e: i64 = 0;
+    var dur_ticks = 0 as u64;
+    var pos = grp.payload_start;
+    while pos < grp.payload_end {
+        let el, st = ebml_next_element(src, pos, grp.payload_end, false);
+        guard st.ok() else { return false; }
+        if el.id == ID_BLOCK {
+            has_block = true;
+            blk_s = el.payload_start;
+            blk_e = el.payload_end;
+        } else if el.id == ID_BLOCK_DURATION {
+            let v, ok = ebml_read_uint(src, el.payload_start, el.payload_end);
+            guard ok else { return false; }
+            dur_ticks = v;
+        }
+        pos = el.payload_end;
+    }
+    guard has_block else { return true; }
+    let def_dur: i64 = (target.default_duration_ns / 1000) as! i64;
+    let dur_us = webm_scale_ticks_us(dur_ticks, scale_ns, def_dur);
+    return webm_emit_sub_block(src, blk_s, blk_e, target, scale_ns, cluster_tc, dur_us, out_cues, out_text);
+}
+
+fn webm_sub_cluster_elem(
+    src:        const u8[:],
+    el:         EbmlElement,
+    decl_end:   i64,
+    target:     const WebmSubTrackInfo&,
+    scale_ns:   u64,
+    cluster_tc: u64&,
+    out_cues:   WebmSubCue[>..]&,
+    out_text:   u8[>..]&,
+) -> bool {
+    if el.id == ID_CLUSTER_TC {
+        let v, ok = ebml_read_uint(src, el.payload_start, decl_end);
+        guard ok else { return false; }
+        cluster_tc = v;
+        return true;
+    }
+    if el.id == ID_SIMPLE_BLOCK {
+        let def_dur: i64 = (target.default_duration_ns / 1000) as! i64;
+        return webm_emit_sub_block(src, el.payload_start, decl_end, target, scale_ns, cluster_tc, def_dur, out_cues, out_text);
+    }
+    if el.id == ID_BLOCK_GROUP {
+        var grp = el;
+        grp.payload_end = decl_end;
+        return webm_sub_block_group(src, grp, target, scale_ns, cluster_tc, out_cues, out_text);
+    }
+    return true;
+}
+
+fn webm_sub_cluster(
+    src:      const u8[:],
+    cl_el:    EbmlElement,
+    cl_end:   i64,
+    target:   const WebmSubTrackInfo&,
+    scale_ns: u64,
+    max_cues: i64,
+    out_cues: WebmSubCue[>..]&,
+    out_text: u8[>..]&,
+) -> bool {
+    var cluster_tc = 0 as u64;
+    var pos = cl_el.payload_start;
+    while pos < cl_end {
+        if out_cues.len >= max_cues { break; }
+        let el, decl_end, st = ebml_peek_header(src, pos, cl_end, false);
+        if st == DemuxStatus.End { break; }
+        guard st.ok() && !el.unknown_size && decl_end <= cl_end else { return false; }
+        guard webm_sub_cluster_elem(src, el, decl_end, target, scale_ns, cluster_tc, out_cues, out_text) else {
+            return false;
+        }
+        pos = decl_end;
+    }
+    return true;
+}
+
+fn webm_sub_scan_step(
+    src:      const u8[:],
+    pos:      i64&,
+    seg_lim:  i64,
+    target:   const WebmSubTrackInfo&,
+    scale_ns: u64,
+    max_cues: i64,
+    out_cues: WebmSubCue[>..]&,
+    out_text: u8[>..]&,
+) -> bool, bool {
+    let el, decl_end, st = ebml_peek_header(src, pos, seg_lim, true);
+    if st == DemuxStatus.End { return true, true; }
+    guard st.ok() else { return true, false; }
+    let cl_end = if el.unknown_size || decl_end > seg_lim { seg_lim } else { decl_end };
+    if el.id == ID_CLUSTER {
+        guard webm_sub_cluster(src, el, cl_end, target, scale_ns, max_cues, out_cues, out_text) else {
+            return true, false;
+        }
+    } else if el.unknown_size || decl_end > seg_lim {
+        return true, true;
+    }
+    pos = cl_end;
+    return false, true;
+}
+
+fn webm_sub_seg_limit(info: const WebmInfo&, src_len: i64) -> i64 {
+    if info.segment_unknown || info.segment_end < 0 || info.segment_end > src_len { return src_len; }
+    return info.segment_end;
+}
+
+fn webm_sub_scan_loop(
+    src:      const u8[:],
+    start:    i64,
+    seg_lim:  i64,
+    target:   const WebmSubTrackInfo&,
+    scale_ns: u64,
+    max_cues: i64,
+    out_cues: WebmSubCue[>..]&,
+    out_text: u8[>..]&,
+) -> bool {
+    var pos = start;
+    while pos >= 0 && pos < seg_lim {
+        if out_cues.len >= max_cues { break; }
+        let done, ok = webm_sub_scan_step(src, pos, seg_lim, target, scale_ns, max_cues, out_cues, out_text);
+        guard ok else { return false; }
+        if done { break; }
+    }
+    return true;
+}
+
+// Extracts embedded `S_TEXT/UTF8` / `S_TEXT/ASS` subtitle cues from `src` for `track_number` (`0` = default).
+fn webm_extract_sub_cues(
+    info:         const WebmInfo&,
+    src:          const u8[:],
+    track_number: u64,
+    out_cues:     WebmSubCue[>..]&,
+    out_text:     u8[>..]&,
+    max_cues:     i64 = 16384,
+) -> bool {
+    out_cues.clear();
+    out_text.clear();
+    guard max_cues >= 0 && info.segment_data_start >= 0 else { return false; }
+    let target, found = webm_find_sub_track(info, track_number);
+    guard found else { return false; }
+
+    let scale_ns = if info.timecode_scale_ns > 0 { info.timecode_scale_ns } else { WEBM_DEFAULT_TC_NS };
+    let seg_lim = webm_sub_seg_limit(info, src.len);
+    let start = if info.first_cluster_offset >= 0 { info.first_cluster_offset } else { info.segment_data_start };
+    return webm_sub_scan_loop(src, start, seg_lim, target, scale_ns, max_cues, out_cues, out_text);
 }

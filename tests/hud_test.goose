@@ -626,6 +626,154 @@ fn test_headless_null_backend_sdf_icons() {
     assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 11);
 }
 
+fn has_rect_rgba(dl: const raven::DisplayList&, rgba: u32) -> bool {
+    for i in dl.cmds.len {
+        let cmd = dl.cmds[i];
+        if cmd.kind == raven::CMD_RECT && cmd.rgba == rgba {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn count_rect_rgba(dl: const raven::DisplayList&, rgba: u32) -> i64 {
+    var cnt: i64 = 0;
+    for i in dl.cmds.len {
+        let cmd = dl.cmds[i];
+        if cmd.kind == raven::CMD_RECT && cmd.rgba == rgba {
+            cnt += 1;
+        }
+    }
+    return cnt;
+}
+
+fn find_rect_rgba(dl: const raven::DisplayList&, rgba: u32) -> raven::DisplayCmd, bool {
+    for i in dl.cmds.len {
+        let cmd = dl.cmds[i];
+        if cmd.kind == raven::CMD_RECT && cmd.rgba == rgba {
+            return cmd, true;
+        }
+    }
+    return raven::DisplayCmd { .. }, false;
+}
+
+fn test_empty_state_and_drop_overlay() {
+    var dl = raven::DisplayList { .. };
+    raven::init_display_list(dl);
+
+    kometa_tv_ui::hud_draw_empty_state(dl, 1280.0, 720.0, 0, 0, 0, false);
+    assert(dl.cmds[0].kind == raven::CMD_RECT && dl.cmds[0].rgba == kometa_tv_ui::HUD_COL_BACKDROP);
+    assert(count_cmd_kind(dl, raven::CMD_GLASS) == 1);
+    assert(has_text_slice(dl, "Kometa TV"));
+    assert(has_text_slice(dl, "Drop video, GIF, APNG or WebP here | Ctrl+O Open | Ctrl+V Paste"));
+    assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_BAR_BORDER, 300.0));
+    assert(!has_outline_rgba(dl, kometa_tv_ui::HUD_COL_DROP_BORDER, 100.0));
+
+    kometa_tv_ui::hud_draw_empty_state(dl, 1280.0, 720.0, 0, 0, 0, true);
+    assert(has_text_slice(dl, "Kometa TV"));
+    assert(has_rect_rgba(dl, kometa_tv_ui::HUD_COL_DROP_TINT));
+    assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_DROP_BORDER, 1200.0));
+    assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_DROP_GLOW, 1200.0));
+
+    kometa_tv_ui::hud_draw_empty_state(dl, 0.0, 0.0, 0, 0, 0, true);
+    assert(dl.cmds.len == 0);
+    kometa_tv_ui::hud_draw_empty_state(dl, 100.0, 60.0, 0, 0, 0, true);
+    assert(dl.cmds.len == 1);
+
+    // Drop border overlay also draws over video frames in hud_render even when HUD is hidden.
+    let lay = kometa_tv_ui::hud_compute_layout(1280.0, 720.0, 1280, 720);
+    var st = kometa_tv_ui::HudState { .. };
+    st.win_w = 1280.0;
+    st.win_h = 720.0;
+    st.last_activity_us = 100;
+    st.now_us = 5_000_000;
+    st.drop_active = true;
+    var info = kometa_av::AvMediaInfo { .. };
+    info.video_codec = kometa_tv::VideoCodec.H264;
+    info.width = 1280;
+    info.height = 720;
+    info.duration_us = 120_000_000;
+    info.has_video = true;
+
+    let icons = kometa_tv_ui::HudIcons { .. };
+    kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 0, "clip.mp4");
+    assert(has_rect_rgba(dl, kometa_tv_ui::HUD_COL_DROP_TINT));
+    assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_DROP_BORDER, 1200.0));
+}
+
+fn test_ab_loop_and_top_badges_and_help() {
+    var dl = raven::DisplayList { .. };
+    raven::init_display_list(dl);
+    let icons = kometa_tv_ui::HudIcons { .. };
+    let lay = kometa_tv_ui::hud_compute_layout(1280.0, 720.0, 1280, 720);
+
+    var st = kometa_tv_ui::HudState { .. };
+    st.win_w = 1280.0;
+    st.win_h = 720.0;
+    st.paused = true;
+    st.pos_us = 15_000_000;
+    st.duration_us = 120_000_000;
+    st.ab_a_us = 30_000_000;
+    st.ab_b_us = 90_000_000;
+    st.topmost = true;
+    st.rotation_deg = 90;
+    st.zoom_mode = 0;
+
+    var info = kometa_av::AvMediaInfo { .. };
+    info.video_codec = kometa_tv::VideoCodec.Av1;
+    info.width = 1280;
+    info.height = 720;
+    info.duration_us = 120_000_000;
+    info.has_video = true;
+
+    kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 0, "ab_clip.mp4");
+    assert(count_rect_rgba(dl, kometa_tv_ui::HUD_COL_AB_SEG) == 1);
+    assert(count_rect_rgba(dl, kometa_tv_ui::HUD_COL_AB_MARK) == 2);
+    let seg_cmd, seg_ok = find_rect_rgba(dl, kometa_tv_ui::HUD_COL_AB_SEG);
+    assert(seg_ok);
+    assert(near_f32(seg_cmd.x, lay.track_x + lay.track_w * 0.25, 0.5));
+    assert(near_f32(seg_cmd.w, lay.track_w * 0.50, 0.5));
+    assert(has_text_slice(dl, "PIN"));
+    assert(has_text_slice(dl, "90deg"));
+
+    // Only A set emits single tick marker without segment highlight; Fill zoom badge renders cleanly.
+    st.ab_b_us = -1;
+    st.topmost = false;
+    st.rotation_deg = 0;
+    st.zoom_mode = 1;
+    kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 0, "ab_clip.mp4");
+    assert(count_rect_rgba(dl, kometa_tv_ui::HUD_COL_AB_SEG) == 0);
+    assert(count_rect_rgba(dl, kometa_tv_ui::HUD_COL_AB_MARK) == 1);
+    assert(!has_text_slice(dl, "PIN"));
+    assert(has_text_slice(dl, "Fill"));
+
+    // Combined rotation + 1:1 zoom badge.
+    st.rotation_deg = 270;
+    st.zoom_mode = 2;
+    kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 0, "ab_clip.mp4");
+    assert(has_text_slice(dl, "270deg | 1:1"));
+
+    // Zero duration suppresses A-B markers.
+    st.duration_us = 0;
+    info.duration_us = 0;
+    st.ab_b_us = 90_000_000;
+    kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 0, "ab_clip.mp4");
+    assert(count_rect_rgba(dl, kometa_tv_ui::HUD_COL_AB_SEG) == 0);
+    assert(count_rect_rgba(dl, kometa_tv_ui::HUD_COL_AB_MARK) == 0);
+
+    // Help overlay includes new shortcut lines.
+    st.paused = false;
+    st.now_us = 10_000_000;
+    st.show_help = true;
+    kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 0, "ab_clip.mp4");
+    assert(has_text_slice(dl, "Shortcuts (H / F1)"));
+    assert(has_text_slice(dl, "R / Shift+L   Loop / A-B loop"));
+    assert(has_text_slice(dl, "M / V / C     Mute / Subtitles / Subtitles track"));
+    assert(has_text_slice(dl, "Alt+R / Z / T Rotate 90 / Zoom / Topmost"));
+    assert(has_text_slice(dl, "Ctrl+O / V    Open file / Paste path"));
+    assert(has_text_slice(dl, "F2..F5        Analyzer panels"));
+}
+
 fn main() {
     test_layout_aspect_and_bounds();
     test_layout_letterbox_bounds();
@@ -636,6 +784,8 @@ fn main() {
     test_render_display_list();
     test_top_bar_truncation_and_icons();
     test_render_video_error_ui();
+    test_empty_state_and_drop_overlay();
+    test_ab_loop_and_top_badges_and_help();
     test_headless_null_backend_sdf_icons();
     print("hud tests ok\n");
 }
