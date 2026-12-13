@@ -1,4 +1,8 @@
 # Task runner recipes for kometa-tv
+#
+# Offloaded laptop build (alternative to local `just build` on Windows):
+#   laptop-run -- goose build -O2 -o bin/kometa-tv.exe app/main.goose
+#   laptop-run --pull bin/kometa-tv.exe
 
 set windows-shell := ["powershell.exe", "-NoLogo", "-ExecutionPolicy", "Bypass", "-Command"]
 
@@ -7,6 +11,9 @@ default:
 
 check target=".":
     goose-lit check "{{ target }}"
+
+check-entry entry="app/main.goose":
+    goose check "{{ entry }}"
 
 [unix]
 test pattern="tests" *args:
@@ -23,8 +30,17 @@ test pattern="tests" *args:
 test pattern="tests" *args:
     $env:GOOSE_CC = (Resolve-Path tools/gcc_noavx.cmd).Path; goose-lit "{{ pattern }}" {{ args }}
 
+gate target="." max="25":
+    goose-lit gate "{{ target }}" {{ max }}
+
 crap target="." threshold="25.0":
     goose-lit crap "{{ target }}" --threshold {{ threshold }}
+
+sloc target=".":
+    goose-lit sloc "{{ target }}" --smells --no-baseline
+
+profile target="benches/codec_bench.goose" *args:
+    goose-lit profile "{{ target }}" {{ args }}
 
 fmt:
     goose format .
@@ -34,3 +50,30 @@ fmt-check:
 
 lint:
     ruff check tools/
+
+oracle *args:
+    python tools/diff_oracle.py {{ args }}
+
+[unix]
+build:
+    #!/usr/bin/env sh
+    set -eu
+    mkdir -p bin
+    if [ -z "${CLUTCH_DISABLE:-}" ] || [ "${CLUTCH_DISABLE:-}" = "0" ]; then
+        if command -v clutch >/dev/null 2>&1; then
+            export GOOSE_CC=clutch
+        fi
+    fi
+    goose build -O2 -o bin/kometa-tv app/main.goose
+
+[windows]
+build:
+    New-Item -ItemType Directory -Force -Path bin | Out-Null
+    $env:GOOSE_CC = (Resolve-Path tools/gcc_noavx.cmd).Path; goose build -O2 -o bin/kometa-tv.exe app/main.goose; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if (Test-Path vendor/goose-raven/vendor/raven/bin/raven.dll) { Copy-Item -Force vendor/goose-raven/vendor/raven/bin/raven.dll bin/raven.dll }
+
+package *args:
+    python tools/package_dist.py {{ args }}
+
+dist *args:
+    python tools/package_dist.py {{ args }}
