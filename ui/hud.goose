@@ -99,6 +99,10 @@ struct HudState {
     topmost:          bool                     = false,
     rotation_deg:     i32                      = 0,
     zoom_mode:        i32                      = 0,
+    analyzer_open:    bool                     = false,
+    overlay_mode:     i32                      = 0,
+    channel_mode:     i32                      = 0,
+    scope_mode:       i32                      = 0,
     osd_expire_us:    i64                      = 0,
     osd_len:          i32                      = 0,
     osd_text:         u8[96]                   = [0; 96],
@@ -1005,6 +1009,17 @@ fn hud_draw_top_status_pills(
         hud_format_transform_badge(st.rotation_deg, st.zoom_mode, xf_buf);
         lim = hud_draw_top_right_pill(dl, lay, font_ui, xf_buf[..], true, title_x, lim);
     }
+    let ch_badge = scopes_channel_badge(st.channel_mode);
+    if ch_badge.len > 0 {
+        lim = hud_draw_top_right_pill(dl, lay, font_ui, ch_badge, true, title_x, lim);
+    }
+    let ov_badge = scopes_overlay_badge(st.overlay_mode);
+    if ov_badge.len > 0 {
+        lim = hud_draw_top_right_pill(dl, lay, font_ui, ov_badge, true, title_x, lim);
+    }
+    if st.analyzer_open {
+        lim = hud_draw_top_right_pill(dl, lay, font_ui, "F2 ANLZ", true, title_x, lim);
+    }
     return lim;
 }
 
@@ -1787,8 +1802,8 @@ fn hud_draw_help_overlay(
 ) {
     guard st.show_help else { return; }
     guard st.win_w >= 260.0 && st.win_h >= 200.0 else { return; }
-    let card_w = hud_min_f32(450.0, hud_max_f32(st.win_w - 32.0, 220.0));
-    let card_h = hud_min_f32(280.0, hud_max_f32(st.win_h - 32.0, 140.0));
+    let card_w = hud_min_f32(470.0, hud_max_f32(st.win_w - 32.0, 220.0));
+    let card_h = hud_min_f32(334.0, hud_max_f32(st.win_h - 32.0, 140.0));
     let card_x = (st.win_w - card_w) * 0.5;
     let card_y = (st.win_h - card_h) * 0.5;
 
@@ -1811,8 +1826,11 @@ fn hud_draw_help_overlay(
     hud_draw_help_line(dl, font_mono, tx, card_y + 180.0, max_y, "Ctrl+O / V    Open file / Paste path", HUD_COL_TEXT);
     hud_draw_help_line(dl, font_mono, tx, card_y + 198.0, max_y, "N / P         Next / Previous track", HUD_COL_TEXT);
     hud_draw_help_line(dl, font_mono, tx, card_y + 216.0, max_y, "I / Shift+S   Stats / Save BMP screenshot", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 234.0, max_y, "F2..F5        Analyzer panels", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 252.0, max_y, "F / DblClick  Fullscreen | Esc / Q Quit", HUD_COL_TEXT_MUTED);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 234.0, max_y, "F2            Signal & Codec Analyzer dock", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 252.0, max_y, "F3            Cycle MV / QP / Block overlay", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 270.0, max_y, "F4            Cycle Y / Cb / Cr / FalseColor / Alpha", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 288.0, max_y, "F5            Cycle Scope (Wave / Parade / Vec / All)", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 306.0, max_y, "F / DblClick  Fullscreen | Esc / Q Quit", HUD_COL_TEXT_MUTED);
 }
 
 fn hud_draw_visible_chrome(
@@ -1836,6 +1854,81 @@ fn hud_draw_visible_chrome(
     hud_draw_bar_chrome(dl, lay);
     hud_draw_seek_bar(dl, lay, st, font_mono, info.duration_us);
     hud_draw_controls_row(dl, icons, lay, st, font_mono);
+}
+
+fn hud_render_post_stage(
+    dl:           raven::DisplayList&,
+    icons:        const HudIcons&,
+    lay:          const HudLayout&,
+    st:           const HudState&,
+    info:         const kometa_av::AvMediaInfo&,
+    font_ui:      u32,
+    font_ui_bold: u32,
+    font_mono:    u32,
+    win_w:        f32,
+    win_h:        f32,
+    title:        const u8[:],
+    sub_text:     const u8[:],
+    vis:          bool,
+) {
+    let _ = icons;
+    let _ = info;
+    let _ = font_ui_bold;
+    let _ = win_w;
+    let _ = win_h;
+    let _ = title;
+    hud_draw_subtitles(dl, lay, st, vis, font_ui, sub_text);
+    hud_draw_osd_toast(dl, lay, st, vis, font_ui);
+    hud_draw_stats_overlay(dl, lay, st, info, vis, font_ui, font_mono);
+    hud_draw_help_overlay(dl, st, font_ui, font_mono);
+    hud_draw_drop_overlay(dl, win_w, win_h, st.drop_active);
+}
+
+// Emits full HUD, optional F3 bitstream overlay over the video quad, and optional F2 Signal & Codec Analyzer dock.
+fn hud_render_with_analyzer(
+    dl:            raven::DisplayList&,
+    tex_id:        u32,
+    icons:         const HudIcons&,
+    lay:           const HudLayout&,
+    st:            const HudState&,
+    info:          const kometa_av::AvMediaInfo&,
+    font_ui:       u32,
+    font_ui_bold:  u32,
+    font_mono:     u32,
+    title:         const u8[:],
+    sub_text:      const u8[:],
+    overlay_cells: const kometa_video::BlockOverlayCell[:],
+    frame_w:       i32,
+    frame_h:       i32,
+    dock_tex:      const ScopeDockTextures&,
+    luma:          const kometa_av::FrameLumaStats&,
+    codec:         const ScopeCodecSnapshot&,
+    audio:         const ScopeAudioSnapshot&,
+) {
+    raven::dl_clear(dl);
+    let win_w: f32 = if st.win_w > 0.0 { st.win_w } else { 0.0 };
+    let win_h: f32 = if st.win_h > 0.0 { st.win_h } else { 0.0 };
+    if !(win_w > 0.0 && win_h > 0.0) { return; }
+
+    hud_draw_stage(dl, tex_id, win_w, win_h, lay, st, font_ui, font_ui_bold);
+    let ov_mode = scopes_overlay_from_i32(st.overlay_mode);
+    if ov_mode != BitstreamOverlayMode.Off {
+        scopes_draw_bitstream_overlay(
+            dl, lay, ov_mode, overlay_cells, codec.grid_cols, codec.grid_rows, codec.cell_px,
+            frame_w, frame_h, st.rotation_deg, codec.video_codec,
+        );
+    }
+    let vis = hud_is_visible(st) && lay.bar_w > 0.0 && lay.bar_h > 0.0;
+    if vis {
+        hud_draw_visible_chrome(dl, icons, lay, st, info, font_ui, font_ui_bold, font_mono, win_w, win_h, title);
+    }
+    if st.analyzer_open {
+        let dlay = scopes_compute_dock_layout(win_w, win_h, lay, vis);
+        scopes_draw_dock(
+            dl, dlay, scopes_dock_from_i32(st.scope_mode), dock_tex, luma, codec, audio, font_ui, font_mono,
+        );
+    }
+    hud_render_post_stage(dl, icons, lay, st, info, font_ui, font_ui_bold, font_mono, win_w, win_h, title, sub_text, vis);
 }
 
 // Emits backdrop, video quad, letterbox hairline, scrims, floating header, bottom dock, subtitles, OSD, stats, help, and drop border into `dl`.
@@ -1862,9 +1955,5 @@ fn hud_render(
     if vis {
         hud_draw_visible_chrome(dl, icons, lay, st, info, font_ui, font_ui_bold, font_mono, win_w, win_h, title);
     }
-    hud_draw_subtitles(dl, lay, st, vis, font_ui, sub_text);
-    hud_draw_osd_toast(dl, lay, st, vis, font_ui);
-    hud_draw_stats_overlay(dl, lay, st, info, vis, font_ui, font_mono);
-    hud_draw_help_overlay(dl, st, font_ui, font_mono);
-    hud_draw_drop_overlay(dl, win_w, win_h, st.drop_active);
+    hud_render_post_stage(dl, icons, lay, st, info, font_ui, font_ui_bold, font_mono, win_w, win_h, title, sub_text, vis);
 }

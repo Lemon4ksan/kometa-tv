@@ -207,3 +207,82 @@ fn vp9_decode_packet(
     dec.last_shown = shown_any;
     return VideoError.Ok;
 }
+
+fn vp9_telem_frame_type(hdr: const Vp9FrameHeader&) -> CodecFrameType {
+    if vp9_is_intra_only(hdr) { return CodecFrameType.Intra; }
+    if !hdr.show_frame { return CodecFrameType.AltRef; }
+    return CodecFrameType.Inter;
+}
+
+fn vp9_telem_qp(hdr: const Vp9FrameHeader&, seg_id: i32) -> u8 {
+    var q = hdr.base_qindex;
+    let sid: i64 = seg_id;
+    if hdr.seg.enabled && sid >= 0 && sid < 8 && (hdr.seg.feature_mask[sid] & 1) != 0 {
+        let alt = hdr.seg.feature_data[sid * 4];
+        q = if hdr.seg.abs_delta { alt } else { hdr.base_qindex + alt };
+    }
+    return iclip(q, 0, 255) as! u8;
+}
+
+fn vp9_capture_cell(dec: const Vp9Decoder&, work: const Vp9TileWork&, bx: i32, by: i32, telem: FrameTelemetry&) {
+    let mi_col: i64 = bx * 2;
+    let mi_row: i64 = by * 2;
+    guard mi_col >= 0 && mi_col < dec.hdr.mi_cols && mi_row >= 0 && mi_row < dec.hdr.mi_rows else { return; }
+    let gidx = mi_row * dec.hdr.mi_cols + mi_col;
+    guard gidx >= 0 && gidx < work.mi_grid.len else { return; }
+    let midx: i64 = work.mi_grid[gidx];
+    guard midx >= 0 && midx < work.mi_pool.len else { return; }
+    let mi = work.mi_pool[midx];
+    let qp = vp9_telem_qp(dec.hdr, mi.segment_id);
+    if !vp9_is_inter_mi(mi) {
+        telemetry_record_cell(telem, bx, by, TELEM_MODE_INTRA, qp, 0, 0);
+        return;
+    }
+    let mode = if mi.skip != 0 { TELEM_MODE_SKIP } else { TELEM_MODE_INTER };
+    let mv = if mi.sb_type < VP9_BS_8X8 { mi.bmi_mv0[0] } else { mi.mv0 };
+    let mv_x = iclip(mv.col, -32768, 32767) as! i16;
+    let mv_y = iclip(mv.row, -32768, 32767) as! i16;
+    telemetry_record_cell(telem, bx, by, mode, qp, mv_x, mv_y);
+}
+
+fn vp9_capture_telemetry(dec: const Vp9Decoder&, work: const Vp9TileWork&, coded_bytes: i64, telem: FrameTelemetry&) {
+    telemetry_reset_frame(telem, dec.hdr.width, dec.hdr.height, 16, coded_bytes, vp9_telem_frame_type(dec.hdr));
+    for by in 0..telem.grid_rows {
+        for bx in 0..telem.grid_cols {
+            vp9_capture_cell(dec, work, bx, by, telem);
+        }
+    }
+    telemetry_finalize(telem);
+}
+
+// Decodes one VP9 packet and populates `telem` when `telem.enabled` is true.
+fn vp9_decode_packet_with_telemetry(
+    dec:   Vp9Decoder&,
+    work:  Vp9TileWork&,
+    pkt:   const u8[:],
+    out:   VideoFrame&,
+    telem: FrameTelemetry&,
+) -> VideoError {
+    if !telem.enabled { return vp9_decode_packet(dec, work, pkt, out); }
+    dec.last_shown = false;
+    var starts: i64[8] = [0; 8];
+    var sizes:  i64[8] = [0; 8];
+    let n = vp9_parse_superframe(pkt, starts[..], sizes[..]);
+    guard n > 0 else { return VideoError.CorruptedBitstream; }
+
+    var shown_any = false;
+    for i in n {
+        let s = starts[i];
+        let e = s + sizes[i];
+        let err = vp9_decode_single_frame(dec, work, pkt[s..e], out);
+        if !ok(err) { return err; }
+        if !dec.hdr.show_existing_frame {
+            vp9_capture_telemetry(dec, work, e - s, telem);
+        } else {
+            telem.coded_bytes = e - s;
+        }
+        if dec.last_shown { shown_any = true; }
+    }
+    dec.last_shown = shown_any;
+    return VideoError.Ok;
+}

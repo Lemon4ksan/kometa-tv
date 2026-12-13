@@ -132,6 +132,8 @@ root struct AvSession {
     webm_cues:              kometa_tv::WebmCuePoint[>..] = [],
     webm_cues_loaded:       bool                         = false,
     unpack_buf:             u8[>..]                      = [],
+    telemetry_enabled:      bool                         = false,
+    bitrate_hist:           kometa_video::BitrateHistory = kometa_video::BitrateHistory { .. },
 }
 
 fn av_clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
@@ -211,6 +213,21 @@ fn av_may_have_audio(s: const AvSession&) -> bool {
     return s.may_have_audio;
 }
 
+// Enables or disables opt-in codec telemetry and audio analyzer hooks on `s`.
+fn av_set_telemetry_enabled(s: AvSession&, enabled: bool) {
+    s.telemetry_enabled = enabled;
+}
+
+// Returns whether opt-in telemetry is currently enabled on `s`.
+fn av_telemetry_enabled(s: const AvSession&) -> bool {
+    return s.telemetry_enabled;
+}
+
+// Returns a snapshot of the moving-window bitrate history tracked when telemetry is enabled.
+fn av_bitrate_history(s: const AvSession&) -> kometa_video::BitrateHistory {
+    return s.bitrate_hist;
+}
+
 // Returns whether the video track entered an isolated error state and its `VideoError`.
 fn av_video_error(s: const AvSession&) -> bool, kometa_video::VideoError {
     return s.video_error, s.video_err;
@@ -268,6 +285,7 @@ fn av_reset_session_fields(
     s.ckpt_skip_all = false;
     s.cur_gop_kidx = -1;
     s.last_video_pts_us = -1;
+    s.bitrate_hist = kometa_video::BitrateHistory { .. };
     av_clock_init(s.clock, false, 0);
     guard file_size > 0 else { return av_fail(s); }
     s.phase = AvPhase.ProbeHead;
@@ -1145,10 +1163,45 @@ fn av_should_skip_nonref_mp4(
     return av_h264_pkt_is_nonref_avcc(raw);
 }
 
-fn av_step_mp4_nonfrag(
-    s:   AvSession&,
-    vid: kometa_tv::VideoCodecWork&,
-    frm: kometa_video::VideoFrame&,
+fn av_telem_pkt_dur_us(s: const AvSession&, dur_us: i64, frm_dur_us: i64, pts_us: i64) -> i64 {
+    if dur_us > 0 { return dur_us; }
+    if frm_dur_us > 0 { return frm_dur_us; }
+    if s.last_video_pts_us >= 0 && pts_us > s.last_video_pts_us {
+        return pts_us - s.last_video_pts_us;
+    }
+    return 0;
+}
+
+fn av_decode_pkt_maybe_telem(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    pkt_slice: const u8[:],
+    frm:       kometa_video::VideoFrame&,
+    got:       bool&,
+    pts_us:    i64,
+    dur_us:    i64,
+    telem:     kometa_video::FrameTelemetry&,
+    use_telem: bool,
+) -> kometa_video::VideoError {
+    if use_telem && s.telemetry_enabled && telem.enabled {
+        let derr = s.dec.decode_packet_with_telemetry(vid, pkt_slice, frm, got, telem, pts_us, dur_us);
+        if kometa_video::ok(derr) {
+            let d_us = av_telem_pkt_dur_us(s, dur_us, frm.duration_us, pts_us);
+            kometa_video::bitrate_history_push(
+                s.bitrate_hist, pkt_slice.len, d_us, telem.frame_type, telem.qp_avg,
+            );
+        }
+        return derr;
+    }
+    return s.dec.decode_packet(vid, pkt_slice, frm, got, pts_us, dur_us);
+}
+
+fn av_step_mp4_nonfrag_ex(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    frm:       kometa_video::VideoFrame&,
+    telem:     kometa_video::FrameTelemetry&,
+    use_telem: bool,
 ) -> bool, AvStatus {
     let sample_idx = s.mp4.pos;
     guard sample_idx >= 0 else { return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream); }
@@ -1174,25 +1227,23 @@ fn av_step_mp4_nonfrag(
         return false, AvStatus.Ok;
     }
     var got = false;
-    let derr = s.dec.decode_packet(
-        vid,
-        kometa_tv::slice_range(s.video_io_buf[..], local_off, pkt.data_len),
-        frm,
-        got,
-        pkt.pts_us,
-        pkt.duration_us,
+    let pkt_slice = kometa_tv::slice_range(s.video_io_buf[..], local_off, pkt.data_len);
+    let derr = av_decode_pkt_maybe_telem(
+        s, vid, pkt_slice, frm, got, pkt.pts_us, pkt.duration_us, telem, use_telem,
     );
     guard kometa_video::ok(derr) else { return true, av_fail_video(s, derr); }
     if pkt.keyframe { s.cur_gop_kidx = sample_idx; }
     return av_after_video_decode(s, vid, frm, got);
 }
 
-fn av_decode_streaming_pkt(
-    s:   AvSession&,
-    vid: kometa_tv::VideoCodecWork&,
-    pkt: const kometa_tv::VideoPacket&,
-    frm: kometa_video::VideoFrame&,
-    got: bool&,
+fn av_decode_streaming_pkt_ex(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    pkt:       const kometa_tv::VideoPacket&,
+    frm:       kometa_video::VideoFrame&,
+    got:       bool&,
+    telem:     kometa_video::FrameTelemetry&,
+    use_telem: bool,
 ) -> kometa_video::VideoError {
     let use_unpack = s.info.container == AvContainer.Webm && kometa_tv::webm_needs_unpack(s.webm.info);
     if use_unpack && !kometa_tv::webm_unpack_packet(
@@ -1201,13 +1252,17 @@ fn av_decode_streaming_pkt(
         return kometa_video::VideoError.CorruptedBitstream;
     }
     let pkt_slice: const u8[:] = if use_unpack { s.unpack_buf[..] } else { pkt.slice(s.video_io_buf[..]) };
-    return s.dec.decode_packet(vid, pkt_slice, frm, got, pkt.pts_us, pkt.duration_us);
+    return av_decode_pkt_maybe_telem(
+        s, vid, pkt_slice, frm, got, pkt.pts_us, pkt.duration_us, telem, use_telem,
+    );
 }
 
-fn av_step_streaming_video(
-    s:   AvSession&,
-    vid: kometa_tv::VideoCodecWork&,
-    frm: kometa_video::VideoFrame&,
+fn av_step_streaming_video_ex(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    frm:       kometa_video::VideoFrame&,
+    telem:     kometa_video::FrameTelemetry&,
+    use_telem: bool,
 ) -> bool, AvStatus {
     let pkt, pst = av_next_streaming_pkt(s);
     if pst == kometa_tv::DemuxStatus.End {
@@ -1223,7 +1278,7 @@ fn av_step_streaming_video(
     }
     guard pst.ok() else { return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream); }
     var got = false;
-    let derr = av_decode_streaming_pkt(s, vid, pkt, frm, got);
+    let derr = av_decode_streaming_pkt_ex(s, vid, pkt, frm, got, telem, use_telem);
     guard kometa_video::ok(derr) else { return true, av_fail_video(s, derr); }
     let h, dst = av_after_video_decode(s, vid, frm, got);
     av_compact_streaming(s, AV_COMPACT_THRESH);
@@ -1231,10 +1286,12 @@ fn av_step_streaming_video(
 }
 
 fn av_export_anim_frame(
-    s:    AvSession&,
-    vid:  const kometa_tv::VideoCodecWork&,
-    frm:  kometa_video::VideoFrame&,
-    meta: const kometa_tv::AnimFrameMeta&,
+    s:         AvSession&,
+    vid:       const kometa_tv::VideoCodecWork&,
+    frm:       kometa_video::VideoFrame&,
+    meta:      const kometa_tv::AnimFrameMeta&,
+    telem:     kometa_video::FrameTelemetry&,
+    use_telem: bool,
 ) -> AvStatus {
     s.last_video_pts_us = meta.pts_us;
     let err = kometa_video::export_rgba8_frame(
@@ -1242,13 +1299,23 @@ fn av_export_anim_frame(
         meta.pts_us, meta.delay_us, meta.frame_index == 0,
     );
     guard kometa_video::ok(err) else { return av_fail_video(s, err); }
+    if use_telem && s.telemetry_enabled && telem.enabled {
+        kometa_video::telemetry_reset_frame(
+            telem, meta.width as! i32, meta.height as! i32, 16, 0, kometa_video::CodecFrameType.Intra,
+        );
+        kometa_video::bitrate_history_push(
+            s.bitrate_hist, 0, meta.delay_us, kometa_video::CodecFrameType.Intra, 0,
+        );
+    }
     return AvStatus.VideoFrame;
 }
 
-fn av_step_anim_video(
-    s:   AvSession&,
-    vid: kometa_tv::VideoCodecWork&,
-    frm: kometa_video::VideoFrame&,
+fn av_step_anim_video_ex(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    frm:       kometa_video::VideoFrame&,
+    telem:     kometa_video::FrameTelemetry&,
+    use_telem: bool,
 ) -> bool, AvStatus {
     if !s.anim_canvas_ready {
         let bg: u32 = if s.anim.format == kometa_tv::AnimImageFormat.Webp { s.anim.webp.bg_rgba } else { 0 };
@@ -1262,7 +1329,7 @@ fn av_step_anim_video(
         if s.seek_preroll_us >= 0 && s.has_preroll_last {
             s.seek_preroll_us = -1;
             s.has_preroll_last = false;
-            return true, av_export_anim_frame(s, vid, frm, s.anim_last_meta);
+            return true, av_export_anim_frame(s, vid, frm, s.anim_last_meta, telem, use_telem);
         }
         s.video_eos = true;
         return true, AvStatus.Eos;
@@ -1275,23 +1342,25 @@ fn av_step_anim_video(
     }
     s.seek_preroll_us = -1;
     s.has_preroll_last = false;
-    return true, av_export_anim_frame(s, vid, frm, meta);
+    return true, av_export_anim_frame(s, vid, frm, meta, telem, use_telem);
 }
 
-fn av_step_video_once(
-    s:   AvSession&,
-    vid: kometa_tv::VideoCodecWork&,
-    frm: kometa_video::VideoFrame&,
+fn av_step_video_once_ex(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    frm:       kometa_video::VideoFrame&,
+    telem:     kometa_video::FrameTelemetry&,
+    use_telem: bool,
 ) -> bool, AvStatus {
     let handled, dst = av_drain_or_flush_step(s, vid, frm);
     if handled { return true, dst; }
     if s.info.container == AvContainer.AnimImage {
-        return av_step_anim_video(s, vid, frm);
+        return av_step_anim_video_ex(s, vid, frm, telem, use_telem);
     }
     if s.info.container == AvContainer.Mp4 && !s.mp4.is_fragmented {
-        return av_step_mp4_nonfrag(s, vid, frm);
+        return av_step_mp4_nonfrag_ex(s, vid, frm, telem, use_telem);
     }
-    return av_step_streaming_video(s, vid, frm);
+    return av_step_streaming_video_ex(s, vid, frm, telem, use_telem);
 }
 
 fn av_flush_draining_frame(
@@ -1307,13 +1376,15 @@ fn av_flush_draining_frame(
     return av_handle_decoded_frame(s, out);
 }
 
-fn av_step_video_slice_iter(
+fn av_step_video_slice_iter_ex(
     s:                 AvSession&,
     vid:               kometa_tv::VideoCodecWork&,
     out:               kometa_video::VideoFrame&,
+    telem:             kometa_video::FrameTelemetry&,
+    use_telem:         bool,
     flush_if_draining: bool,
 ) -> bool, AvStatus {
-    let done, st = av_step_video_once(s, vid, out);
+    let done, st = av_step_video_once_ex(s, vid, out, telem, use_telem);
     if done { return true, st; }
     if flush_if_draining && (s.video_draining || av_has_buffered_h264_output(s, vid)) {
         let fdone, fst = av_flush_draining_frame(s, vid, out);
@@ -1321,6 +1392,26 @@ fn av_step_video_slice_iter(
     }
     if s.video_eos && !s.video_draining && !s.video_flushing { return true, AvStatus.Eos; }
     return false, AvStatus.Ok;
+}
+
+fn av_step_video_slice_run(
+    s:                 AvSession&,
+    vid:               kometa_tv::VideoCodecWork&,
+    out:               kometa_video::VideoFrame&,
+    telem:             kometa_video::FrameTelemetry&,
+    use_telem:         bool,
+    max_steps:         i64,
+    flush_if_draining: bool,
+) -> AvStatus {
+    guard s.ready && s.phase == AvPhase.Streaming else { return AvStatus.Error; }
+    if s.video_error { return AvStatus.Error; }
+    if s.video_eos && !s.video_draining && !s.video_flushing { return AvStatus.Eos; }
+    let steps = if max_steps > 0 { max_steps } else { 1 };
+    for _ in steps {
+        let done, st = av_step_video_slice_iter_ex(s, vid, out, telem, use_telem, flush_if_draining);
+        if done { return st; }
+    }
+    return AvStatus.Ok;
 }
 
 // Advances video demuxing and decoding by at most `max_steps` iterations, optionally flushing a buffered keyframe.
@@ -1331,15 +1422,21 @@ fn av_step_video_slice(
     max_steps:         i64,
     flush_if_draining: bool,
 ) -> AvStatus {
-    guard s.ready && s.phase == AvPhase.Streaming else { return AvStatus.Error; }
-    if s.video_error { return AvStatus.Error; }
-    if s.video_eos && !s.video_draining && !s.video_flushing { return AvStatus.Eos; }
-    let steps = if max_steps > 0 { max_steps } else { 1 };
-    for _ in steps {
-        let done, st = av_step_video_slice_iter(s, vid, out, flush_if_draining);
-        if done { return st; }
-    }
-    return AvStatus.Ok;
+    var dummy = kometa_video::FrameTelemetry { .. };
+    return av_step_video_slice_run(s, vid, out, dummy, false, max_steps, flush_if_draining);
+}
+
+// Opt-in telemetry variant of `av_step_video_slice`; falls back to zero-overhead decode when `!s.telemetry_enabled`.
+fn av_step_video_slice_with_telemetry(
+    s:                 AvSession&,
+    vid:               kometa_tv::VideoCodecWork&,
+    out:               kometa_video::VideoFrame&,
+    telem:             kometa_video::FrameTelemetry&,
+    max_steps:         i64,
+    flush_if_draining: bool,
+) -> AvStatus {
+    telem.enabled = s.telemetry_enabled;
+    return av_step_video_slice_run(s, vid, out, telem, s.telemetry_enabled, max_steps, flush_if_draining);
 }
 
 // Advances video demuxing and decoding until a frame is ready in `out`, input is needed, or EOS.
@@ -1347,8 +1444,27 @@ fn av_step_video(s: AvSession&, vid: kometa_tv::VideoCodecWork&, out: kometa_vid
     guard s.ready && s.phase == AvPhase.Streaming else { return AvStatus.Error; }
     if s.video_error { return AvStatus.Error; }
     if s.video_eos && !s.video_draining && !s.video_flushing { return AvStatus.Eos; }
+    var dummy = kometa_video::FrameTelemetry { .. };
     loop {
-        let done, st = av_step_video_once(s, vid, out);
+        let done, st = av_step_video_once_ex(s, vid, out, dummy, false);
+        if done { return st; }
+    }
+}
+
+// Opt-in telemetry variant of `av_step_video`; updates `telem` and `s.bitrate_hist` when `s.telemetry_enabled` is true.
+fn av_step_video_with_telemetry(
+    s:     AvSession&,
+    vid:   kometa_tv::VideoCodecWork&,
+    out:   kometa_video::VideoFrame&,
+    telem: kometa_video::FrameTelemetry&,
+) -> AvStatus {
+    guard s.ready && s.phase == AvPhase.Streaming else { return AvStatus.Error; }
+    if s.video_error { return AvStatus.Error; }
+    if s.video_eos && !s.video_draining && !s.video_flushing { return AvStatus.Eos; }
+    telem.enabled = s.telemetry_enabled;
+    let use_telem = s.telemetry_enabled;
+    loop {
+        let done, st = av_step_video_once_ex(s, vid, out, telem, use_telem);
         if done { return st; }
     }
 }
@@ -1368,6 +1484,21 @@ fn av_step_audio(s: AvSession&, work: AvWork&, out_pcm: f32[:]) -> i64, AvStatus
         Ready => { return 0, AvStatus.Ok; },
         Error => { return 0, av_fail(s); },
     }
+}
+
+// Opt-in telemetry variant of `av_step_audio`; feeds `analyzer` when `s.telemetry_enabled` is true.
+fn av_step_audio_with_analyzer(
+    s:        AvSession&,
+    work:     AvWork&,
+    out_pcm:  f32[:],
+    analyzer: AudioAnalyzer&,
+) -> i64, AvStatus {
+    let frames, st = av_step_audio(s, work, out_pcm);
+    if st == AvStatus.AudioPcm && s.telemetry_enabled && frames > 0 {
+        let ch: i64 = if s.info.channels > 0 { s.info.channels } else { 2 };
+        audio_analyzer_push_pcm(analyzer, out_pcm, frames, ch);
+    }
+    return frames, st;
 }
 
 fn av_find_webm_cue_before_us(

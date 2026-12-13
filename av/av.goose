@@ -16,3 +16,5 @@ import .av_ckpt;
 import .av_playlist;
 import .av_sub;
 import .av_prefs;
+import .av_scopes;
+import .av_audio_meter;

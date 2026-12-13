@@ -13,3 +13,4 @@ import raven from "../vendor/goose-raven";
 
 import .icons;
 import .hud;
+import .scopes_ui;

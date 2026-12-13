@@ -398,6 +398,22 @@ fn h264_step_pkt_nal(
     return pos <= prev_pos, VideoError.Ok;
 }
 
+fn h264_decode_pkt_nals(
+    dec: H264Decoder&,
+    dpb: H264Dpb&,
+    ctx: H264FrameCtx&,
+    pkt: const u8[:],
+) -> VideoError {
+    h264_ensure_tables(dec);
+    var pos: i64 = 0;
+    for _ in 0..pkt.len {
+        let stop, err = h264_step_pkt_nal(dec, dpb, ctx, pkt, pos);
+        if !ok(err) { return err; }
+        if stop { break; }
+    }
+    return VideoError.Ok;
+}
+
 // Decodes one H.264 access unit packet (Annex-B or AVCC depending on `dec.avcc_mode`).
 fn h264_decode_packet(
     dec:       H264Decoder&,
@@ -407,16 +423,93 @@ fn h264_decode_packet(
     out:       VideoFrame&,
     got_frame: bool&,
 ) -> VideoError {
-    h264_ensure_tables(dec);
     got_frame = false;
-    var pos: i64 = 0;
-    for _ in 0..pkt.len {
-        let stop, err = h264_step_pkt_nal(dec, dpb, ctx, pkt, pos);
-        if !ok(err) { return err; }
-        if stop { break; }
-    }
+    let err = h264_decode_pkt_nals(dec, dpb, ctx, pkt);
+    if !ok(err) { return err; }
     if dec.in_frame && dec.mbs_done >= ctx.mb_w * ctx.mb_h {
         return h264_finish_frame(dec, dpb, ctx, out, got_frame);
+    }
+    return VideoError.Ok;
+}
+
+fn h264_telem_frame_type(dec: const H264Decoder&) -> CodecFrameType {
+    if dec.frame_keyframe || dec.last_sh.slice_type == H264_SLICE_I { return CodecFrameType.Intra; }
+    if dec.has_b_slice || dec.last_sh.slice_type == H264_SLICE_B { return CodecFrameType.BFrame; }
+    if dec.last_sh.slice_type == H264_SLICE_P { return CodecFrameType.Inter; }
+    return CodecFrameType.Unknown;
+}
+
+fn h264_telem_mb_mv(dec: const H264Decoder&, ctx: const H264FrameCtx&, mb_x: i64, mb_y: i64) -> i16, i16 {
+    let b4 = (mb_y * 4) * (ctx.mb_w * 4) + mb_x * 4;
+    if b4 >= 0 && b4 < ctx.mv_grid.len && ctx.mv_grid[b4].ref_idx >= 0 {
+        return ctx.mv_grid[b4].x, ctx.mv_grid[b4].y;
+    }
+    if dec.has_b_slice && b4 >= 0 && b4 < dec.mv_l1_grid.len && dec.mv_l1_grid[b4].ref_idx >= 0 {
+        return dec.mv_l1_grid[b4].x, dec.mv_l1_grid[b4].y;
+    }
+    return 0, 0;
+}
+
+fn h264_capture_mb_cell(
+    dec:   const H264Decoder&,
+    ctx:   const H264FrameCtx&,
+    mb_x:  i64,
+    mb_y:  i64,
+    telem: FrameTelemetry&,
+) {
+    let idx = mb_y * ctx.mb_w + mb_x;
+    guard idx >= 0 && idx < ctx.mb_deblock.len && idx < ctx.mb_is_intra.len else { return; }
+    let qp_i: i32 = ctx.mb_deblock[idx].qp_y;
+    let qp = iclip(qp_i, 0, 51) as! u8;
+    if ctx.mb_is_intra[idx] {
+        telemetry_record_cell(telem, mb_x as! i32, mb_y as! i32, TELEM_MODE_INTRA, qp, 0, 0);
+        return;
+    }
+    let is_skip = if idx < ctx.mb_skip.len {
+        ctx.mb_skip[idx]
+    } else {
+        dec.last_sh.slice_type != H264_SLICE_I && ctx.mb_deblock[idx].cbf_4x4_mask == 0
+    };
+    let mode = if is_skip { TELEM_MODE_SKIP } else { TELEM_MODE_INTER };
+    let mv_x, mv_y = h264_telem_mb_mv(dec, ctx, mb_x, mb_y);
+    telemetry_record_cell(telem, mb_x as! i32, mb_y as! i32, mode, qp, mv_x, mv_y);
+}
+
+fn h264_capture_telemetry(
+    dec:         const H264Decoder&,
+    ctx:         const H264FrameCtx&,
+    coded_bytes: i64,
+    telem:       FrameTelemetry&,
+) {
+    let w = (ctx.mb_w * 16) as! i32;
+    let h = (ctx.mb_h * 16) as! i32;
+    telemetry_reset_frame(telem, w, h, 16, coded_bytes, h264_telem_frame_type(dec));
+    for mb_y in 0..ctx.mb_h {
+        for mb_x in 0..ctx.mb_w {
+            h264_capture_mb_cell(dec, ctx, mb_x, mb_y, telem);
+        }
+    }
+    telemetry_finalize(telem);
+}
+
+// Decodes one H.264 access unit packet and populates `telem` when `telem.enabled` is true.
+fn h264_decode_packet_with_telemetry(
+    dec:       H264Decoder&,
+    dpb:       H264Dpb&,
+    ctx:       H264FrameCtx&,
+    pkt:       const u8[:],
+    out:       VideoFrame&,
+    got_frame: bool&,
+    telem:     FrameTelemetry&,
+) -> VideoError {
+    if !telem.enabled { return h264_decode_packet(dec, dpb, ctx, pkt, out, got_frame); }
+    got_frame = false;
+    let err = h264_decode_pkt_nals(dec, dpb, ctx, pkt);
+    if !ok(err) { return err; }
+    if dec.in_frame && dec.mbs_done >= ctx.mb_w * ctx.mb_h {
+        let ferr = h264_finish_frame(dec, dpb, ctx, out, got_frame);
+        if ok(ferr) { h264_capture_telemetry(dec, ctx, pkt.len, telem); }
+        return ferr;
     }
     return VideoError.Ok;
 }

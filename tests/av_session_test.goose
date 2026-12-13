@@ -2086,6 +2086,73 @@ fn test_anim_image_sessions() {
     assert(step_video_mem(s_apng, vid, work.frame, png[..]) == kometa_av::AvStatus.Eos);
 }
 
+fn step_audio_analyzer_file(
+    sess:     kometa_av::AvSession&,
+    vid:      kometa_tv::VideoCodecWork&,
+    work:     kometa_av::AvWork&,
+    path:     const u8[:],
+    analyzer: kometa_av::AudioAnalyzer&,
+    read_sum: i64&,
+) -> i64, kometa_av::AvStatus {
+    var nf:  i64                 = 0;
+    var ast: kometa_av::AvStatus = kometa_av::AvStatus.Ok;
+    while ast != kometa_av::AvStatus.AudioPcm && ast != kometa_av::AvStatus.Eos {
+        nf, ast = kometa_av::av_step_audio_with_analyzer(sess, work, g_pcm[..], analyzer);
+        if ast == kometa_av::AvStatus.NeedRead {
+            let fed = pump_file_needs(sess, vid, work, path, ast, read_sum);
+            assert(fed == kometa_av::AvStatus.Ok);
+        }
+    }
+    return nf, ast;
+}
+
+fn test_session_telemetry_opt_in() {
+    var vid = make_video_work();
+    var work = make_work();
+    var sess = kometa_av::AvSession { .. };
+    var telem = kometa_video::FrameTelemetry { .. };
+    var analyzer = kometa_av::AudioAnalyzer { .. };
+    var webm: u8[>..] = [];
+    build_vp9_webm_video_only(webm);
+
+    // Default telemetry_enabled is false -> zero-overhead decode leaves telem & bitrate_hist empty.
+    assert(kometa_av::av_open_memory(sess, vid, work, webm[..]) == kometa_av::AvStatus.Ready);
+    assert(!kometa_av::av_telemetry_enabled(sess));
+    assert(kometa_av::av_step_video_with_telemetry(sess, vid, work.frame, telem) == kometa_av::AvStatus.VideoFrame);
+    assert(!telem.enabled && telem.cells.len == 0);
+    assert(kometa_av::av_bitrate_history(sess).count == 0);
+
+    // Opt-in telemetry captures block cells, QP, frame type, and bitrate history.
+    kometa_av::av_set_telemetry_enabled(sess, true);
+    assert(kometa_av::av_telemetry_enabled(sess));
+    assert(kometa_av::av_step_video_with_telemetry(sess, vid, work.frame, telem) == kometa_av::AvStatus.VideoFrame);
+    assert(telem.enabled && telem.grid_cols > 0 && telem.grid_rows > 0);
+    let cols64:         i64 = telem.grid_cols;
+    let expected_cells: i64 = cols64 * telem.grid_rows;
+    assert(telem.cells.len == expected_cells);
+    assert(telem.intra_blocks + telem.inter_blocks + telem.skip_blocks == telem.cells.len);
+    let hist = kometa_av::av_bitrate_history(sess);
+    assert(hist.count == 1 && kometa_video::bitrate_history_kbps(hist) > 0);
+
+    // Audio analyzer stays idle when telemetry_enabled == false, and updates when enabled on real A/V clip.
+    var path: u8[>..] = [];
+    if find_fixture("sample_av.mp4", path) {
+        var av_sess = kometa_av::AvSession { .. };
+        var read_sum: i64 = 0;
+        let info = open_real_clip(av_sess, path[..], vid, work, read_sum);
+        kometa_av::audio_analyzer_init(analyzer, info.sample_rate, info.channels);
+        assert(!kometa_av::av_telemetry_enabled(av_sess));
+        let nf0, ast0 = step_audio_analyzer_file(av_sess, vid, work, path[..], analyzer, read_sum);
+        assert(ast0 == kometa_av::AvStatus.AudioPcm && nf0 > 0);
+        assert(analyzer.fft_filled == 0);
+
+        kometa_av::av_set_telemetry_enabled(av_sess, true);
+        let nf1, ast1 = step_audio_analyzer_file(av_sess, vid, work, path[..], analyzer, read_sum);
+        assert(ast1 == kometa_av::AvStatus.AudioPcm && nf1 > 0);
+        assert(analyzer.fft_filled > 0);
+    }
+}
+
 fn run_all_tests() {
     test_av_open_memory_errors();
     test_synthetic_ivf_and_video_only();
@@ -2102,6 +2169,7 @@ fn run_all_tests() {
     test_mkv_content_encodings_session();
     test_mkv_sync_skip_export_before_us();
     test_anim_image_sessions();
+    test_session_telemetry_opt_in();
     var real_cnt: i64 = 0;
     if test_real_mp4_clip("sample_av.mp4", false) { real_cnt += 1; }
     if test_real_mp4_clip("sample_moov_end.mp4", true) { real_cnt += 1; }

@@ -1481,6 +1481,305 @@ fn av1_decode_packet(
     return VideoError.Ok;
 }
 
+fn av1_telem_frame_type(hdr: const Av1FrameHeader&) -> CodecFrameType {
+    if hdr.frame_type == AV1_FRAME_KEY || hdr.frame_type == AV1_FRAME_INTRA { return CodecFrameType.Intra; }
+    if !hdr.show_frame { return CodecFrameType.AltRef; }
+    return CodecFrameType.Inter;
+}
+
+fn av1_telem_cell_qp(dec: const Av1Decoder&, w: const Av1TileWork&, bx4: i32, by4: i32) -> u8 {
+    var q = dec.hdr.quant.yac;
+    if dec.hdr.seg.enabled {
+        let by64: i64 = by4;
+        let idx = by64 * w.b4_stride + bx4;
+        if idx >= 0 && idx < w.cur_seg.len {
+            let sid: i64 = w.cur_seg[idx];
+            if sid >= 0 && sid < 8 {
+                q = iclip(q + dec.hdr.seg.seg_data.d[sid].delta_q, 0, 255);
+            }
+        }
+    }
+    return iclip(q, 0, 255) as! u8;
+}
+
+fn av1_telem_cell_noskip(w: const Av1TileWork&, bx4: i32, by4: i32) -> bool {
+    let sb_y:   i64 = by4 >> 5;
+    let sb_w:   i64 = w.sb128w;
+    let sb_idx: i64 = sb_y * sb_w + (bx4 >> 5);
+    guard sb_idx >= 0 && sb_idx < w.lf_masks.len else { return true; }
+    let y8 = (by4 & 31) >> 1;
+    let sidx = (bx4 & 31) >> 4;
+    let bit = (bx4 & 15) as! u32;
+    return ((w.lf_masks[sb_idx].noskip_mask[av1_noskip_idx(y8, sidx)] >> bit) & 1) != 0;
+}
+
+fn av1_telem_mv_xy(rmv: const Av1RefMvBlock&) -> i16, i16 {
+    if av1_mv_is_invalid(rmv.mv0) { return 0, 0; }
+    return rmv.mv0.x, rmv.mv0.y;
+}
+
+fn av1_telem_capture_cell(
+    dec:     const Av1Decoder&,
+    w:       const Av1TileWork&,
+    rf:      const Av1RefMvFrame&,
+    bx_cell: i32,
+    by_cell: i32,
+    use_rf:  bool,
+    telem:   FrameTelemetry&,
+) {
+    let bx4 = bx_cell * 4;
+    let by4 = by_cell * 4;
+    let qp = av1_telem_cell_qp(dec, w, bx4, by4);
+    if !use_rf {
+        telemetry_record_cell(telem, bx_cell, by_cell, TELEM_MODE_INTRA, qp, 0, 0);
+        return;
+    }
+    let r_idx = w.rt.r_off[(by4 & 31) + 5] + bx4;
+    guard r_idx >= 0 && r_idx < rf.r.len else {
+        telemetry_record_cell(telem, bx_cell, by_cell, TELEM_MODE_INTRA, qp, 0, 0);
+        return;
+    }
+    let rmv = rf.r[r_idx];
+    let mx, my = av1_telem_mv_xy(rmv);
+    if rmv.ref0 <= 0 {
+        telemetry_record_cell(telem, bx_cell, by_cell, TELEM_MODE_INTRA, qp, mx, my);
+        return;
+    }
+    let mode = if av1_telem_cell_noskip(w, bx4, by4) { TELEM_MODE_INTER } else { TELEM_MODE_SKIP };
+    telemetry_record_cell(telem, bx_cell, by_cell, mode, qp, mx, my);
+}
+
+fn av1_telem_capture_tile_sbrow(
+    dec:   const Av1Decoder&,
+    w:     const Av1TileWork&,
+    rf:    const Av1RefMvFrame&,
+    tidx:  i64,
+    telem: FrameTelemetry&,
+) {
+    let ts = w.ts[tidx];
+    let is_key_or_intra = dec.hdr.frame_type == AV1_FRAME_KEY || dec.hdr.frame_type == AV1_FRAME_INTRA;
+    let use_rf = !is_key_or_intra || dec.hdr.allow_intrabc;
+    let by_start = w.by >> 2;
+    let by_end = imin((imin(w.by + w.sb_step, w.bh) + 3) >> 2, telem.grid_rows);
+    let bx_start = (ts.col_start + 3) >> 2;
+    let bx_end = imin((imin(ts.col_end, w.bw) + 3) >> 2, telem.grid_cols);
+    for by_cell in by_start..by_end {
+        for bx_cell in bx_start..bx_end {
+            av1_telem_capture_cell(dec, w, rf, bx_cell, by_cell, use_rf, telem);
+        }
+    }
+}
+
+fn av1_dec_sbrow_cols_telem(
+    dec:   const Av1Decoder&,
+    w:     Av1TileWork&,
+    rf:    Av1RefMvFrame&,
+    wm:    const Av1WedgeMaster&,
+    pkt:   const u8[:],
+    tr:    i32,
+    sby:   i32,
+    telem: FrameTelemetry&,
+) -> bool {
+    w.by = sby << w.sb_shift;
+    if dec.hdr.use_ref_frame_mvs {
+        av1_refmvs_load_tmvs(rf, 0, w.bw >> 1, w.by >> 1, (w.by + w.sb_step) >> 1);
+    }
+    let rt_pre = w.rt;
+    for tc in 0..dec.hdr.tiling.cols {
+        w.rt = rt_pre;
+        let tidx = (tr as! i64) * dec.hdr.tiling.cols + tc;
+        let d0 = w.ts[tidx].data_start;
+        let d1 = w.ts[tidx].data_end;
+        var cur_ts = w.ts[tidx];
+        let err_tile = av1_decode_tile_sbrow(w, cur_ts, rf, wm, dec.seq, dec.hdr, dec.pool_refs[..], pkt[d0..d1]);
+        w.ts[tidx] = cur_ts;
+        if err_tile { return true; }
+        av1_telem_capture_tile_sbrow(dec, w, rf, tidx, telem);
+    }
+    return false;
+}
+
+fn av1_dec_decode_tiles_telem(
+    dec:         const Av1Decoder&,
+    w:           Av1TileWork&,
+    rf:          Av1RefMvFrame&,
+    wm:          const Av1WedgeMaster&,
+    pkt:         const u8[:],
+    coded_bytes: i64,
+    telem:       FrameTelemetry&,
+) -> bool {
+    av1_dec_init_tile_frame(dec, w, pkt);
+    telemetry_reset_frame(telem, dec.hdr.width[0], dec.hdr.height, 16, coded_bytes, av1_telem_frame_type(dec.hdr));
+    for tr in 0..dec.hdr.tiling.rows {
+        let r0 = dec.hdr.tiling.row_start_sb[tr];
+        let r1 = imin(dec.hdr.tiling.row_start_sb[tr + 1], w.sbh);
+        for sby in r0..r1 {
+            if av1_dec_sbrow_cols_telem(dec, w, rf, wm, pkt, tr, sby, telem) { return false; }
+        }
+    }
+    return true;
+}
+
+fn av1_dec_decode_and_commit_telem(
+    dec:         Av1Decoder&,
+    w:           Av1TileWork&,
+    rf:          Av1RefMvFrame&,
+    wm:          const Av1WedgeMaster&,
+    lr:          Av1LrScratch&,
+    pkt:         const u8[:],
+    out:         VideoFrame&,
+    shown_any:   bool&,
+    coded_bytes: i64,
+    telem:       FrameTelemetry&,
+) -> VideoError {
+    if !av1_dec_decode_tiles_telem(dec, w, rf, wm, pkt, coded_bytes, telem) {
+        dec.have_hdr = false;
+        dec.tiles_got = 0;
+        return VideoError.CorruptedBitstream;
+    }
+    let err = av1_dec_finish_tile_frame(dec, w, rf, lr, out, shown_any);
+    if ok(err) { telemetry_finalize(telem); }
+    return err;
+}
+
+fn av1_telem_mark_show_existing(dec: const Av1Decoder&, coded_bytes: i64, telem: FrameTelemetry&) {
+    telem.coded_bytes = coded_bytes;
+    let idx = dec.hdr.existing_frame_idx;
+    if idx >= 0 && idx < 8 && dec.dpb_refs[idx].valid {
+        let ft = dec.dpb_refs[idx].frame_type;
+        telem.frame_type = if ft == AV1_FRAME_KEY || ft == AV1_FRAME_INTRA {
+            CodecFrameType.Intra
+        } else {
+            CodecFrameType.Inter
+        };
+    }
+}
+
+fn av1_dec_consume_tile_grp_telem(
+    dec:         Av1Decoder&,
+    w:           Av1TileWork&,
+    rf:          Av1RefMvFrame&,
+    wm:          const Av1WedgeMaster&,
+    lr:          Av1LrScratch&,
+    pkt:         const u8[:],
+    br:          Av1BitReader&,
+    p_start:     i64,
+    p_end:       i64,
+    out:         VideoFrame&,
+    shown_any:   bool&,
+    coded_bytes: i64,
+    telem:       FrameTelemetry&,
+) -> VideoError {
+    let perr = av1_dec_parse_tile_grp_obu(dec, w, pkt, br, p_start, p_end);
+    if !ok(perr) || dec.tiles_got < dec.n_tiles_exp { return perr; }
+    return av1_dec_decode_and_commit_telem(dec, w, rf, wm, lr, pkt, out, shown_any, coded_bytes, telem);
+}
+
+fn av1_dec_handle_meta_obu_telem(
+    dec:         Av1Decoder&,
+    w:           Av1TileWork&,
+    rf:          Av1RefMvFrame&,
+    pkt:         const u8[:],
+    obu:         const Av1ObuHeader&,
+    out:         VideoFrame&,
+    shown_any:   bool&,
+    coded_bytes: i64,
+    telem:       FrameTelemetry&,
+) -> VideoError, bool {
+    let merr, handled = av1_dec_handle_meta_obu(dec, w, rf, pkt, obu, out, shown_any);
+    if !handled { return VideoError.Ok, false; }
+    let is_fh = obu.obu_type == AV1_OBU_FRAME_HDR || obu.obu_type == AV1_OBU_REDUNDANT_FRAME_HDR;
+    if ok(merr) && is_fh && dec.hdr.show_existing_frame {
+        av1_telem_mark_show_existing(dec, coded_bytes, telem);
+    }
+    return merr, true;
+}
+
+fn av1_dec_handle_frame_obu_telem(
+    dec:         Av1Decoder&,
+    w:           Av1TileWork&,
+    rf:          Av1RefMvFrame&,
+    wm:          const Av1WedgeMaster&,
+    lr:          Av1LrScratch&,
+    pkt:         const u8[:],
+    obu:         const Av1ObuHeader&,
+    out:         VideoFrame&,
+    shown_any:   bool&,
+    coded_bytes: i64,
+    telem:       FrameTelemetry&,
+) -> VideoError {
+    var br = Av1BitReader {};
+    let perr, done = av1_dec_prepare_frame_obu(dec, w, rf, pkt, obu, br, out, shown_any);
+    if done {
+        if ok(perr) && dec.hdr.show_existing_frame {
+            av1_telem_mark_show_existing(dec, coded_bytes, telem);
+        }
+        return perr;
+    }
+    return av1_dec_consume_tile_grp_telem(
+        dec, w, rf, wm, lr, pkt, br, obu.payload_start, obu.payload_end, out, shown_any, coded_bytes, telem,
+    );
+}
+
+fn av1_dec_handle_obu_telem(
+    dec:         Av1Decoder&,
+    w:           Av1TileWork&,
+    rf:          Av1RefMvFrame&,
+    wm:          const Av1WedgeMaster&,
+    lr:          Av1LrScratch&,
+    pkt:         const u8[:],
+    obu:         const Av1ObuHeader&,
+    out:         VideoFrame&,
+    shown_any:   bool&,
+    coded_bytes: i64,
+    telem:       FrameTelemetry&,
+) -> VideoError {
+    let merr, handled = av1_dec_handle_meta_obu_telem(dec, w, rf, pkt, obu, out, shown_any, coded_bytes, telem);
+    if handled { return merr; }
+    if obu.obu_type == AV1_OBU_TILE_GRP {
+        guard dec.have_hdr else { return VideoError.InvalidHeader; }
+        var br = Av1BitReader {};
+        av1_br_init(br);
+        return av1_dec_consume_tile_grp_telem(
+            dec, w, rf, wm, lr, pkt, br, obu.payload_start, obu.payload_end, out, shown_any, coded_bytes, telem,
+        );
+    }
+    if obu.obu_type == AV1_OBU_FRAME {
+        return av1_dec_handle_frame_obu_telem(
+            dec, w, rf, wm, lr, pkt, obu, out, shown_any, coded_bytes, telem,
+        );
+    }
+    return VideoError.Ok;
+}
+
+// Decodes one AV1 temporal unit packet and populates `telem` when `telem.enabled` is true.
+fn av1_decode_packet_with_telemetry(
+    dec:   Av1Decoder&,
+    w:     Av1TileWork&,
+    rf:    Av1RefMvFrame&,
+    wm:    const Av1WedgeMaster&,
+    lr:    Av1LrScratch&,
+    pkt:   const u8[:],
+    out:   VideoFrame&,
+    telem: FrameTelemetry&,
+) -> VideoError {
+    if !telem.enabled { return av1_decode_packet(dec, w, rf, wm, lr, pkt, out); }
+    dec.last_shown = false;
+    let pkt_len = pkt.len;
+    guard pkt_len > 0 else { return VideoError.CorruptedBitstream; }
+    var pos: i64 = 0;
+    var shown_any = false;
+    while pos < pkt_len {
+        let obu = av1_parse_obu_header(pkt, pos);
+        if !obu.ok { return VideoError.CorruptedBitstream; }
+        pos = obu.payload_end;
+        let err = av1_dec_handle_obu_telem(dec, w, rf, wm, lr, pkt, obu, out, shown_any, pkt_len, telem);
+        if !ok(err) { return err; }
+    }
+    dec.last_shown = shown_any;
+    return VideoError.Ok;
+}
+
 fn av1_decode_annexb_frame_unit(
     dec:       Av1Decoder&,
     w:         Av1TileWork&,

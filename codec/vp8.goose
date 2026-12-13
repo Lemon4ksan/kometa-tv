@@ -591,3 +591,61 @@ fn vp8_decode_frame(dec: Vp8Decoder&, data: const u8[:], out: VideoFrame&) -> Vi
     dec.last_shown = dec.frame_hdr.is_shown;
     return if dec.last_shown { vp8_export_video_frame(dec, cur_slot, out) } else { VideoError.Ok };
 }
+
+fn vp8_telem_frame_type(dec: const Vp8Decoder&) -> CodecFrameType {
+    if dec.frame_hdr.is_keyframe { return CodecFrameType.Intra; }
+    if !dec.frame_hdr.is_shown { return CodecFrameType.AltRef; }
+    return CodecFrameType.Inter;
+}
+
+fn vp8_telem_mb_qp(dec: const Vp8Decoder&, seg_id: i32) -> u8 {
+    var q = dec.quant_hdr.q_index;
+    if dec.seg_hdr.enabled && seg_id >= 0 && seg_id < 4 {
+        let alt = dec.seg_hdr.quant_idx[seg_id];
+        q = if dec.seg_hdr.abs_mode { alt } else { q + alt };
+    }
+    return iclip(q, 0, 127) as! u8;
+}
+
+fn vp8_capture_mb_cell(dec: const Vp8Decoder&, row: i64, col: i64, telem: FrameTelemetry&) {
+    let idx = (row + 1) * dec.mbi_stride + 1 + col;
+    guard idx >= 0 && idx < dec.mbs.len else { return; }
+    let mb = dec.mbs[idx];
+    let qp = vp8_telem_mb_qp(dec, mb.segment_id);
+    if mb.y_mode <= VP8_B_PRED {
+        telemetry_record_cell(telem, col as! i32, row as! i32, TELEM_MODE_INTRA, qp, 0, 0);
+        return;
+    }
+    let mode = if mb.skip_coeff && !mb.has_nonzero { TELEM_MODE_SKIP } else { TELEM_MODE_INTER };
+    let raw_x = if mb.y_mode == VP8_SPLITMV { mb.b_mvs_x[0] } else { mb.mv_x };
+    let raw_y = if mb.y_mode == VP8_SPLITMV { mb.b_mvs_y[0] } else { mb.mv_y };
+    let mv_x = iclip(raw_x, -32768, 32767) as! i16;
+    let mv_y = iclip(raw_y, -32768, 32767) as! i16;
+    telemetry_record_cell(telem, col as! i32, row as! i32, mode, qp, mv_x, mv_y);
+}
+
+fn vp8_capture_telemetry(dec: const Vp8Decoder&, coded_bytes: i64, telem: FrameTelemetry&) {
+    telemetry_reset_frame(
+        telem, dec.frame_hdr.w as! i32, dec.frame_hdr.h as! i32, 16, coded_bytes, vp8_telem_frame_type(dec),
+    );
+    for row in 0..dec.mb_rows {
+        for col in 0..dec.mb_cols {
+            vp8_capture_mb_cell(dec, row, col, telem);
+        }
+    }
+    telemetry_finalize(telem);
+}
+
+// Decodes one VP8 frame and populates `telem` when `telem.enabled` is true.
+fn vp8_decode_frame_with_telemetry(
+    dec:   Vp8Decoder&,
+    data:  const u8[:],
+    out:   VideoFrame&,
+    telem: FrameTelemetry&,
+) -> VideoError {
+    let err = vp8_decode_frame(dec, data, out);
+    if ok(err) && telem.enabled {
+        vp8_capture_telemetry(dec, data.len, telem);
+    }
+    return err;
+}

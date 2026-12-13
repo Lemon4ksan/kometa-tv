@@ -9,6 +9,7 @@ import std;
 import render.frame;
 import render.yuv_rgb;
 import codec.common;
+import codec.telemetry;
 import codec.bool_decoder;
 import codec.vp8_tables;
 import codec.vp8_idct;

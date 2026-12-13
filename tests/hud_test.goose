@@ -771,7 +771,167 @@ fn test_ab_loop_and_top_badges_and_help() {
     assert(has_text_slice(dl, "M / V / C     Mute / Subtitles / Subtitles track"));
     assert(has_text_slice(dl, "Alt+R / Z / T Rotate 90 / Zoom / Topmost"));
     assert(has_text_slice(dl, "Ctrl+O / V    Open file / Paste path"));
-    assert(has_text_slice(dl, "F2..F5        Analyzer panels"));
+    assert(has_text_slice(dl, "F2            Signal & Codec Analyzer dock"));
+    assert(has_text_slice(dl, "F3            Cycle MV / QP / Block overlay"));
+    assert(has_text_slice(dl, "F4            Cycle Y / Cb / Cr / FalseColor / Alpha"));
+    assert(has_text_slice(dl, "F5            Cycle Scope (Wave / Parade / Vec / All)"));
+}
+
+fn test_scopes_ui_modes_and_layout() {
+    var ov = kometa_tv_ui::BitstreamOverlayMode.Off;
+    assert(kometa_tv_ui::scopes_overlay_to_i32(ov) == 0);
+    assert(kometa_tv_ui::scopes_overlay_badge(0) == "");
+    ov = kometa_tv_ui::scopes_cycle_overlay(ov);
+    assert(ov == kometa_tv_ui::BitstreamOverlayMode.MvVectors);
+    assert(kometa_tv_ui::scopes_overlay_badge(kometa_tv_ui::scopes_overlay_to_i32(ov)) == "F3 MV");
+    ov = kometa_tv_ui::scopes_cycle_overlay(ov);
+    assert(ov == kometa_tv_ui::BitstreamOverlayMode.QpHeatmap);
+    assert(kometa_tv_ui::scopes_overlay_badge(kometa_tv_ui::scopes_overlay_to_i32(ov)) == "F3 QP");
+    ov = kometa_tv_ui::scopes_cycle_overlay(ov);
+    assert(ov == kometa_tv_ui::BitstreamOverlayMode.BlockModeGrid);
+    assert(kometa_tv_ui::scopes_overlay_badge(kometa_tv_ui::scopes_overlay_to_i32(ov)) == "F3 BLK");
+    ov = kometa_tv_ui::scopes_cycle_overlay(ov);
+    assert(ov == kometa_tv_ui::BitstreamOverlayMode.Off);
+
+    var dm = kometa_tv_ui::ScopeDockMode.Waveform;
+    assert(kometa_tv_ui::scopes_dock_mode_label(dm) == "Waveform");
+    dm = kometa_tv_ui::scopes_cycle_dock_mode(dm);
+    assert(dm == kometa_tv_ui::ScopeDockMode.RgbParade && kometa_tv_ui::scopes_dock_mode_label(dm) == "RGB Parade");
+    dm = kometa_tv_ui::scopes_cycle_dock_mode(dm);
+    assert(dm == kometa_tv_ui::ScopeDockMode.Vectorscope && kometa_tv_ui::scopes_dock_mode_label(dm) == "Vectorscope");
+    dm = kometa_tv_ui::scopes_cycle_dock_mode(dm);
+    assert(dm == kometa_tv_ui::ScopeDockMode.All && kometa_tv_ui::scopes_dock_mode_label(dm) == "All 3");
+    dm = kometa_tv_ui::scopes_cycle_dock_mode(dm);
+    assert(dm == kometa_tv_ui::ScopeDockMode.Waveform);
+
+    var cm = kometa_av::ScopeViewMode.Normal;
+    assert(kometa_tv_ui::scopes_channel_badge(0) == "");
+    cm = kometa_tv_ui::scopes_cycle_channel(cm);
+    assert(cm == kometa_av::ScopeViewMode.LumaY && kometa_tv_ui::scopes_channel_badge(1) == "F4 Y");
+    cm = kometa_tv_ui::scopes_cycle_channel(cm);
+    assert(cm == kometa_av::ScopeViewMode.ChromaCb && kometa_tv_ui::scopes_channel_badge(2) == "F4 Cb");
+    cm = kometa_tv_ui::scopes_cycle_channel(cm);
+    assert(cm == kometa_av::ScopeViewMode.ChromaCr && kometa_tv_ui::scopes_channel_badge(3) == "F4 Cr");
+    cm = kometa_tv_ui::scopes_cycle_channel(cm);
+    assert(cm == kometa_av::ScopeViewMode.FalseColor && kometa_tv_ui::scopes_channel_badge(4) == "F4 FC");
+    cm = kometa_tv_ui::scopes_cycle_channel(cm);
+    assert(cm == kometa_av::ScopeViewMode.Alpha && kometa_tv_ui::scopes_channel_badge(5) == "F4 A");
+    cm = kometa_tv_ui::scopes_cycle_channel(cm);
+    assert(cm == kometa_av::ScopeViewMode.Normal);
+
+    let lay = kometa_tv_ui::hud_compute_layout(1280.0, 720.0, 1280, 720);
+    let dlay = kometa_tv_ui::scopes_compute_dock_layout(1280.0, 720.0, lay, true);
+    assert(dlay.visible);
+    assert(dlay.dock_x > 800.0 && dlay.dock_x + dlay.dock_w < 1280.0);
+    assert(dlay.dock_y >= lay.top_y + lay.top_h && dlay.dock_y + dlay.dock_h <= lay.bar_y);
+    assert(dlay.scope_y + dlay.scope_h < dlay.codec_y);
+    assert(dlay.codec_y + dlay.codec_h < dlay.audio_y);
+
+    let tiny_d = kometa_tv_ui::scopes_compute_dock_layout(300.0, 220.0, lay, false);
+    assert(!tiny_d.visible);
+}
+
+fn test_scopes_ui_dock_and_overlay_render() {
+    var dl = raven::DisplayList { .. };
+    raven::init_display_list(dl);
+    let icons = kometa_tv_ui::HudIcons { .. };
+    let lay = kometa_tv_ui::hud_compute_layout(1280.0, 720.0, 640, 360);
+
+    var st = kometa_tv_ui::HudState { .. };
+    st.win_w = 1280.0;
+    st.win_h = 720.0;
+    st.paused = true;
+    st.has_audio = true;
+    st.duration_us = 60_000_000;
+    st.analyzer_open = true;
+    st.overlay_mode = 1;
+    st.channel_mode = 4;
+    st.scope_mode = 3;
+
+    var info = kometa_av::AvMediaInfo { .. };
+    info.video_codec = kometa_tv::VideoCodec.H264;
+    info.width = 640;
+    info.height = 360;
+    info.sample_rate = 48_000;
+    info.channels = 2;
+    info.has_video = true;
+    info.has_audio = true;
+
+    var cells: kometa_video::BlockOverlayCell[4] = [
+        kometa_video::BlockOverlayCell { mode: kometa_video::TELEM_MODE_INTRA, qp: 20, mv_x: 0, mv_y: 0 },
+        kometa_video::BlockOverlayCell { mode: kometa_video::TELEM_MODE_INTER, qp: 24, mv_x: 16, mv_y: -8 },
+        kometa_video::BlockOverlayCell { mode: kometa_video::TELEM_MODE_SKIP, qp: 28, mv_x: 0, mv_y: 0 },
+        kometa_video::BlockOverlayCell { mode: kometa_video::TELEM_MODE_INTER, qp: 32, mv_x: -12, mv_y: 20 },
+    ];
+    var hist = kometa_video::BitrateHistory { .. };
+    kometa_video::bitrate_history_push(hist, 4096, 33_333, kometa_video::CodecFrameType.Intra, 20);
+    kometa_video::bitrate_history_push(hist, 2048, 33_333, kometa_video::CodecFrameType.Inter, 26);
+
+    let codec_snap = kometa_tv_ui::scopes_codec_from_parts(
+        true, kometa_tv::VideoCodec.H264, kometa_video::CodecFrameType.Inter,
+        2048, 20, 26, 32, 1, 2, 1, 2, 2, 16, hist,
+    );
+    var aa = kometa_av::AudioAnalyzer { .. };
+    kometa_av::audio_analyzer_init(aa, 48000, 2);
+    aa.bands[4] = 0.75;
+    aa.peaks[4] = 0.90;
+    aa.corr_lr = 0.94;
+    let audio_snap = kometa_tv_ui::scopes_audio_from_analyzer(aa, true);
+
+    let dtex = kometa_tv_ui::ScopeDockTextures {
+        wave_tex:   11,
+        parade_tex: 12,
+        vec_tex:    13,
+        wave_w:     256,
+        wave_h:     144,
+        parade_w:   256,
+        parade_h:   144,
+        vec_w:      192,
+        vec_h:      192,
+    };
+    let luma = kometa_av::FrameLumaStats {
+        min_ire:       5,
+        max_ire:       96,
+        mean_ire:      48,
+        clip_low_pct:  1,
+        clip_high_pct: 2,
+        ..
+    };
+
+    kometa_tv_ui::hud_render_with_analyzer(
+        dl, 7, icons, lay, st, info, 0, 0, 0, "probe.mp4", "",
+        cells[..], 32, 32, dtex, luma, codec_snap, audio_snap,
+    );
+    assert(has_text_slice(dl, "F2 ANLZ"));
+    assert(has_text_slice(dl, "F3 MV"));
+    assert(has_text_slice(dl, "F4 FC"));
+    assert(has_text_slice(dl, "Signal Scopes"));
+    assert(has_text_slice(dl, "All 3"));
+    assert(has_text_slice(dl, "Codec Probe"));
+    assert(has_text_slice(dl, "Audio DSP"));
+    assert(count_cmd_kind(dl, raven::CMD_PUSH_CLIP) == 1);
+    assert(count_cmd_kind(dl, raven::CMD_LINE) >= 2);
+    assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 4); // 1 video quad + 3 scope textures
+
+    // QP Heatmap and Block Mode Grid overlays emit grid lines + cell rects cleanly even rotated 90deg.
+    st.overlay_mode = 2;
+    st.rotation_deg = 90;
+    st.scope_mode = 0;
+    kometa_tv_ui::hud_render_with_analyzer(
+        dl, 7, icons, lay, st, info, 0, 0, 0, "probe.mp4", "",
+        cells[..], 32, 32, dtex, luma, codec_snap, audio_snap,
+    );
+    assert(has_text_slice(dl, "F3 QP"));
+    assert(has_text_slice(dl, "Waveform"));
+    assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 2); // 1 video quad + 1 waveform texture
+    assert(count_cmd_kind(dl, raven::CMD_LINE) >= 2);
+
+    st.overlay_mode = 3;
+    kometa_tv_ui::hud_render_with_analyzer(
+        dl, 7, icons, lay, st, info, 0, 0, 0, "probe.mp4", "",
+        cells[..], 32, 32, dtex, luma, codec_snap, audio_snap,
+    );
+    assert(has_text_slice(dl, "F3 BLK"));
 }
 
 fn main() {
@@ -786,6 +946,8 @@ fn main() {
     test_render_video_error_ui();
     test_empty_state_and_drop_overlay();
     test_ab_loop_and_top_badges_and_help();
+    test_scopes_ui_modes_and_layout();
+    test_scopes_ui_dock_and_overlay_render();
     test_headless_null_backend_sdf_icons();
     print("hud tests ok\n");
 }

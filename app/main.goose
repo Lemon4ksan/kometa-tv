@@ -43,74 +43,111 @@ struct CkptCmd {
     quit:     bool = false,
 }
 
+struct TelemetryCmd {
+    enabled: bool = false,
+}
+
+struct AnalyzerWork {
+    audio: kometa_av::AudioAnalyzer&,
+}
+
 struct VideoFrameMsg {
-    epoch:         i64                      = 0,
-    seq:           i64                      = 0,
-    pts_us:        i64                      = 0,
-    dur_us:        i64                      = 0,
-    width:         i32                      = 0,
-    height:        i32                      = 0,
-    is_preview:    bool                     = false,
-    eos:           bool                     = false,
-    video_err:     kometa_video::VideoError = kometa_video::VideoError.Ok,
-    has_video_err: bool                     = false,
-    pixels:        u8[]                     = [],
+    epoch:         i64                              = 0,
+    seq:           i64                              = 0,
+    pts_us:        i64                              = 0,
+    dur_us:        i64                              = 0,
+    width:         i32                              = 0,
+    height:        i32                              = 0,
+    is_preview:    bool                             = false,
+    eos:           bool                             = false,
+    video_err:     kometa_video::VideoError         = kometa_video::VideoError.Ok,
+    has_video_err: bool                             = false,
+    color_space:   kometa_video::ColorSpace         = kometa_video::ColorSpace.Bt709,
+    pixels:        u8[]                             = [],
+    has_telem:     bool                             = false,
+    frame_type:    kometa_video::CodecFrameType     = kometa_video::CodecFrameType.Unknown,
+    coded_bytes:   i64                              = 0,
+    qp_min:        i32                              = 0,
+    qp_avg:        i32                              = 0,
+    qp_max:        i32                              = 0,
+    intra_blocks:  i32                              = 0,
+    inter_blocks:  i32                              = 0,
+    skip_blocks:   i32                              = 0,
+    grid_cols:     i32                              = 0,
+    grid_rows:     i32                              = 0,
+    cell_px:       i32                              = 16,
+    cells:         kometa_video::BlockOverlayCell[] = [],
+    bitrate_hist:  kometa_video::BitrateHistory     = kometa_video::BitrateHistory { .. },
 }
 
 root struct PlayerState {
-    file_size:              i64                           = 0,
-    running:                bool                          = true,
-    has_pending_frame:      bool                          = false,
-    pending_pts_us:         i64                           = 0,
-    pending_dur_us:         i64                           = 0,
-    pending_w:              i32                           = 0,
-    pending_h:              i32                           = 0,
-    video_eos:              bool                          = false,
-    audio_eos:              bool                          = false,
-    audio_open:             bool                          = false,
-    last_hand_cursor:       bool                          = false,
-    was_paused_before_drag: bool                          = false,
-    scrub_target_us:        i64                           = 0,
-    drag_start_x:           f32                           = 0.0,
-    drag_press_us:          i64                           = 0,
-    drag_preview_sent:      bool                          = false,
-    ckpt_started:           bool                          = false,
-    last_ckpt_busy:         bool                          = false,
-    seek_epoch:             i64                           = 0,
-    min_preview_epoch:      i64                           = 0,
-    seeking_exact:          bool                          = false,
-    exact_seek_us:          i64                           = 0,
-    stepping_frame:         bool                          = false,
-    last_frame_dur_us:      i64                           = 0,
-    last_shown_end_us:      i64                           = 0,
-    pending_track_switch:   bool                          = false,
-    eos_handled:            bool                          = false,
-    tex_id:                 u32                           = 0,
-    tex_w:                  i32                           = 0,
-    tex_h:                  i32                           = 0,
-    frame_buf0:             u8[>..]                       = [],
-    frame_buf1:             u8[>..]                       = [],
-    rot_rgba:               u8[>..]                       = [],
-    front_idx:              i32                           = 0,
-    front_w:                i32                           = 0,
-    front_h:                i32                           = 0,
-    font_ui:                u32                           = 0,
-    font_ui_bold:           u32                           = 0,
-    font_mono:              u32                           = 0,
-    icons:                  kometa_tv_ui::HudIcons        = kometa_tv_ui::HudIcons { .. },
-    last_ns:                i64                           = 0,
-    last_ptr_x:             f32                           = -1.0,
-    last_ptr_y:             f32                           = -1.0,
-    ab_loop:                kometa_av::AbLoopState        = kometa_av::AbLoopState { .. },
-    view_tf:                kometa_av::VideoViewTransform = kometa_av::VideoViewTransform { .. },
-    webm_info:              kometa_tv::WebmInfo           = kometa_tv::WebmInfo { .. },
-    sub_has_ext:            bool                          = false,
-    sub_ext_is_vtt:         bool                          = false,
-    sub_source_idx:         i32                           = -1,
-    sub_emb_count:          i32                           = 0,
-    sub_emb_indices:        i32[8]                        = [0; 8],
-    hud_st:                 kometa_tv_ui::HudState        = kometa_tv_ui::HudState { .. },
-    info:                   kometa_av::AvMediaInfo        = kometa_av::AvMediaInfo { .. },
+    file_size:              i64                                 = 0,
+    running:                bool                                = true,
+    has_pending_frame:      bool                                = false,
+    pending_pts_us:         i64                                 = 0,
+    pending_dur_us:         i64                                 = 0,
+    pending_w:              i32                                 = 0,
+    pending_h:              i32                                 = 0,
+    video_eos:              bool                                = false,
+    audio_eos:              bool                                = false,
+    audio_open:             bool                                = false,
+    last_hand_cursor:       bool                                = false,
+    was_paused_before_drag: bool                                = false,
+    scrub_target_us:        i64                                 = 0,
+    drag_start_x:           f32                                 = 0.0,
+    drag_press_us:          i64                                 = 0,
+    drag_preview_sent:      bool                                = false,
+    ckpt_started:           bool                                = false,
+    last_ckpt_busy:         bool                                = false,
+    seek_epoch:             i64                                 = 0,
+    min_preview_epoch:      i64                                 = 0,
+    seeking_exact:          bool                                = false,
+    exact_seek_us:          i64                                 = 0,
+    stepping_frame:         bool                                = false,
+    last_frame_dur_us:      i64                                 = 0,
+    last_shown_end_us:      i64                                 = 0,
+    pending_track_switch:   bool                                = false,
+    eos_handled:            bool                                = false,
+    tex_id:                 u32                                 = 0,
+    tex_w:                  i32                                 = 0,
+    tex_h:                  i32                                 = 0,
+    frame_buf0:             u8[>..]                             = [],
+    frame_buf1:             u8[>..]                             = [],
+    rot_rgba:               u8[>..]                             = [],
+    insp_rgba:              u8[>..]                             = [],
+    front_idx:              i32                                 = 0,
+    front_w:                i32                                 = 0,
+    front_h:                i32                                 = 0,
+    front_cs:               kometa_video::ColorSpace            = kometa_video::ColorSpace.Bt709,
+    pending_cs:             kometa_video::ColorSpace            = kometa_video::ColorSpace.Bt709,
+    scope_tex:              kometa_tv_ui::ScopeDockTextures     = kometa_tv_ui::ScopeDockTextures { .. },
+    scope_wave_rgba:        u8[>..]                             = [],
+    scope_parade_rgba:      u8[>..]                             = [],
+    scope_vec_rgba:         u8[>..]                             = [],
+    luma_stats:             kometa_av::FrameLumaStats           = kometa_av::FrameLumaStats { .. },
+    pending_codec:          kometa_tv_ui::ScopeCodecSnapshot    = kometa_tv_ui::ScopeCodecSnapshot { .. },
+    front_codec:            kometa_tv_ui::ScopeCodecSnapshot    = kometa_tv_ui::ScopeCodecSnapshot { .. },
+    pending_cells:          kometa_video::BlockOverlayCell[>..] = [],
+    front_cells:            kometa_video::BlockOverlayCell[>..] = [],
+    audio_reset_pending:    bool                                = false,
+    last_audio_pushed:      bool                                = false,
+    font_ui:                u32                                 = 0,
+    font_ui_bold:           u32                                 = 0,
+    font_mono:              u32                                 = 0,
+    icons:                  kometa_tv_ui::HudIcons              = kometa_tv_ui::HudIcons { .. },
+    last_ns:                i64                                 = 0,
+    last_ptr_x:             f32                                 = -1.0,
+    last_ptr_y:             f32                                 = -1.0,
+    ab_loop:                kometa_av::AbLoopState              = kometa_av::AbLoopState { .. },
+    view_tf:                kometa_av::VideoViewTransform       = kometa_av::VideoViewTransform { .. },
+    webm_info:              kometa_tv::WebmInfo                 = kometa_tv::WebmInfo { .. },
+    sub_has_ext:            bool                                = false,
+    sub_ext_is_vtt:         bool                                = false,
+    sub_source_idx:         i32                                 = -1,
+    sub_emb_count:          i32                                 = 0,
+    sub_emb_indices:        i32[8]                              = [0; 8],
+    hud_st:                 kometa_tv_ui::HudState              = kometa_tv_ui::HudState { .. },
+    info:                   kometa_av::AvMediaInfo              = kometa_av::AvMediaInfo { .. },
 }
 
 struct PlayerPrefs {
@@ -122,6 +159,10 @@ struct PlayerPrefs {
     show_stats:     bool = false,
     show_remaining: bool = false,
     topmost:        bool = false,
+    analyzer_open:  bool = false,
+    overlay_mode:   i32  = 0,
+    channel_mode:   i32  = 0,
+    scope_mode:     i32  = 0,
     font_ui:        u32  = 0,
     font_ui_bold:   u32  = 0,
     font_mono:      u32  = 0,
@@ -385,44 +426,53 @@ fn rotate_rgba_270(src: const u8[:], w: i64, h: i64, dst: u8[:]) {
     }
 }
 
-fn upload_tex_rgba(st: PlayerState&, rgba: const u8[:], w: i32, h: i32) {
-    if st.tex_id != 0 && st.tex_w == w && st.tex_h == h {
-        let _ = raven::texture_update_rgba(st.tex_id, rgba, w, h);
+fn upload_tex_rgba(tex_id: u32&, tex_w: i32&, tex_h: i32&, rgba: const u8[:], w: i32, h: i32) {
+    if tex_id != 0 && tex_w == w && tex_h == h {
+        let _ = raven::texture_update_rgba(tex_id, rgba, w, h);
         return;
     }
-    if st.tex_id != 0 {
-        raven::texture_destroy(st.tex_id);
-        st.tex_id = 0;
+    if tex_id != 0 {
+        raven::texture_destroy(tex_id);
+        tex_id = 0;
     }
-    st.tex_id = raven::texture_create_rgba(rgba, w, h);
-    if st.tex_id != 0 {
-        st.tex_w = w;
-        st.tex_h = h;
+    tex_id = raven::texture_create_rgba(rgba, w, h);
+    if tex_id != 0 {
+        tex_w = w;
+        tex_h = h;
     }
 }
 
-fn upload_display_texture(st: PlayerState&, rgba: const u8[:], w: i32, h: i32) {
+fn upload_display_texture_fields(
+    tex_id:   u32&,
+    tex_w:    i32&,
+    tex_h:    i32&,
+    rot_rgba: u8[>..]&,
+    rot_deg:  i32,
+    rgba:     const u8[:],
+    w:        i32,
+    h:        i32,
+) {
     guard w > 0 && h > 0 && w <= 8192 && h <= 8192 else { return; }
     let w64: i64 = w;
     let h64: i64 = h;
     let need = w64 * h64 * 4;
     guard need > 0 && rgba.len >= need else { return; }
-    let rot = ((st.view_tf.rotation_deg % 360) + 360) % 360;
+    let rot = ((rot_deg % 360) + 360) % 360;
     if rot == 0 {
-        upload_tex_rgba(st, rgba[0..need], w, h);
+        upload_tex_rgba(tex_id, tex_w, tex_h, rgba[0..need], w, h);
         return;
     }
-    st.rot_rgba.resize(need, 0);
-    guard st.rot_rgba.len >= need else { return; }
+    rot_rgba.resize(need, 0);
+    guard rot_rgba.len >= need else { return; }
     if rot == 90 {
-        rotate_rgba_90(rgba[0..need], w64, h64, st.rot_rgba[0..need]);
-        upload_tex_rgba(st, st.rot_rgba[0..need], h, w);
+        rotate_rgba_90(rgba[0..need], w64, h64, rot_rgba[0..need]);
+        upload_tex_rgba(tex_id, tex_w, tex_h, rot_rgba[0..need], h, w);
     } else if rot == 180 {
-        rotate_rgba_180(rgba[0..need], w64, h64, st.rot_rgba[0..need]);
-        upload_tex_rgba(st, st.rot_rgba[0..need], w, h);
+        rotate_rgba_180(rgba[0..need], w64, h64, rot_rgba[0..need]);
+        upload_tex_rgba(tex_id, tex_w, tex_h, rot_rgba[0..need], w, h);
     } else {
-        rotate_rgba_270(rgba[0..need], w64, h64, st.rot_rgba[0..need]);
-        upload_tex_rgba(st, st.rot_rgba[0..need], h, w);
+        rotate_rgba_270(rgba[0..need], w64, h64, rot_rgba[0..need]);
+        upload_tex_rgba(tex_id, tex_w, tex_h, rot_rgba[0..need], h, w);
     }
 }
 
@@ -441,29 +491,283 @@ fn write_frame_slot(st: PlayerState&, slot_idx: i32, rgba: const u8[:], need: i6
     return write_frame_buf(st.frame_buf1, rgba, need);
 }
 
-fn upload_front_texture(st: PlayerState&) {
-    guard st.front_w > 0 && st.front_h > 0 && st.front_w <= 8192 && st.front_h <= 8192 else { return; }
-    let w64: i64 = st.front_w;
-    let h64: i64 = st.front_h;
-    let need = w64 * h64 * 4;
-    if st.front_idx == 0 {
-        guard st.frame_buf0.len >= need else { return; }
-        upload_display_texture(st, st.frame_buf0[0..need], st.front_w, st.front_h);
-    } else {
-        guard st.frame_buf1.len >= need else { return; }
-        upload_display_texture(st, st.frame_buf1[0..need], st.front_w, st.front_h);
+fn upload_scope_tex(
+    tex_id: u32&,
+    cur_w:  i32&,
+    cur_h:  i32&,
+    rgba:   const u8[:],
+    w:      i32,
+    h:      i32,
+) {
+    if tex_id != 0 && cur_w == w && cur_h == h {
+        let _ = raven::texture_update_rgba(tex_id, rgba, w, h);
+        return;
+    }
+    if tex_id != 0 {
+        raven::texture_destroy(tex_id);
+        tex_id = 0;
+    }
+    tex_id = raven::texture_create_rgba(rgba, w, h);
+    if tex_id != 0 {
+        cur_w = w;
+        cur_h = h;
     }
 }
 
-fn present_direct_rgba(st: PlayerState&, rgba: const u8[:], w: i32, h: i32) {
+fn destroy_scope_textures(tex: kometa_tv_ui::ScopeDockTextures&) {
+    if tex.wave_tex != 0 {
+        raven::texture_destroy(tex.wave_tex);
+        tex.wave_tex = 0;
+    }
+    if tex.parade_tex != 0 {
+        raven::texture_destroy(tex.parade_tex);
+        tex.parade_tex = 0;
+    }
+    if tex.vec_tex != 0 {
+        raven::texture_destroy(tex.vec_tex);
+        tex.vec_tex = 0;
+    }
+    tex.wave_w = 0;
+    tex.wave_h = 0;
+    tex.parade_w = 0;
+    tex.parade_h = 0;
+    tex.vec_w = 0;
+    tex.vec_h = 0;
+}
+
+fn refresh_scopes_from_rgba(
+    luma_stats:        kometa_av::FrameLumaStats&,
+    scope_tex:         kometa_tv_ui::ScopeDockTextures&,
+    scope_wave_rgba:   u8[>..]&,
+    scope_parade_rgba: u8[>..]&,
+    scope_vec_rgba:    u8[>..]&,
+    scope_mode:        i32,
+    front_w:           i32,
+    front_h:           i32,
+    src:               const u8[:],
+) {
+    luma_stats = kometa_av::compute_frame_luma_stats(src, front_w, front_h);
+    let sm = kometa_tv_ui::scopes_dock_from_i32(scope_mode);
+    if sm == kometa_tv_ui::ScopeDockMode.Waveform || sm == kometa_tv_ui::ScopeDockMode.All {
+        kometa_av::render_luma_waveform(src, front_w, front_h, scope_wave_rgba);
+        upload_scope_tex(
+            scope_tex.wave_tex, scope_tex.wave_w, scope_tex.wave_h,
+            scope_wave_rgba[..], kometa_av::SCOPE_WAVEFORM_W, kometa_av::SCOPE_WAVEFORM_H,
+        );
+    }
+    if sm == kometa_tv_ui::ScopeDockMode.RgbParade || sm == kometa_tv_ui::ScopeDockMode.All {
+        kometa_av::render_rgb_parade(src, front_w, front_h, scope_parade_rgba);
+        upload_scope_tex(
+            scope_tex.parade_tex, scope_tex.parade_w, scope_tex.parade_h,
+            scope_parade_rgba[..], kometa_av::SCOPE_PARADE_W, kometa_av::SCOPE_PARADE_H,
+        );
+    }
+    if sm == kometa_tv_ui::ScopeDockMode.Vectorscope || sm == kometa_tv_ui::ScopeDockMode.All {
+        kometa_av::render_vectorscope(src, front_w, front_h, scope_vec_rgba);
+        upload_scope_tex(
+            scope_tex.vec_tex, scope_tex.vec_w, scope_tex.vec_h,
+            scope_vec_rgba[..], kometa_av::SCOPE_VECTORSCOPE_W, kometa_av::SCOPE_VECTORSCOPE_H,
+        );
+    }
+}
+
+fn refresh_analyzer_scopes(st: PlayerState&) {
+    guard st.hud_st.analyzer_open && st.front_w > 0 && st.front_h > 0 else { return; }
+    let w64: i64 = st.front_w;
+    let h64: i64 = st.front_h;
+    let need = w64 * h64 * 4;
+    guard need > 0 else { return; }
+    if st.front_idx == 0 {
+        guard st.frame_buf0.len >= need else { return; }
+        refresh_scopes_from_rgba(
+            st.luma_stats, st.scope_tex, st.scope_wave_rgba, st.scope_parade_rgba, st.scope_vec_rgba,
+            st.hud_st.scope_mode, st.front_w, st.front_h, st.frame_buf0[0..need],
+        );
+    } else {
+        guard st.frame_buf1.len >= need else { return; }
+        refresh_scopes_from_rgba(
+            st.luma_stats, st.scope_tex, st.scope_wave_rgba, st.scope_parade_rgba, st.scope_vec_rgba,
+            st.hud_st.scope_mode, st.front_w, st.front_h, st.frame_buf1[0..need],
+        );
+    }
+}
+
+fn upload_insp_tex_rgba(tex_id: u32&, tex_w: i32&, tex_h: i32&, rgba: const u8[:], w: i32, h: i32) {
+    if tex_id != 0 && tex_w == w && tex_h == h {
+        let _ = raven::texture_update_rgba(tex_id, rgba, w, h);
+        return;
+    }
+    if tex_id != 0 {
+        raven::texture_destroy(tex_id);
+        tex_id = 0;
+    }
+    tex_id = raven::texture_create_rgba(rgba, w, h);
+    if tex_id != 0 {
+        tex_w = w;
+        tex_h = h;
+    }
+}
+
+fn upload_insp_unrotated(tex_id: u32&, tex_w: i32&, tex_h: i32&, rgba: const u8[:], w: i32, h: i32) {
+    if tex_id != 0 && tex_w == w && tex_h == h {
+        let _ = raven::texture_update_rgba(tex_id, rgba, w, h);
+        return;
+    }
+    if tex_id != 0 {
+        raven::texture_destroy(tex_id);
+        tex_id = 0;
+    }
+    tex_id = raven::texture_create_rgba(rgba, w, h);
+    if tex_id != 0 {
+        tex_w = w;
+        tex_h = h;
+    }
+}
+
+fn upload_insp_display_texture(
+    st:   PlayerState&,
+    rgba: const u8[:],
+    w:    i32,
+    h:    i32,
+) {
     guard w > 0 && h > 0 && w <= 8192 && h <= 8192 else { return; }
     let w64: i64 = w;
     let h64: i64 = h;
     let need = w64 * h64 * 4;
     guard need > 0 && rgba.len >= need else { return; }
-    guard write_frame_slot(st, st.front_idx, rgba, need) else { return; }
+    let rot = ((st.view_tf.rotation_deg % 360) + 360) % 360;
+    if rot == 0 {
+        upload_insp_unrotated(st.tex_id, st.tex_w, st.tex_h, rgba[0..need], w, h);
+        return;
+    }
+    st.rot_rgba.resize(need, 0);
+    guard st.rot_rgba.len >= need else { return; }
+    if rot == 90 {
+        rotate_rgba_90(rgba[0..need], w64, h64, st.rot_rgba[0..need]);
+        upload_insp_tex_rgba(st.tex_id, st.tex_w, st.tex_h, st.rot_rgba[0..need], h, w);
+    } else if rot == 180 {
+        rotate_rgba_180(rgba[0..need], w64, h64, st.rot_rgba[0..need]);
+        upload_insp_tex_rgba(st.tex_id, st.tex_w, st.tex_h, st.rot_rgba[0..need], w, h);
+    } else {
+        rotate_rgba_270(rgba[0..need], w64, h64, st.rot_rgba[0..need]);
+        upload_insp_tex_rgba(st.tex_id, st.tex_w, st.tex_h, st.rot_rgba[0..need], h, w);
+    }
+}
+
+fn apply_channel_to_insp(
+    insp_rgba: u8[>..]&,
+    ch_mode:   kometa_av::ScopeViewMode,
+    w:         i32,
+    h:         i32,
+    cs:        kometa_video::ColorSpace,
+    pos_us:    i64,
+    dur_us:    i64,
+    src:       const u8[:],
+    need:      i64,
+) -> bool {
+    var insp_frm = kometa_video::VideoFrame { .. };
+    let exp_err = kometa_video::export_rgba8_frame(insp_frm, w, h, src[0..need], pos_us, dur_us, false);
+    guard kometa_video::ok(exp_err) else { return false; }
+    insp_frm.color_space = cs;
+    return kometa_av::apply_channel_view(insp_frm, ch_mode, insp_rgba) && insp_rgba.len >= need;
+}
+
+fn upload_front_slot_normal(st: PlayerState&, need: i64) {
+    if st.front_idx == 0 {
+        guard st.frame_buf0.len >= need else { return; }
+        upload_display_texture_fields(
+            st.tex_id, st.tex_w, st.tex_h, st.rot_rgba, st.view_tf.rotation_deg,
+            st.frame_buf0[0..need], st.front_w, st.front_h,
+        );
+    } else {
+        guard st.frame_buf1.len >= need else { return; }
+        upload_display_texture_fields(
+            st.tex_id, st.tex_w, st.tex_h, st.rot_rgba, st.view_tf.rotation_deg,
+            st.frame_buf1[0..need], st.front_w, st.front_h,
+        );
+    }
+}
+
+fn upload_front_slot_insp(st: PlayerState&, ch_mode: kometa_av::ScopeViewMode, need: i64) -> bool {
+    if st.front_idx == 0 {
+        guard st.frame_buf0.len >= need else { return false; }
+        return apply_channel_to_insp(
+            st.insp_rgba, ch_mode, st.front_w, st.front_h, st.front_cs,
+            st.hud_st.pos_us, st.last_frame_dur_us, st.frame_buf0[0..need], need,
+        );
+    }
+    guard st.frame_buf1.len >= need else { return false; }
+    return apply_channel_to_insp(
+        st.insp_rgba, ch_mode, st.front_w, st.front_h, st.front_cs,
+        st.hud_st.pos_us, st.last_frame_dur_us, st.frame_buf1[0..need], need,
+    );
+}
+
+fn upload_front_texture(st: PlayerState&) {
+    guard st.front_w > 0 && st.front_h > 0 && st.front_w <= 8192 && st.front_h <= 8192 else { return; }
+    let w64: i64 = st.front_w;
+    let h64: i64 = st.front_h;
+    let need = w64 * h64 * 4;
+    guard need > 0 else { return; }
+    let ch_mode = kometa_tv_ui::scopes_channel_from_i32(st.hud_st.channel_mode);
+    if ch_mode != kometa_av::ScopeViewMode.Normal && upload_front_slot_insp(st, ch_mode, need) {
+        upload_insp_display_texture(st, st.insp_rgba[0..need], st.front_w, st.front_h);
+    } else {
+        upload_front_slot_normal(st, need);
+    }
+    refresh_analyzer_scopes(st);
+}
+
+fn copy_cells_buf(dst: kometa_video::BlockOverlayCell[>..]&, src: const kometa_video::BlockOverlayCell[:]) {
+    dst.clear();
+    if src.len > 0 {
+        dst.append(src);
+    }
+}
+
+fn codec_snap_from_msg(
+    info: const kometa_av::AvMediaInfo&,
+    msg:  const VideoFrameMsg&,
+) -> kometa_tv_ui::ScopeCodecSnapshot {
+    if !msg.has_telem {
+        return kometa_tv_ui::ScopeCodecSnapshot { video_codec: info.video_codec, .. };
+    }
+    return kometa_tv_ui::scopes_codec_from_parts(
+        true,
+        info.video_codec,
+        msg.frame_type,
+        msg.coded_bytes,
+        msg.qp_min,
+        msg.qp_avg,
+        msg.qp_max,
+        msg.intra_blocks,
+        msg.inter_blocks,
+        msg.skip_blocks,
+        msg.grid_cols,
+        msg.grid_rows,
+        msg.cell_px,
+        msg.bitrate_hist,
+    );
+}
+
+fn apply_front_msg_telem(st: PlayerState&, msg: const VideoFrameMsg&) {
+    st.front_cs = msg.color_space;
+    st.front_codec = codec_snap_from_msg(st.info, msg);
+    copy_cells_buf(st.front_cells, msg.cells[..]);
+}
+
+fn present_direct_rgba(st: PlayerState&, msg: const VideoFrameMsg&) {
+    let w = msg.width;
+    let h = msg.height;
+    guard w > 0 && h > 0 && w <= 8192 && h <= 8192 else { return; }
+    let w64: i64 = w;
+    let h64: i64 = h;
+    let need = w64 * h64 * 4;
+    guard need > 0 && msg.pixels.len >= need else { return; }
+    guard write_frame_slot(st, st.front_idx, msg.pixels[..], need) else { return; }
     st.front_w = w;
     st.front_h = h;
+    apply_front_msg_telem(st, msg);
     upload_front_texture(st);
 }
 
@@ -692,6 +996,7 @@ fn seek_audio_main(
     target_us: i64,
 ) {
     audio_pipe_reset(ap);
+    st.audio_reset_pending = true;
     guard st.info.has_audio else { st.audio_eos = true; return; }
     st.audio_eos = false;
     let target_ms = (target_us as! u64) / 1000;
@@ -733,11 +1038,26 @@ fn write_scaled_pcm(sink: kometa_audio::AudioSink&, pcm_buf: f32[:], n_samp: i64
     let _ = sink.write_f32(pcm_buf[0..n_samp]);
 }
 
+fn flush_pending_audio_analyzer_reset(st: PlayerState&, aw: AnalyzerWork&) {
+    if st.audio_reset_pending {
+        st.audio_reset_pending = false;
+        kometa_av::audio_analyzer_reset(aw.audio);
+    }
+}
+
+fn push_analyzer_pcm_if_open(st: PlayerState&, aw: AnalyzerWork&, pcm: const f32[:], frames: i64, ch: i64) {
+    guard st.hud_st.analyzer_open && frames > 0 && ch > 0 else { return; }
+    flush_pending_audio_analyzer_reset(st, aw);
+    kometa_av::audio_analyzer_push_pcm(aw.audio, pcm, frames, ch);
+    st.last_audio_pushed = true;
+}
+
 fn pump_one_audio_chunk(
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
     sink:      kometa_audio::AudioSink&,
     st:        PlayerState&,
+    aw:        AnalyzerWork&,
     path:      const u8[:],
     audio_io:  u8[>..]&,
     pcm_buf:   f32[:],
@@ -747,6 +1067,7 @@ fn pump_one_audio_chunk(
     guard sink.available_write() >= PLAYER_AUDIO_LOW_FRAMES else { return false; }
     let frames, dst = step_audio_chunk_main(audio_ds, audio_dec, path, audio_io, pcm_buf);
     if dst == kometa::DeckSourceStatus.PcmFrame && frames > 0 {
+        push_analyzer_pcm_if_open(st, aw, pcm_buf, frames, ch);
         write_scaled_pcm(sink, pcm_buf, frames * ch, gain);
         return true;
     }
@@ -784,6 +1105,7 @@ fn pump_one_stretched_chunk(
     audio_dec: kometa_codec::AudioDecoder&,
     sink:      kometa_audio::AudioSink&,
     st:        PlayerState&,
+    aw:        AnalyzerWork&,
     ap:        AudioPipe&,
     path:      const u8[:],
     audio_io:  u8[>..]&,
@@ -812,6 +1134,10 @@ fn pump_one_stretched_chunk(
     ap.out_pos = 0;
     ap.out_frames = written;
     if written > 0 {
+        let out_n = written * 2;
+        if out_n <= ap.out_buf.len {
+            push_analyzer_pcm_if_open(st, aw, ap.out_buf[0..out_n], written, 2);
+        }
         let _ = audio_pipe_flush_out(ap, sink, gain);
         return true;
     }
@@ -827,11 +1153,13 @@ fn pump_audio_ring(
     audio_dec: kometa_codec::AudioDecoder&,
     sink:      kometa_audio::AudioSink&,
     st:        PlayerState&,
+    aw:        AnalyzerWork&,
     ap:        AudioPipe&,
     path:      const u8[:],
     audio_io:  u8[>..]&,
     pcm_buf:   f32[:],
 ) {
+    st.last_audio_pushed = false;
     guard st.audio_open && !st.hud_st.paused && !st.audio_eos && !st.hud_st.dragging_seek && !st.seeking_exact else {
         return;
     }
@@ -839,21 +1167,50 @@ fn pump_audio_ring(
     let gain: f32 = if st.hud_st.muted { 0.0 } else { st.hud_st.volume };
     for _ in 8 {
         let ok = if ap.ts_ready {
-            pump_one_stretched_chunk(audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf, ch, gain)
+            pump_one_stretched_chunk(audio_ds, audio_dec, sink, st, aw, ap, path, audio_io, pcm_buf, ch, gain)
         } else {
-            pump_one_audio_chunk(audio_ds, audio_dec, sink, st, path, audio_io, pcm_buf, ch, gain)
+            pump_one_audio_chunk(audio_ds, audio_dec, sink, st, aw, path, audio_io, pcm_buf, ch, gain)
         };
         if !ok { break; }
     }
 }
 
-fn drain_video_cmds(ctrl: kometa_av::VideoWorkerCtrl&) {
+fn drain_telemetry_cmds(s: kometa_av::AvSession&) {
+    loop {
+        let tcmd, tok = qpoll<TelemetryCmd>();
+        guard tok else { return; }
+        kometa_av::av_set_telemetry_enabled(s, tcmd.enabled);
+    }
+}
+
+fn drain_video_cmds(s: kometa_av::AvSession&, ctrl: kometa_av::VideoWorkerCtrl&) {
+    drain_telemetry_cmds(s);
     loop {
         let cmd, ok = qpoll<kometa_av::VideoCmd>();
         guard ok else { return; }
         kometa_av::worker_accept_cmd(ctrl, cmd);
         if ctrl.quit { return; }
     }
+}
+
+fn fill_msg_telemetry(
+    msg:          VideoFrameMsg&,
+    telem:        const kometa_video::FrameTelemetry&,
+    bitrate_hist: const kometa_video::BitrateHistory&,
+) {
+    msg.has_telem = true;
+    msg.frame_type = telem.frame_type;
+    msg.coded_bytes = telem.coded_bytes;
+    msg.qp_min = telem.qp_min;
+    msg.qp_avg = telem.qp_avg;
+    msg.qp_max = telem.qp_max;
+    msg.intra_blocks = telem.intra_blocks;
+    msg.inter_blocks = telem.inter_blocks;
+    msg.skip_blocks = telem.skip_blocks;
+    msg.grid_cols = telem.grid_cols;
+    msg.grid_rows = telem.grid_rows;
+    msg.cell_px = telem.cell_px;
+    msg.bitrate_hist = bitrate_hist;
 }
 
 fn try_qput_video_frame(
@@ -867,9 +1224,15 @@ fn try_qput_video_frame(
     eos:           bool,
     video_err:     kometa_video::VideoError,
     has_video_err: bool,
+    color_space:   kometa_video::ColorSpace,
     pixels:        const u8[:],
+    has_telem:     bool,
+    telem:         const kometa_video::FrameTelemetry&,
+    bitrate_hist:  const kometa_video::BitrateHistory&,
 ) -> bool {
-    return qput(VideoFrameMsg {
+    const EMPTY_CELLS: kometa_video::BlockOverlayCell[1] = [kometa_video::BlockOverlayCell {}];
+    let cell_slice = if has_telem && telem.cells.len > 0 { telem.cells[..] } else { EMPTY_CELLS[0..0] };
+    var msg = VideoFrameMsg {
         epoch:         epoch,
         seq:           seq,
         pts_us:        pts_us,
@@ -880,17 +1243,26 @@ fn try_qput_video_frame(
         eos:           eos,
         video_err:     video_err,
         has_video_err: has_video_err,
+        color_space:   color_space,
         pixels:        pixels,
-    });
+        cells:         cell_slice,
+        ..
+    };
+    if has_telem {
+        fill_msg_telemetry(msg, telem, bitrate_hist);
+    }
+    return qput(msg);
 }
 
-fn worker_wait_frame_queue(ctrl: kometa_av::VideoWorkerCtrl&, must_deliver: bool) -> bool {
+fn worker_wait_frame_queue(s: kometa_av::AvSession&, ctrl: kometa_av::VideoWorkerCtrl&, must_deliver: bool) -> bool {
     if !must_deliver && !ctrl.playing {
         let cmd = qget<kometa_av::VideoCmd>();
+        drain_telemetry_cmds(s);
         kometa_av::worker_accept_cmd(ctrl, cmd);
         return !ctrl.quit && !ctrl.has_pending_cmd;
     }
     let cmd, got = qget<kometa_av::VideoCmd>(2);
+    drain_telemetry_cmds(s);
     if got {
         kometa_av::worker_accept_cmd(ctrl, cmd);
         return !ctrl.quit && !ctrl.has_pending_cmd;
@@ -899,6 +1271,7 @@ fn worker_wait_frame_queue(ctrl: kometa_av::VideoWorkerCtrl&, must_deliver: bool
 }
 
 fn emit_video_frame_msg(
+    s:             kometa_av::AvSession&,
     ctrl:          kometa_av::VideoWorkerCtrl&,
     epoch:         i64,
     pts_us:        i64,
@@ -910,21 +1283,26 @@ fn emit_video_frame_msg(
     eos:           bool,
     video_err:     kometa_video::VideoError,
     has_video_err: bool,
+    color_space:   kometa_video::ColorSpace,
     pixels:        const u8[:],
+    has_telem:     bool,
+    telem:         const kometa_video::FrameTelemetry&,
 ) -> bool {
     let seq = kometa_av::worker_next_seq(ctrl);
     loop {
         if try_qput_video_frame(
             epoch, seq, pts_us, dur_us, width, height,
-            is_preview, eos, video_err, has_video_err, pixels,
+            is_preview, eos, video_err, has_video_err, color_space, pixels,
+            has_telem, telem, s.bitrate_hist,
         ) {
             return true;
         }
-        if !worker_wait_frame_queue(ctrl, must_deliver) { return false; }
+        if !worker_wait_frame_queue(s, ctrl, must_deliver) { return false; }
     }
 }
 
 fn key_cache_emit_hit(
+    s:        kometa_av::AvSession&,
     kc:       const kometa_av::KeyCache&,
     slot_idx: i64,
     ctrl:     kometa_av::VideoWorkerCtrl&,
@@ -932,14 +1310,18 @@ fn key_cache_emit_hit(
 ) -> bool {
     let pix, sl, ok = kometa_av::key_cache_slot_slice(kc, slot_idx);
     guard ok else { return false; }
+    var empty_t = kometa_video::FrameTelemetry { .. };
     return emit_video_frame_msg(
-        ctrl, epoch, sl.pts_us, sl.dur_us, sl.width, sl.height,
-        true, true, false, kometa_video::VideoError.Ok, false, pix,
+        s, ctrl, epoch, sl.pts_us, sl.dur_us, sl.width, sl.height,
+        true, true, false, kometa_video::VideoError.Ok, false,
+        kometa_video::ColorSpace.Bt709, pix, false, empty_t,
     );
 }
 
 fn emit_worker_frame_rgba(
+    s:            kometa_av::AvSession&,
     frm:          const kometa_video::VideoFrame&,
+    telem:        const kometa_video::FrameTelemetry&,
     kc:           kometa_av::KeyCache&,
     ctrl:         kometa_av::VideoWorkerCtrl&,
     rgba_buf:     u8[>..]&,
@@ -953,15 +1335,16 @@ fn emit_worker_frame_rgba(
     if cache_kidx >= 0 {
         kometa_av::key_cache_put(kc, cache_kidx, frm.pts_us, frm.duration_us, w, h, rgba_buf[0..need]);
     }
+    let send_telem = s.telemetry_enabled && telem.enabled;
     return emit_video_frame_msg(
-        ctrl, epoch, frm.pts_us, frm.duration_us, w, h,
+        s, ctrl, epoch, frm.pts_us, frm.duration_us, w, h,
         is_preview, must_deliver, false, kometa_video::VideoError.Ok, false,
-        rgba_buf[0..need],
+        frm.color_space, rgba_buf[0..need], send_telem, telem,
     );
 }
 
 fn emit_worker_status_msg(
-    s:            const kometa_av::AvSession&,
+    s:            kometa_av::AvSession&,
     ctrl:         kometa_av::VideoWorkerCtrl&,
     epoch:        i64,
     is_preview:   bool,
@@ -970,10 +1353,11 @@ fn emit_worker_status_msg(
 ) {
     let _, err = kometa_av::av_video_error(s);
     const EMPTY: u8[1] = [0];
+    var empty_t = kometa_video::FrameTelemetry { .. };
     let _ = emit_video_frame_msg(
-        ctrl, epoch, 0, 0, 0, 0,
+        s, ctrl, epoch, 0, 0, 0, 0,
         is_preview, must_deliver, true, err, has_err,
-        EMPTY[0..0],
+        kometa_video::ColorSpace.Bt709, EMPTY[0..0], false, empty_t,
     );
 }
 
@@ -998,14 +1382,15 @@ fn worker_decode_keyframe(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
     io_scratch: u8[>..]&,
 ) -> kometa_av::AvStatus {
     for _ in 16 {
-        drain_video_cmds(ctrl);
+        drain_video_cmds(s, ctrl);
         if ctrl.quit { return kometa_av::AvStatus.Eos; }
-        var vst = kometa_av::av_step_video_slice(s, vid, frm, 16, true);
+        var vst = kometa_av::av_step_video_slice_with_telemetry(s, vid, frm, telem, 16, true);
         if vst == kometa_av::AvStatus.NeedRead {
             vst = worker_keyframe_need_read(s, vid, path, io_scratch);
         }
@@ -1018,6 +1403,7 @@ fn worker_decode_mp4_keyframe(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
@@ -1029,10 +1415,10 @@ fn worker_decode_mp4_keyframe(
 ) -> bool {
     let _, seeked = kometa_av::av_seek_video_keyframe(s, vid, target_us, true);
     guard seeked else { return false; }
-    let vst = worker_decode_keyframe(s, vid, frm, ctrl, path, io_scratch);
+    let vst = worker_decode_keyframe(s, vid, frm, telem, ctrl, path, io_scratch);
     if vst == kometa_av::AvStatus.VideoFrame {
         ctrl.eos = false;
-        let emitted = emit_worker_frame_rgba(frm, kc, ctrl, rgba_buf, epoch, true, true, kidx);
+        let emitted = emit_worker_frame_rgba(s, frm, telem, kc, ctrl, rgba_buf, epoch, true, true, kidx);
         if emitted { kometa_av::worker_record_keyframe_shown(ctrl, kidx); }
         return emitted;
     }
@@ -1049,6 +1435,7 @@ fn worker_execute_mp4_plan(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
@@ -1058,14 +1445,14 @@ fn worker_execute_mp4_plan(
     plan:       kometa_av::ScrubPlan,
 ) {
     if plan.action == kometa_av::ScrubAction.CacheHit {
-        if key_cache_emit_hit(kc, plan.cache_slot, ctrl, epoch) {
+        if key_cache_emit_hit(s, kc, plan.cache_slot, ctrl, epoch) {
             kometa_av::worker_record_keyframe_shown(ctrl, plan.kidx);
         }
         return;
     }
     if plan.action == kometa_av::ScrubAction.DecodeKeyframe {
         let _ = worker_decode_mp4_keyframe(
-            s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, epoch, plan.target_us, plan.kidx,
+            s, vid, frm, telem, kc, ctrl, path, io_scratch, rgba_buf, epoch, plan.target_us, plan.kidx,
         );
     }
 }
@@ -1094,6 +1481,7 @@ fn worker_handle_scrub_webm(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
@@ -1109,10 +1497,10 @@ fn worker_handle_scrub_webm(
     let _, seeked = kometa_av::av_seek_video_keyframe(s, vid, cur_cmd.target_us, true);
     ctrl.last_webm_scrub_us = clock_ns() / 1000;
     guard seeked else { return; }
-    let vst = worker_decode_keyframe(s, vid, frm, ctrl, path, io_scratch);
+    let vst = worker_decode_keyframe(s, vid, frm, telem, ctrl, path, io_scratch);
     if vst == kometa_av::AvStatus.VideoFrame {
         ctrl.eos = false;
-        let _ = emit_worker_frame_rgba(frm, kc, ctrl, rgba_buf, cur_cmd.epoch, true, true, -1);
+        let _ = emit_worker_frame_rgba(s, frm, telem, kc, ctrl, rgba_buf, cur_cmd.epoch, true, true, -1);
     } else if vst == kometa_av::AvStatus.Error {
         ctrl.eos = true;
         emit_worker_status_msg(s, ctrl, cur_cmd.epoch, true, true, true);
@@ -1125,6 +1513,7 @@ fn worker_handle_scrub_preview(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
@@ -1134,10 +1523,10 @@ fn worker_handle_scrub_preview(
 ) {
     let plan = kometa_av::worker_plan_scrub_preview(ctrl, kc, s, cmd);
     if plan.action == kometa_av::ScrubAction.WebmScrub {
-        worker_handle_scrub_webm(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd);
+        worker_handle_scrub_webm(s, vid, frm, telem, kc, ctrl, path, io_scratch, rgba_buf, cmd);
         return;
     }
-    worker_execute_mp4_plan(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch, plan);
+    worker_execute_mp4_plan(s, vid, frm, telem, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch, plan);
 }
 
 fn worker_step_need_read(
@@ -1161,8 +1550,9 @@ fn worker_step_need_read(
 }
 
 fn worker_emit_decoded_frame(
-    s:            const kometa_av::AvSession&,
+    s:            kometa_av::AvSession&,
     frm:          const kometa_video::VideoFrame&,
+    telem:        const kometa_video::FrameTelemetry&,
     kc:           kometa_av::KeyCache&,
     ctrl:         kometa_av::VideoWorkerCtrl&,
     rgba_buf:     u8[>..]&,
@@ -1170,7 +1560,7 @@ fn worker_emit_decoded_frame(
     must_deliver: bool,
 ) {
     let kidx = kometa_av::worker_decode_cache_kidx(s, frm);
-    let emitted = emit_worker_frame_rgba(frm, kc, ctrl, rgba_buf, epoch, false, must_deliver, kidx);
+    let emitted = emit_worker_frame_rgba(s, frm, telem, kc, ctrl, rgba_buf, epoch, false, must_deliver, kidx);
     kometa_av::worker_record_decoded_state(ctrl, s, emitted);
 }
 
@@ -1178,6 +1568,7 @@ fn worker_exact_seek_preroll(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
@@ -1186,11 +1577,11 @@ fn worker_exact_seek_preroll(
     epoch:      i64,
 ) {
     loop {
-        drain_video_cmds(ctrl);
+        drain_video_cmds(s, ctrl);
         if ctrl.quit || ctrl.has_pending_cmd { return; }
-        let vst = kometa_av::av_step_video_slice(s, vid, frm, 1, false);
+        let vst = kometa_av::av_step_video_slice_with_telemetry(s, vid, frm, telem, 1, false);
         if vst == kometa_av::AvStatus.VideoFrame {
-            worker_emit_decoded_frame(s, frm, kc, ctrl, rgba_buf, epoch, true);
+            worker_emit_decoded_frame(s, frm, telem, kc, ctrl, rgba_buf, epoch, true);
             return;
         }
         if vst == kometa_av::AvStatus.NeedRead {
@@ -1239,6 +1630,7 @@ fn worker_exact_seek_preview(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     ckpt_store: kometa_av::SeekCkptStore&,
@@ -1253,8 +1645,8 @@ fn worker_exact_seek_preview(
     guard is_preview_act else { return true; }
     let ckpt_idx = kometa_av::ckpt_store_find_best(ckpt_store, plan.kidx, plan.target_us);
     guard ckpt_idx < 0 && mp4_seek_dist_gt_24(s, plan.kidx, plan.target_us) else { return true; }
-    worker_execute_mp4_plan(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch, plan);
-    drain_video_cmds(ctrl);
+    worker_execute_mp4_plan(s, vid, frm, telem, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch, plan);
+    drain_video_cmds(s, ctrl);
     return !ctrl.quit && !ctrl.has_pending_cmd;
 }
 
@@ -1262,6 +1654,7 @@ fn worker_handle_exact_seek(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     ckpt_store: kometa_av::SeekCkptStore&,
@@ -1273,7 +1666,7 @@ fn worker_handle_exact_seek(
     drain_ckpt_store(ckpt_store);
     let plan = kometa_av::worker_plan_exact_seek(ctrl, kc, s, cmd);
     guard worker_exact_seek_preview(
-        s, vid, frm, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf, cmd, plan,
+        s, vid, frm, telem, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf, cmd, plan,
     ) else {
         return;
     }
@@ -1285,13 +1678,14 @@ fn worker_handle_exact_seek(
             return;
         }
     }
-    worker_exact_seek_preroll(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch);
+    worker_exact_seek_preroll(s, vid, frm, telem, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch);
 }
 
 fn worker_handle_playback_vst(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      const kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
@@ -1300,7 +1694,7 @@ fn worker_handle_playback_vst(
     vst:        kometa_av::AvStatus,
 ) -> bool {
     if vst == kometa_av::AvStatus.VideoFrame {
-        worker_emit_decoded_frame(s, frm, kc, ctrl, rgba_buf, ctrl.epoch, false);
+        worker_emit_decoded_frame(s, frm, telem, kc, ctrl, rgba_buf, ctrl.epoch, false);
         return true;
     }
     if vst == kometa_av::AvStatus.NeedRead {
@@ -1318,6 +1712,7 @@ fn worker_step_playback_frame(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
@@ -1325,10 +1720,10 @@ fn worker_step_playback_frame(
     rgba_buf:   u8[>..]&,
 ) {
     for _ in 64 {
-        drain_video_cmds(ctrl);
+        drain_video_cmds(s, ctrl);
         if ctrl.quit || ctrl.has_pending_cmd || !ctrl.playing { return; }
-        let vst = kometa_av::av_step_video_slice(s, vid, frm, 2, false);
-        if worker_handle_playback_vst(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, vst) {
+        let vst = kometa_av::av_step_video_slice_with_telemetry(s, vid, frm, telem, 2, false);
+        if worker_handle_playback_vst(s, vid, frm, telem, kc, ctrl, path, io_scratch, rgba_buf, vst) {
             return;
         }
     }
@@ -1338,6 +1733,7 @@ fn worker_step_one_frame_iter(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
@@ -1345,9 +1741,9 @@ fn worker_step_one_frame_iter(
     rgba_buf:   u8[>..]&,
     epoch:      i64,
 ) -> bool {
-    let vst = kometa_av::av_step_video_slice(s, vid, frm, 1, false);
+    let vst = kometa_av::av_step_video_slice_with_telemetry(s, vid, frm, telem, 1, false);
     if vst == kometa_av::AvStatus.VideoFrame {
-        worker_emit_decoded_frame(s, frm, kc, ctrl, rgba_buf, epoch, true);
+        worker_emit_decoded_frame(s, frm, telem, kc, ctrl, rgba_buf, epoch, true);
         return false;
     }
     if vst == kometa_av::AvStatus.NeedRead {
@@ -1365,6 +1761,7 @@ fn worker_handle_step_frame(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     path:       const u8[:],
@@ -1379,9 +1776,9 @@ fn worker_handle_step_frame(
         return;
     }
     loop {
-        drain_video_cmds(ctrl);
+        drain_video_cmds(s, ctrl);
         if ctrl.quit || ctrl.has_pending_cmd { return; }
-        if !worker_step_one_frame_iter(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch) {
+        if !worker_step_one_frame_iter(s, vid, frm, telem, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch) {
             return;
         }
     }
@@ -1391,6 +1788,7 @@ fn worker_dispatch_cmd(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     ckpt_store: kometa_av::SeekCkptStore&,
@@ -1400,11 +1798,11 @@ fn worker_dispatch_cmd(
     cmd:        kometa_av::VideoCmd,
 ) {
     if cmd.kind == kometa_av::VideoCmdKind.ScrubPreview {
-        worker_handle_scrub_preview(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd);
+        worker_handle_scrub_preview(s, vid, frm, telem, kc, ctrl, path, io_scratch, rgba_buf, cmd);
     } else if cmd.kind == kometa_av::VideoCmdKind.ExactSeek {
-        worker_handle_exact_seek(s, vid, frm, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf, cmd);
+        worker_handle_exact_seek(s, vid, frm, telem, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf, cmd);
     } else if cmd.kind == kometa_av::VideoCmdKind.StepFrame {
-        worker_handle_step_frame(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd);
+        worker_handle_step_frame(s, vid, frm, telem, kc, ctrl, path, io_scratch, rgba_buf, cmd);
     }
 }
 
@@ -1412,6 +1810,7 @@ fn worker_run_loop(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
     frm:        kometa_video::VideoFrame&,
+    telem:      kometa_video::FrameTelemetry&,
     kc:         kometa_av::KeyCache&,
     ctrl:       kometa_av::VideoWorkerCtrl&,
     ckpt_store: kometa_av::SeekCkptStore&,
@@ -1421,19 +1820,20 @@ fn worker_run_loop(
 ) {
     while !ctrl.quit {
         drain_ckpt_store(ckpt_store);
-        drain_video_cmds(ctrl);
+        drain_video_cmds(s, ctrl);
         if ctrl.quit { break; }
         let cmd, has_cmd = kometa_av::worker_take_pending_cmd(ctrl);
         if has_cmd {
-            worker_dispatch_cmd(s, vid, frm, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf, cmd);
+            worker_dispatch_cmd(s, vid, frm, telem, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf, cmd);
             continue;
         }
         if !ctrl.playing || ctrl.eos {
             let next_cmd = qget<kometa_av::VideoCmd>();
+            drain_telemetry_cmds(s);
             kometa_av::worker_accept_cmd(ctrl, next_cmd);
             continue;
         }
-        worker_step_playback_frame(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf);
+        worker_step_playback_frame(s, vid, frm, telem, kc, ctrl, path, io_scratch, rgba_buf);
     }
 }
 
@@ -1444,6 +1844,7 @@ fn worker_video_session_run(
     file_size: i64,
 ) {
     var s = kometa_av::AvSession { .. };
+    var telem = kometa_video::FrameTelemetry { .. };
     var kc = kometa_av::KeyCache { .. };
     var ctrl = kometa_av::VideoWorkerCtrl { .. };
     var ckpt_store = kometa_av::SeekCkptStore { .. };
@@ -1467,7 +1868,8 @@ fn worker_video_session_run(
         has_video_err:  false,
         webm_info:      if info.container == kometa_av::AvContainer.Webm { s.webm.info } else { kometa_tv::WebmInfo { .. } },
     });
-    worker_run_loop(s, vid, frm, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf);
+    drain_telemetry_cmds(s);
+    worker_run_loop(s, vid, frm, telem, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf);
 }
 
 // Video decode worker thread: delegates demux + decode to `kometa_av::AvSession` (`s.dec.decode_packet`).
@@ -2013,7 +2415,7 @@ fn finish_exact_seek_msg(
     } else if msg.eos {
         st.video_eos = true;
     } else {
-        present_direct_rgba(st, msg.pixels[..], msg.width, msg.height);
+        present_direct_rgba(st, msg);
         st.has_pending_frame = false;
         if msg.dur_us > 0 { st.last_frame_dur_us = msg.dur_us; }
         record_shown_frame_end(st, msg.pts_us, msg.dur_us);
@@ -2045,7 +2447,7 @@ fn poll_one_step_frame_msg(
         st.video_eos = true;
         return false;
     }
-    present_direct_rgba(st, msg.pixels[..], msg.width, msg.height);
+    present_direct_rgba(st, msg);
     st.has_pending_frame = false;
     if msg.dur_us > 0 { st.last_frame_dur_us = msg.dur_us; }
     let pts = if msg.pts_us >= 0 { msg.pts_us } else { st.hud_st.pos_us };
@@ -2083,7 +2485,7 @@ fn poll_one_seek_or_preview_msg(
     guard ok else { return false; }
     if msg.is_preview {
         if msg.epoch >= st.min_preview_epoch && !msg.eos && !msg.has_video_err {
-            present_direct_rgba(st, msg.pixels[..], msg.width, msg.height);
+            present_direct_rgba(st, msg);
             st.has_pending_frame = false;
         }
         return true;
@@ -2095,7 +2497,11 @@ fn poll_one_seek_or_preview_msg(
     return true;
 }
 
-fn drain_seek_or_preview_msgs(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, st: PlayerState&) {
+fn drain_seek_or_preview_msgs(
+    clk:  kometa_av::AvClock&,
+    sink: kometa_audio::AudioSink&,
+    st:   PlayerState&,
+) {
     for _ in 32 {
         if !poll_one_seek_or_preview_msg(clk, sink, st) { break; }
     }
@@ -2126,6 +2532,9 @@ fn poll_one_playback_frame(st: PlayerState&) -> bool {
     st.pending_dur_us = msg.dur_us;
     st.pending_w = msg.width;
     st.pending_h = msg.height;
+    st.pending_cs = msg.color_space;
+    st.pending_codec = codec_snap_from_msg(st.info, msg);
+    copy_cells_buf(st.pending_cells, msg.cells[..]);
     st.has_pending_frame = true;
     return false;
 }
@@ -2153,6 +2562,12 @@ fn record_shown_frame_end(st: PlayerState&, pts_us: i64, dur_us: i64) {
     }
 }
 
+fn swap_pending_cells_to_front(st: PlayerState&) {
+    st.front_cs = st.pending_cs;
+    st.front_codec = st.pending_codec;
+    copy_cells_buf(st.front_cells, st.pending_cells[..]);
+}
+
 fn present_pending_frame(st: PlayerState&, clear_pending: bool) {
     if st.pending_w > 0 && st.pending_h > 0 {
         let w64: i64 = st.pending_w;
@@ -2164,6 +2579,7 @@ fn present_pending_frame(st: PlayerState&, clear_pending: bool) {
             st.front_idx = back_idx;
             st.front_w = st.pending_w;
             st.front_h = st.pending_h;
+            swap_pending_cells_to_front(st);
             upload_front_texture(st);
         }
         st.pending_w = 0;
@@ -2834,6 +3250,69 @@ fn handle_hotkey_wave1(
     return false;
 }
 
+fn sync_telemetry_cmd(st: const PlayerState&) {
+    let want = st.hud_st.analyzer_open || st.hud_st.overlay_mode != 0;
+    let _ = qput(TelemetryCmd { enabled: want });
+}
+
+fn toggle_analyzer_dock(st: PlayerState&, now_us: i64) {
+    st.hud_st.analyzer_open = !st.hud_st.analyzer_open;
+    sync_telemetry_cmd(st);
+    if st.hud_st.analyzer_open {
+        refresh_analyzer_scopes(st);
+    }
+    kometa_tv_ui::hud_set_osd(st.hud_st, if st.hud_st.analyzer_open { "Analyzer: On" } else { "Analyzer: Off" }, now_us);
+}
+
+fn cycle_bitstream_overlay(st: PlayerState&, now_us: i64) {
+    let cur = kometa_tv_ui::scopes_overlay_from_i32(st.hud_st.overlay_mode);
+    let next = kometa_tv_ui::scopes_cycle_overlay(cur);
+    st.hud_st.overlay_mode = kometa_tv_ui::scopes_overlay_to_i32(next);
+    sync_telemetry_cmd(st);
+    let msg = str("Overlay: ", kometa_tv_ui::scopes_overlay_label(next));
+    kometa_tv_ui::hud_set_osd(st.hud_st, msg[..], now_us);
+}
+
+fn cycle_channel_inspector(st: PlayerState&, now_us: i64) {
+    let cur = kometa_tv_ui::scopes_channel_from_i32(st.hud_st.channel_mode);
+    let next = kometa_tv_ui::scopes_cycle_channel(cur);
+    st.hud_st.channel_mode = kometa_tv_ui::scopes_channel_to_i32(next);
+    upload_front_texture(st);
+    let msg = str("Channel: ", kometa_tv_ui::scopes_channel_label(next));
+    kometa_tv_ui::hud_set_osd(st.hud_st, msg[..], now_us);
+}
+
+fn cycle_scope_dock_view(st: PlayerState&, now_us: i64) {
+    let cur = kometa_tv_ui::scopes_dock_from_i32(st.hud_st.scope_mode);
+    let next = kometa_tv_ui::scopes_cycle_dock_mode(cur);
+    st.hud_st.scope_mode = kometa_tv_ui::scopes_dock_to_i32(next);
+    if st.hud_st.analyzer_open {
+        refresh_analyzer_scopes(st);
+    }
+    let msg = str("Scope: ", kometa_tv_ui::scopes_dock_mode_label(next));
+    kometa_tv_ui::hud_set_osd(st.hud_st, msg[..], now_us);
+}
+
+fn handle_hotkey_analyzer(st: PlayerState&, key: u32, now_us: i64) -> bool {
+    if key == (raven::R_KEY_F2 as! u32) {
+        toggle_analyzer_dock(st, now_us);
+        return true;
+    }
+    if key == (raven::R_KEY_F3 as! u32) {
+        cycle_bitstream_overlay(st, now_us);
+        return true;
+    }
+    if key == (raven::R_KEY_F4 as! u32) {
+        cycle_channel_inspector(st, now_us);
+        return true;
+    }
+    if key == (raven::R_KEY_F5 as! u32) {
+        cycle_scope_dock_view(st, now_us);
+        return true;
+    }
+    return false;
+}
+
 fn handle_hotkey_view_toggles(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
@@ -2848,6 +3327,9 @@ fn handle_hotkey_view_toggles(
     now_us:    i64,
 ) -> bool {
     let no_mod = (mods & (raven::MOD_CTRL | raven::MOD_ALT | raven::MOD_SHIFT)) == 0;
+    if no_mod && handle_hotkey_analyzer(st, key, now_us) {
+        return true;
+    }
     if key == (raven::R_KEY_R as! u32) && no_mod {
         toggle_loop_mode(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, now_us);
         return true;
@@ -3280,40 +3762,55 @@ fn clamp_display_pos_us(dur_us: i64, pos_us: i64) -> i64 {
     return if pos_us > 0 { pos_us } else { 0 };
 }
 
+fn tick_analyzer_audio_decay(st: PlayerState&, aw: AnalyzerWork&, dt_us: i64) {
+    guard st.hud_st.analyzer_open else { return; }
+    flush_pending_audio_analyzer_reset(st, aw);
+    if !st.last_audio_pushed {
+        kometa_av::audio_analyzer_decay(aw.audio, dt_us);
+    }
+}
+
 fn tick_av_playback(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
     sink:      kometa_audio::AudioSink&,
     st:        PlayerState&,
+    aw:        AnalyzerWork&,
     ap:        AudioPipe&,
     path:      const u8[:],
     audio_io:  u8[>..]&,
     pcm_buf:   f32[:],
     dt_us:     i64,
 ) {
+    st.last_audio_pushed = false;
     if st.hud_st.dragging_seek {
         maybe_activate_scrub_drag(st);
         drain_seek_or_preview_msgs(clk, sink, st);
+        tick_analyzer_audio_decay(st, aw, dt_us);
         return;
     }
     if st.seeking_exact {
         drain_seek_or_preview_msgs(clk, sink, st);
         if !st.seeking_exact {
-            pump_audio_ring(audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf);
+            pump_audio_ring(audio_ds, audio_dec, sink, st, aw, ap, path, audio_io, pcm_buf);
         }
+        tick_analyzer_audio_decay(st, aw, dt_us);
         return;
     }
     if st.stepping_frame {
         drain_step_frame_msgs(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io);
+        tick_analyzer_audio_decay(st, aw, dt_us);
         return;
     }
     if is_playback_finished(st) {
         st.hud_st.pos_us = clamp_display_pos_us(st.info.duration_us, st.hud_st.pos_us);
+        tick_analyzer_audio_decay(st, aw, dt_us);
         return;
     }
     kometa_av::av_clock_advance_wall(clk, dt_us);
-    pump_audio_ring(audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf);
+    pump_audio_ring(audio_ds, audio_dec, sink, st, aw, ap, path, audio_io, pcm_buf);
+    tick_analyzer_audio_decay(st, aw, dt_us);
     let played: u64 = if st.audio_open { sink.played_frames() } else { 0 };
     let media_us = kometa_av::av_clock_media_us(clk, played);
     st.hud_st.pos_us = clamp_display_pos_us(st.info.duration_us, media_us);
@@ -3396,6 +3893,53 @@ fn check_mid_playback_picker(picker: FilePickerState&, pl: kometa_av::MediaPlayl
     }
 }
 
+fn render_player_frame(
+    dl:       raven::DisplayList&,
+    lay:      const kometa_tv_ui::HudLayout&,
+    st:       const PlayerState&,
+    aw:       const AnalyzerWork&,
+    title:    const u8[:],
+    sub_text: const u8[:],
+) {
+    if st.hud_st.analyzer_open || st.hud_st.overlay_mode != 0 {
+        let audio_snap = kometa_tv_ui::scopes_audio_from_analyzer(aw.audio, st.info.has_audio);
+        kometa_tv_ui::hud_render_with_analyzer(
+            dl,
+            st.tex_id,
+            st.icons,
+            lay,
+            st.hud_st,
+            st.info,
+            st.font_ui,
+            st.font_ui_bold,
+            st.font_mono,
+            title,
+            sub_text,
+            st.front_cells[..],
+            st.front_w,
+            st.front_h,
+            st.scope_tex,
+            st.luma_stats,
+            st.front_codec,
+            audio_snap,
+        );
+        return;
+    }
+    kometa_tv_ui::hud_render(
+        dl,
+        st.tex_id,
+        st.icons,
+        lay,
+        st.hud_st,
+        st.info,
+        st.font_ui,
+        st.font_ui_bold,
+        st.font_mono,
+        title,
+        sub_text,
+    );
+}
+
 fn run_frame_loop(
     win:       raven::GfxWindow,
     prefs:     PlayerPrefs&,
@@ -3405,6 +3949,7 @@ fn run_frame_loop(
     audio_dec: kometa_codec::AudioDecoder&,
     sink:      kometa_audio::AudioSink&,
     st:        PlayerState&,
+    aw:        AnalyzerWork&,
     ap:        AudioPipe&,
     pl:        kometa_av::MediaPlaylist&,
     sub_tr:    kometa_av::SubtitleTrack&,
@@ -3431,7 +3976,7 @@ fn run_frame_loop(
         sync_pointer_and_fallback(win, clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, now_us);
         sync_hover_and_cursor(win, lay, st);
 
-        tick_av_playback(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf, dt_us);
+        tick_av_playback(clk, audio_ds, audio_dec, sink, st, aw, ap, path, audio_io, pcm_buf, dt_us);
         maybe_wrap_ab_loop(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io);
         handle_natural_eos(clk, audio_ds, audio_dec, sink, st, ap, pl, path, audio_io);
 
@@ -3440,19 +3985,7 @@ fn run_frame_loop(
             let _ = kometa_av::sub_find_active(sub_tr, st.hud_st.pos_us, sub_text);
         }
         let title = extract_media_title(path);
-        kometa_tv_ui::hud_render(
-            dl,
-            st.tex_id,
-            st.icons,
-            lay,
-            st.hud_st,
-            st.info,
-            st.font_ui,
-            st.font_ui_bold,
-            st.font_mono,
-            title,
-            sub_text[..],
-        );
+        render_player_frame(dl, lay, st, aw, title, sub_text[..]);
         let _ = raven::submit_display_list(win, dl);
         let _ = raven::gfx_draw_frame();
         let wait_s = if st.hud_st.dragging_seek || st.seeking_exact { 0.002 } else if st.hud_st.paused { 0.03 } else { 0.006 };
@@ -3484,6 +4017,13 @@ fn shutdown_ckpt_worker(ckpt_id: i64) {
     let _ = thread_wait(ckpt_id);
 }
 
+fn drain_telemetry_queue() {
+    loop {
+        let _, ok = qpoll<TelemetryCmd>();
+        if !ok { break; }
+    }
+}
+
 fn drain_video_queues() {
     loop {
         let _, ok = qpoll<VideoInitMsg>();
@@ -3497,6 +4037,7 @@ fn drain_video_queues() {
         let _, ok = qpoll<kometa_av::VideoCmd>();
         if !ok { break; }
     }
+    drain_telemetry_queue();
 }
 
 fn drain_ckpt_queues() {
@@ -3651,6 +4192,11 @@ fn init_track_state(
     st.hud_st.show_stats = prefs.show_stats;
     st.hud_st.show_remaining = prefs.show_remaining;
     st.hud_st.topmost = prefs.topmost;
+    st.hud_st.analyzer_open = prefs.analyzer_open;
+    st.hud_st.overlay_mode = prefs.overlay_mode;
+    st.hud_st.channel_mode = prefs.channel_mode;
+    st.hud_st.scope_mode = prefs.scope_mode;
+    st.front_codec = kometa_tv_ui::ScopeCodecSnapshot { video_codec: st.info.video_codec, .. };
     st.hud_st.rotation_deg = 0;
     st.hud_st.zoom_mode = 0;
     st.hud_st.ab_a_us = -1;
@@ -3686,6 +4232,19 @@ fn save_track_prefs(prefs: PlayerPrefs&, st: const PlayerState&) {
     prefs.show_stats = st.hud_st.show_stats;
     prefs.show_remaining = st.hud_st.show_remaining;
     prefs.topmost = st.hud_st.topmost;
+    prefs.analyzer_open = st.hud_st.analyzer_open;
+    prefs.overlay_mode = st.hud_st.overlay_mode;
+    prefs.channel_mode = st.hud_st.channel_mode;
+    prefs.scope_mode = st.hud_st.scope_mode;
+}
+
+fn init_session_analyzer(st: const PlayerState&, aw: AnalyzerWork&, prefs: const PlayerPrefs&) {
+    if prefs.analyzer_open || prefs.overlay_mode != 0 {
+        let _ = qput(TelemetryCmd { enabled: true });
+    }
+    if st.info.has_audio && st.info.sample_rate > 0 && st.info.channels > 0 {
+        kometa_av::audio_analyzer_init(aw.audio, st.info.sample_rate, st.info.channels);
+    }
 }
 
 fn play_track_session(
@@ -3708,6 +4267,8 @@ fn play_track_session(
     var pcm_buf:  f32[>..] = [];
     var clk = kometa_av::AvClock { .. };
     var sub_tr = kometa_av::SubtitleTrack { .. };
+    var audio_analyzer = kometa_av::AudioAnalyzer { .. };
+    var aw = AnalyzerWork { audio: audio_analyzer };
 
     drain_all_worker_queues();
     qlimit<VideoFrameMsg>(VIDEO_FRAME_QUEUE_LIMIT);
@@ -3740,6 +4301,7 @@ fn play_track_session(
     } else {
         st.info.has_audio = false;
     }
+    init_session_analyzer(st, aw, prefs);
     guard ensure_player_window(win, icons, icons_ready, prefs, st.info) else {
         return false, false;
     }
@@ -3747,6 +4309,7 @@ fn play_track_session(
         raven::texture_destroy(st.tex_id);
         st.tex_id = 0;
     };
+    defer destroy_scope_textures(st.scope_tex);
 
     init_track_state(win, icons, prefs, st, clk, pl, sub_tr, path);
 
@@ -3764,9 +4327,9 @@ fn play_track_session(
         if fetch_next_pending_frame(st) {
             present_pending_frame(st, true);
         }
-        pump_audio_ring(audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf[..]);
+        pump_audio_ring(audio_ds, audio_dec, sink, st, aw, ap, path, audio_io, pcm_buf[..]);
     }
-    run_frame_loop(win, prefs, picker, clk, audio_ds, audio_dec, sink, st, ap, pl, sub_tr, path, audio_io, pcm_buf[..]);
+    run_frame_loop(win, prefs, picker, clk, audio_ds, audio_dec, sink, st, aw, ap, pl, sub_tr, path, audio_io, pcm_buf[..]);
     save_track_prefs(prefs, st);
     let save_pos = if st.hud_st.ended { st.info.duration_us } else { st.hud_st.pos_us };
     kometa_av::resume_upsert(resume_st, path, save_pos, st.info.duration_us);

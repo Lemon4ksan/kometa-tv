@@ -324,6 +324,104 @@ fn decode_packet(
     return decode_direct_codec_pkt(dec, work, pkt, out, got_frame, pts_us, duration_us);
 }
 
+fn decode_direct_codec_pkt_telem(
+    dec:         VideoDecoder&,
+    work:        VideoCodecWork&,
+    pkt:         const u8[:],
+    out:         kometa_video::VideoFrame&,
+    got_frame:   bool&,
+    pts_us:      i64,
+    duration_us: i64,
+    telem:       kometa_video::FrameTelemetry&,
+) -> kometa_video::VideoError {
+    var err = kometa_video::VideoError.UnsupportedFormat;
+    var shown = false;
+    if dec.codec == VideoCodec.Vp8 {
+        err = kometa_video::vp8_decode_frame_with_telemetry(work.vp8, pkt, out, telem);
+        shown = work.vp8.last_shown;
+    } else if dec.codec == VideoCodec.Vp9 {
+        err = kometa_video::vp9_decode_packet_with_telemetry(dec.vp9, work.vp9_work, pkt, out, telem);
+        shown = dec.vp9.last_shown;
+    } else if dec.codec == VideoCodec.Av1 {
+        err = kometa_video::av1_decode_packet_with_telemetry(
+            dec.av1, work.av1_work, work.av1_rf, work.av1_wm, work.av1_lr, pkt, out, telem,
+        );
+        shown = dec.av1.last_shown;
+    }
+    if !kometa_video::ok(err) { return err; }
+    if shown {
+        got_frame = true;
+        record_shown_frame(dec, out, pts_us, duration_us);
+    }
+    return kometa_video::VideoError.Ok;
+}
+
+fn decode_h264_pkt_telem(
+    dec:         VideoDecoder&,
+    work:        VideoCodecWork&,
+    pkt:         const u8[:],
+    out:         kometa_video::VideoFrame&,
+    got_frame:   bool&,
+    pts_us:      i64,
+    duration_us: i64,
+    telem:       kometa_video::FrameTelemetry&,
+) -> kometa_video::VideoError {
+    let skip_export = dec.skip_export_before_us >= 0;
+    var pre_need: bool[17] = [false; 17];
+    var pre_uid:  i32[17]  = [0; 17];
+    if !skip_export { h264_snapshot_dpb(work.h264_dpb, pre_need, pre_uid); }
+    let uid_before = work.h264_dpb.next_uid;
+
+    if skip_export { work.h264.defer_export = true; }
+    let err = kometa_video::h264_decode_packet_with_telemetry(
+        work.h264, work.h264_dpb, work.h264_ctx, pkt, out, got_frame, telem,
+    );
+    if skip_export { work.h264.defer_export = false; }
+    if !kometa_video::ok(err) { return err; }
+
+    var fallback_uid = uid_before;
+    if work.h264_dpb.next_uid > uid_before {
+        fallback_uid = work.h264_dpb.next_uid - 1;
+        h264_ts_push(dec, fallback_uid, pts_us, duration_us);
+    }
+    if skip_export {
+        return pop_h264_queued(dec, work, out, got_frame, false);
+    }
+    if got_frame {
+        let uid = h264_find_popped_uid(work.h264_dpb, pre_need, pre_uid, fallback_uid);
+        let f_pts, f_dur, has_ts = h264_ts_take(dec, uid);
+        let out_pts = if has_ts { f_pts } else { pts_us };
+        let out_dur = if has_ts { f_dur } else { duration_us };
+        record_shown_frame(dec, out, out_pts, out_dur);
+    }
+    return kometa_video::VideoError.Ok;
+}
+
+// Decodes one coded video packet and populates `telem` when `telem.enabled` is true.
+fn decode_packet_with_telemetry(
+    dec:         VideoDecoder&,
+    work:        VideoCodecWork&,
+    pkt:         const u8[:],
+    out:         kometa_video::VideoFrame&,
+    got_frame:   bool&,
+    telem:       kometa_video::FrameTelemetry&,
+    pts_us:      i64 = 0,
+    duration_us: i64 = 0,
+) -> kometa_video::VideoError {
+    if !telem.enabled {
+        return decode_packet(dec, work, pkt, out, got_frame, pts_us, duration_us);
+    }
+    got_frame = false;
+    dec.last_shown = false;
+    guard dec.initialized && dec.codec != VideoCodec.Unknown else {
+        return kometa_video::VideoError.UnsupportedFormat;
+    }
+    if dec.codec == VideoCodec.H264 {
+        return decode_h264_pkt_telem(dec, work, pkt, out, got_frame, pts_us, duration_us, telem);
+    }
+    return decode_direct_codec_pkt_telem(dec, work, pkt, out, got_frame, pts_us, duration_us, telem);
+}
+
 fn pop_h264_queued(
     dec:       VideoDecoder&,
     work:      VideoCodecWork&,
