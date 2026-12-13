@@ -41,9 +41,14 @@ const HUD_COL_ERR_PILL_BG: u32 = 0x1A1320D8;
 enum HudHitAction {
     None,
     TogglePlay,
+    PrevTrack,
+    NextTrack,
     SeekRatio,
     ToggleMute,
     VolumeRatio,
+    CycleSpeed,
+    ToggleLoop,
+    ToggleSubs,
     ToggleFullscreen,
     DragWindow,
     WinMinimize,
@@ -72,6 +77,16 @@ struct HudState {
     video_err:        kometa_video::VideoError = kometa_video::VideoError.Ok,
     last_activity_us: i64                      = 0,
     now_us:           i64                      = 0,
+    speed_milli:      i32                      = 1000,
+    loop_enabled:     bool                     = false,
+    sub_enabled:      bool                     = true,
+    sub_loaded:       bool                     = false,
+    show_stats:       bool                     = false,
+    playlist_idx:     i64                      = 0,
+    playlist_count:   i64                      = 1,
+    osd_expire_us:    i64                      = 0,
+    osd_len:          i32                      = 0,
+    osd_text:         u8[96]                   = [0; 96],
 }
 
 struct HudLayout {
@@ -107,6 +122,14 @@ struct HudLayout {
     play_y:  f32 = 0.0,
     play_w:  f32 = 0.0,
     play_h:  f32 = 0.0,
+    prev_x:  f32 = 0.0,
+    prev_y:  f32 = 0.0,
+    prev_w:  f32 = 0.0,
+    prev_h:  f32 = 0.0,
+    next_x:  f32 = 0.0,
+    next_y:  f32 = 0.0,
+    next_w:  f32 = 0.0,
+    next_h:  f32 = 0.0,
     mute_x:  f32 = 0.0,
     mute_y:  f32 = 0.0,
     mute_w:  f32 = 0.0,
@@ -115,6 +138,18 @@ struct HudLayout {
     vol_y:   f32 = 0.0,
     vol_w:   f32 = 0.0,
     vol_h:   f32 = 0.0,
+    speed_x: f32 = 0.0,
+    speed_y: f32 = 0.0,
+    speed_w: f32 = 0.0,
+    speed_h: f32 = 0.0,
+    loop_x:  f32 = 0.0,
+    loop_y:  f32 = 0.0,
+    loop_w:  f32 = 0.0,
+    loop_h:  f32 = 0.0,
+    sub_x:   f32 = 0.0,
+    sub_y:   f32 = 0.0,
+    sub_w:   f32 = 0.0,
+    sub_h:   f32 = 0.0,
     fs_x:    f32 = 0.0,
     fs_y:    f32 = 0.0,
     fs_w:    f32 = 0.0,
@@ -190,6 +225,38 @@ fn hud_layout_top_bar(lay: HudLayout&, w: f32, h: f32) {
     lay.min_h = bh;
 }
 
+fn hud_layout_extra_controls(lay: HudLayout&, row_top: f32, row_h: f32) {
+    guard lay.bar_w >= 520.0 && row_h >= 16.0 else { return; }
+    let btn_gap: f32 = 6.0;
+    let btn_h = hud_min_f32(28.0, row_h);
+
+    lay.sub_w = 30.0;
+    lay.sub_h = btn_h;
+    lay.sub_x = lay.fs_x - btn_gap - lay.sub_w;
+    lay.sub_y = row_top + (row_h - lay.sub_h) * 0.5;
+
+    lay.loop_w = 30.0;
+    lay.loop_h = btn_h;
+    lay.loop_x = lay.sub_x - btn_gap - lay.loop_w;
+    lay.loop_y = row_top + (row_h - lay.loop_h) * 0.5;
+
+    lay.speed_w = 44.0;
+    lay.speed_h = hud_min_f32(26.0, row_h);
+    lay.speed_x = lay.loop_x - btn_gap - lay.speed_w;
+    lay.speed_y = row_top + (row_h - lay.speed_h) * 0.5;
+
+    guard lay.bar_w >= 600.0 else { return; }
+    lay.next_w = 28.0;
+    lay.next_h = btn_h;
+    lay.next_x = lay.speed_x - 8.0 - lay.next_w;
+    lay.next_y = row_top + (row_h - lay.next_h) * 0.5;
+
+    lay.prev_w = 28.0;
+    lay.prev_h = btn_h;
+    lay.prev_x = lay.next_x - 4.0 - lay.prev_w;
+    lay.prev_y = row_top + (row_h - lay.prev_h) * 0.5;
+}
+
 fn hud_layout_controls(lay: HudLayout&) {
     let row_gap = hud_min_f32(9.0, lay.bar_h * 0.13);
     let pad_bot = hud_min_f32(8.0, lay.bar_h * 0.12);
@@ -222,6 +289,8 @@ fn hud_layout_controls(lay: HudLayout&) {
         lay.vol_x = lay.mute_x + lay.mute_w + 6.0;
         lay.vol_y = row_top + (row_h - lay.vol_h) * 0.5;
     }
+
+    hud_layout_extra_controls(lay, row_top, row_h);
 }
 
 // Computes letterboxed video bounds, floating header chrome, and responsive bottom dock for `(win_w, win_h)`.
@@ -306,6 +375,25 @@ fn hud_seek_hit_bounds(lay: const HudLayout&) -> f32, f32, f32, f32 {
     return x0, y0, x1, y1;
 }
 
+fn hud_hit_extra_btns(lay: const HudLayout&, px: f32, py: f32) -> HudHitAction {
+    if hud_point_in_rect(px, py, lay.prev_x, lay.prev_y, lay.prev_w, lay.prev_h) {
+        return HudHitAction.PrevTrack;
+    }
+    if hud_point_in_rect(px, py, lay.next_x, lay.next_y, lay.next_w, lay.next_h) {
+        return HudHitAction.NextTrack;
+    }
+    if hud_point_in_rect(px, py, lay.speed_x, lay.speed_y, lay.speed_w, lay.speed_h) {
+        return HudHitAction.CycleSpeed;
+    }
+    if hud_point_in_rect(px, py, lay.loop_x, lay.loop_y, lay.loop_w, lay.loop_h) {
+        return HudHitAction.ToggleLoop;
+    }
+    if hud_point_in_rect(px, py, lay.sub_x, lay.sub_y, lay.sub_w, lay.sub_h) {
+        return HudHitAction.ToggleSubs;
+    }
+    return HudHitAction.None;
+}
+
 fn hud_hit_bottom_bar(lay: const HudLayout&, px: f32, py: f32) -> HudHitAction, f32 {
     if lay.track_w > 0.0 && lay.track_h > 0.0 {
         let hx0, hy0, hx1, hy1 = hud_seek_hit_bounds(lay);
@@ -321,6 +409,10 @@ fn hud_hit_bottom_bar(lay: const HudLayout&, px: f32, py: f32) -> HudHitAction, 
     }
     if lay.vol_w > 0.0 && hud_point_in_rect(px, py, lay.vol_x - 4.0, lay.vol_y, lay.vol_w + 8.0, lay.vol_h) {
         return HudHitAction.VolumeRatio, hud_vol_ratio(lay, px);
+    }
+    let extra = hud_hit_extra_btns(lay, px, py);
+    if extra != HudHitAction.None {
+        return extra, 0.0;
     }
     if hud_point_in_rect(px, py, lay.fs_x, lay.fs_y, lay.fs_w, lay.fs_h) {
         return HudHitAction.ToggleFullscreen, 0.0;
@@ -471,7 +563,8 @@ fn hud_measure_text(font_id: u32, size_px: f32, text: const u8[:], is_mono: bool
 
 fn hud_snap_utf8_start(text: const u8[:], idx: i64) -> i64 {
     var k = if idx < 0 { 0 } else if idx > text.len { text.len } else { idx };
-    while k > 0 && k < text.len && (text[k] & 0xC0) == 0x80 {
+    for _ in text.len {
+        guard k > 0 && k < text.len && (text[k] & 0xC0) == 0x80 else { break; }
         k -= 1;
     }
     return k;
@@ -479,7 +572,8 @@ fn hud_snap_utf8_start(text: const u8[:], idx: i64) -> i64 {
 
 fn hud_snap_utf8_fwd(text: const u8[:], idx: i64) -> i64 {
     var k = if idx < 0 { 0 } else { idx };
-    while k < text.len && (text[k] & 0xC0) == 0x80 {
+    for _ in text.len {
+        guard k < text.len && (text[k] & 0xC0) == 0x80 else { break; }
         k += 1;
     }
     return k;
@@ -536,6 +630,51 @@ fn hud_format_vol_pct(st: const HudState&, out: u8[>..]&) {
     let vol_d: f64 = hud_clamp_f32(st.volume, 0.0, 1.0);
     let pct = (vol_d * 100.0 + 0.5) as! i64;
     out.append(str(pct, "%"));
+}
+
+// Formats playback speed in milliscale (e.g. `1000 -> "1.0x"`, `1250 -> "1.25x"`) into `out`.
+fn hud_format_speed(speed_milli: i32, out: u8[>..]&) {
+    out.clear();
+    let m: i64 = if speed_milli > 0 { speed_milli } else { 0 };
+    let whole = m / 1000;
+    let frac = m % 1000;
+    if frac == 0 {
+        out.append(str(whole, ".0x"));
+        return;
+    }
+    if frac % 100 == 0 {
+        out.append(str(whole, ".", frac / 100, "x"));
+        return;
+    }
+    if frac % 10 == 0 {
+        let d2 = frac / 10;
+        if d2 < 10 {
+            out.append(str(whole, ".0", d2, "x"));
+        } else {
+            out.append(str(whole, ".", d2, "x"));
+        }
+        return;
+    }
+    out.append(str(whole, "."));
+    if frac < 100 { out.push('0'); }
+    if frac < 10 { out.push('0'); }
+    out.append(str(frac, "x"));
+}
+
+// Sets a timed on-screen display toast message clipped cleanly at UTF-8 boundaries.
+fn hud_set_osd(st: HudState&, text: const u8[:], now_us: i64, dur_us: i64 = 1_300_000) {
+    var copy_len: i64 = if text.len < 96 { text.len } else { hud_snap_utf8_start(text, 96) };
+    if copy_len < 0 { copy_len = 0; }
+    for i in 96 {
+        if i < copy_len && i < text.len {
+            st.osd_text[i] = text[i];
+        } else {
+            st.osd_text[i] = 0;
+        }
+    }
+    st.osd_len = copy_len as! i32;
+    let dur = if dur_us > 0 { dur_us } else { 0 };
+    st.osd_expire_us = if now_us <= HUD_MAX_I64 - dur { now_us + dur } else { HUD_MAX_I64 };
 }
 
 fn hud_draw_scrims(dl: raven::DisplayList&, win_w: f32, win_h: f32) {
@@ -679,6 +818,37 @@ fn hud_draw_top_captions(dl: raven::DisplayList&, icons: const HudIcons&, lay: c
     hud_draw_caption_btn(dl, icons, HudIconKind.WinClose, lay.close_x, lay.close_y, lay.close_w, lay.close_h, st.pointer_in && st.hover_action == HudHitAction.WinClose, true);
 }
 
+fn hud_draw_top_playlist_pill(
+    dl:        raven::DisplayList&,
+    lay:       const HudLayout&,
+    st:        const HudState&,
+    font_ui:   u32,
+    title_x:   f32,
+    right_lim: f32,
+) -> f32 {
+    guard st.playlist_count > 1 else { return right_lim; }
+    let disp_idx = if st.playlist_idx >= 0 && st.playlist_idx < st.playlist_count {
+        st.playlist_idx + 1
+    } else if st.playlist_idx >= st.playlist_count {
+        st.playlist_count
+    } else {
+        1
+    };
+    var pl_buf: u8[>..] = [];
+    pl_buf.append(str(disp_idx, "/", st.playlist_count));
+    let pl_tm = hud_measure_text(font_ui, 11.0, pl_buf[..], false);
+    let pl_w = pl_tm.width_px + 16.0;
+    guard right_lim - title_x >= 110.0 + pl_w else { return right_lim; }
+    let pl_x = right_lim - pl_w;
+    let bh: f32 = 22.0;
+    let by = lay.top_y + (lay.top_h - bh) * 0.5;
+    let _ = raven::dl_push_rect(dl, pl_x, by, pl_w, bh, 11.0, 0xFFFFFF12);
+    let _ = raven::dl_push_rect_outline(dl, pl_x, by, pl_w, bh, 11.0, 1.0, 0xFFFFFF1E);
+    let ty = by + hud_max_f32((bh - pl_tm.height_px) * 0.5, 2.0);
+    let _ = raven::dl_push_text(dl, font_ui, 11.0, pl_x + 8.0, ty, pl_buf[..], 0xCBD5E1FF);
+    return pl_x - 8.0;
+}
+
 fn hud_draw_top_title_badge(
     dl:           raven::DisplayList&,
     lay:          const HudLayout&,
@@ -694,7 +864,9 @@ fn hud_draw_top_title_badge(
     let badge_w = badge_tm.width_px + 18.0;
 
     let title_x = lay.top_x + 32.0;
-    let right_lim = if lay.min_w > 0.0 { lay.min_x - 10.0 } else { lay.top_x + lay.top_w - 10.0 };
+    let base_lim = if lay.min_w > 0.0 { lay.min_x - 10.0 } else { lay.top_x + lay.top_w - 10.0 };
+    let right_lim = hud_draw_top_playlist_pill(dl, lay, st, font_ui, title_x, base_lim);
+
     let show_badge = badge.len > 0 && right_lim - title_x >= 96.0 + badge_w + 10.0;
     let pad_badge: f32 = if show_badge { badge_w + 10.0 } else { 0.0 };
     let title_max_w = hud_max_f32(right_lim - title_x - pad_badge, 0.0);
@@ -752,6 +924,15 @@ fn hud_draw_paused_medallion(dl: raven::DisplayList&, icons: const HudIcons&, la
     hud_draw_icon(dl, icons, HudIconKind.Play, med_x + 18.0, med_y + 18.0, 28.0, HUD_COL_TEXT);
 }
 
+fn hud_right_controls_left(lay: const HudLayout&) -> f32 {
+    if lay.prev_w > 0.0 { return lay.prev_x; }
+    if lay.next_w > 0.0 { return lay.next_x; }
+    if lay.speed_w > 0.0 { return lay.speed_x; }
+    if lay.loop_w > 0.0 { return lay.loop_x; }
+    if lay.sub_w > 0.0 { return lay.sub_x; }
+    return lay.fs_x;
+}
+
 fn hud_draw_vol_slider(
     dl:        raven::DisplayList&,
     lay:       const HudLayout&,
@@ -780,10 +961,106 @@ fn hud_draw_vol_slider(
     let pct_x = lay.vol_x + lay.vol_w + 8.0;
     let pct_y = cy - pct_tm.height_px * 0.5;
     let pct_col: u32 = if st.muted { HUD_COL_MUTE_ACCENT } else { HUD_COL_TEXT_MUTED };
-    if pct_x + pct_tm.width_px <= lay.fs_x - 8.0 {
+    let right_lim = hud_right_controls_left(lay);
+    if pct_x + pct_tm.width_px <= right_lim - 8.0 {
         let _ = raven::dl_push_text(dl, font_mono, 11.5, pct_x, pct_y, pct_buf[..], pct_col);
     }
     return pct_x + hud_max_f32(pct_tm.width_px + 14.0, 44.0);
+}
+
+fn hud_draw_icon_btn(
+    dl:      raven::DisplayList&,
+    icons:   const HudIcons&,
+    kind:    HudIconKind,
+    x:       f32,
+    y:       f32,
+    w:       f32,
+    h:       f32,
+    hovered: bool,
+    active:  bool,
+    tint:    u32,
+) {
+    guard w > 4.0 && h > 4.0 else { return; }
+    if hovered {
+        let _ = raven::dl_push_rect(dl, x, y, w, h, 8.0, 0xFFFFFF18);
+    } else if active {
+        let _ = raven::dl_push_rect(dl, x, y, w, h, 8.0, 0x60A5FA24);
+    }
+    let isz = hud_min_f32(17.0, hud_min_f32(w, h) * 0.60);
+    hud_draw_icon(dl, icons, kind, x + (w - isz) * 0.5, y + (h - isz) * 0.5, isz, tint);
+}
+
+fn hud_draw_speed_btn(
+    dl:        raven::DisplayList&,
+    lay:       const HudLayout&,
+    st:        const HudState&,
+    font_mono: u32,
+) {
+    guard lay.speed_w > 8.0 && lay.speed_h > 8.0 else { return; }
+    let hov = st.pointer_in && st.hover_action == HudHitAction.CycleSpeed;
+    let non_default = st.speed_milli != 1000;
+    let bg: u32 = if hov {
+        HUD_COL_BTN_HOVER
+    } else if non_default {
+        0x60A5FA24
+    } else {
+        0xFFFFFF10
+    };
+    let bdr: u32 = if non_default { 0x60A5FA66 } else { 0xFFFFFF1E };
+    let _ = raven::dl_push_rect(dl, lay.speed_x, lay.speed_y, lay.speed_w, lay.speed_h, 7.0, bg);
+    let _ = raven::dl_push_rect_outline(dl, lay.speed_x, lay.speed_y, lay.speed_w, lay.speed_h, 7.0, 1.0, bdr);
+
+    var sp_buf: u8[>..] = [];
+    hud_format_speed(st.speed_milli, sp_buf);
+    let tm = hud_measure_text(font_mono, 11.0, sp_buf[..], true);
+    let tx = lay.speed_x + hud_max_f32((lay.speed_w - tm.width_px) * 0.5, 3.0);
+    let ty = lay.speed_y + hud_max_f32((lay.speed_h - tm.height_px) * 0.5, 2.0);
+    let fg: u32 = if non_default {
+        HUD_COL_TRACK_FILL
+    } else if hov {
+        HUD_COL_TEXT
+    } else {
+        0xCBD5E1FF
+    };
+    let _ = raven::dl_push_text(dl, font_mono, 11.0, tx, ty, sp_buf[..], fg);
+}
+
+fn hud_draw_extra_btns(
+    dl:        raven::DisplayList&,
+    icons:     const HudIcons&,
+    lay:       const HudLayout&,
+    st:        const HudState&,
+    font_mono: u32,
+) {
+    let has_pl = st.playlist_count > 1;
+    let nav_col: u32 = if has_pl { HUD_COL_TEXT } else { HUD_COL_TEXT_MUTED };
+    let prev_hov = st.pointer_in && st.hover_action == HudHitAction.PrevTrack;
+    let next_hov = st.pointer_in && st.hover_action == HudHitAction.NextTrack;
+    hud_draw_icon_btn(dl, icons, HudIconKind.Prev, lay.prev_x, lay.prev_y, lay.prev_w, lay.prev_h, prev_hov, false, nav_col);
+    hud_draw_icon_btn(dl, icons, HudIconKind.Next, lay.next_x, lay.next_y, lay.next_w, lay.next_h, next_hov, false, nav_col);
+
+    hud_draw_speed_btn(dl, lay, st, font_mono);
+
+    let loop_hov = st.pointer_in && st.hover_action == HudHitAction.ToggleLoop;
+    let loop_col: u32 = if st.loop_enabled {
+        HUD_COL_TRACK_FILL
+    } else if loop_hov {
+        HUD_COL_TEXT
+    } else {
+        HUD_COL_TEXT_MUTED
+    };
+    hud_draw_icon_btn(dl, icons, HudIconKind.Loop, lay.loop_x, lay.loop_y, lay.loop_w, lay.loop_h, loop_hov, st.loop_enabled, loop_col);
+
+    let sub_hov = st.pointer_in && st.hover_action == HudHitAction.ToggleSubs;
+    let sub_active = st.sub_enabled && st.sub_loaded;
+    let sub_col: u32 = if sub_active {
+        HUD_COL_TRACK_FILL
+    } else if st.sub_enabled {
+        HUD_COL_TEXT
+    } else {
+        HUD_COL_TEXT_MUTED
+    };
+    hud_draw_icon_btn(dl, icons, HudIconKind.Subs, lay.sub_x, lay.sub_y, lay.sub_w, lay.sub_h, sub_hov, sub_active, sub_col);
 }
 
 fn hud_draw_transport_btns(dl: raven::DisplayList&, icons: const HudIcons&, lay: const HudLayout&, st: const HudState&) {
@@ -819,12 +1096,14 @@ fn hud_draw_controls_row(
 ) {
     if !(lay.play_w > 4.0 && lay.play_h > 4.0) { return; }
     hud_draw_transport_btns(dl, icons, lay, st);
+    hud_draw_extra_btns(dl, icons, lay, st, font_mono);
     let tc_x = hud_draw_vol_slider(dl, lay, st, font_mono);
     var tc: u8[>..] = [];
     hud_format_timecode(st.pos_us, st.duration_us, tc);
     let font_sz = hud_clamp_f32(lay.play_h * 0.36, 10.5, 13.0);
     let tc_tm = hud_measure_text(font_mono, font_sz, tc[..], true);
-    if tc_x + tc_tm.width_px <= lay.fs_x - 10.0 {
+    let right_lim = hud_right_controls_left(lay);
+    if tc_x + tc_tm.width_px <= right_lim - 10.0 {
         let cy = lay.play_y + lay.play_h * 0.5;
         let _ = raven::dl_push_text(dl, font_mono, font_sz, tc_x, cy - tc_tm.height_px * 0.5, tc[..], 0xE2E8F0FF);
     }
@@ -903,7 +1182,280 @@ fn hud_draw_stage(
     }
 }
 
-// Emits backdrop, video quad, letterbox hairline, scrims, floating header, and bottom dock into `dl`.
+fn hud_trim_line_cr(text: const u8[:], start: i64, end: i64) -> i64 {
+    if end > start && end <= text.len && text[end - 1] == '\r' {
+        return end - 1;
+    }
+    return end;
+}
+
+fn hud_split_sub_lines(text: const u8[:], starts: i64[4]&, ends: i64[4]&) -> i64 {
+    var count:      i64 = 0;
+    var line_start: i64 = 0;
+    for i in text.len {
+        if text[i] == '\n' {
+            let e = hud_trim_line_cr(text, line_start, i);
+            if e > line_start && count < 4 {
+                starts[count] = line_start;
+                ends[count] = e;
+                count += 1;
+            }
+            line_start = i + 1;
+        }
+    }
+    let tail_e = hud_trim_line_cr(text, line_start, text.len);
+    if tail_e > line_start && count < 4 {
+        starts[count] = line_start;
+        ends[count] = tail_e;
+        count += 1;
+    }
+    return count;
+}
+
+fn hud_sub_fit_line(
+    font_ui:  u32,
+    font_sz:  f32,
+    sub_text: const u8[:],
+    s:        i64,
+    e:        i64,
+    max_w:    f32,
+    out_buf:  u8[>..]&,
+) -> raven::TextMetrics {
+    out_buf.clear();
+    guard s >= 0 && e > s && e <= sub_text.len else { return raven::TextMetrics { .. }; }
+    hud_truncate_utf8(font_ui, font_sz, sub_text[s..e], max_w, out_buf);
+    return hud_measure_text(font_ui, font_sz, out_buf[..], false);
+}
+
+fn hud_sub_measure_max_w(
+    font_ui:  u32,
+    font_sz:  f32,
+    sub_text: const u8[:],
+    starts:   const i64[4]&,
+    ends:     const i64[4]&,
+    n_lines:  i64,
+    max_w:    f32,
+) -> f32 {
+    var best:     f32     = 0.0;
+    var line_buf: u8[>..] = [];
+    for i in 4 {
+        if i < n_lines {
+            let tm = hud_sub_fit_line(font_ui, font_sz, sub_text, starts[i], ends[i], max_w, line_buf);
+            if tm.width_px > best { best = tm.width_px; }
+        }
+    }
+    return best;
+}
+
+fn hud_sub_draw_lines(
+    dl:         raven::DisplayList&,
+    font_ui:    u32,
+    font_sz:    f32,
+    sub_text:   const u8[:],
+    starts:     const i64[4]&,
+    ends:       const i64[4]&,
+    n_lines:    i64,
+    box_x:      f32,
+    box_y:      f32,
+    box_w:      f32,
+    pad_x:      f32,
+    pad_y:      f32,
+    line_h:     f32,
+    max_line_w: f32,
+) {
+    var line_buf: u8[>..] = [];
+    for i in 4 {
+        if i < n_lines {
+            let tm = hud_sub_fit_line(font_ui, font_sz, sub_text, starts[i], ends[i], max_line_w, line_buf);
+            if line_buf.len > 0 {
+                let tx = box_x + hud_max_f32((box_w - tm.width_px) * 0.5, pad_x);
+                let ty = box_y + pad_y + i * line_h + hud_max_f32((line_h - tm.height_px) * 0.5, 0.0);
+                let _ = raven::dl_push_text(dl, font_ui, font_sz, tx, ty, line_buf[..], HUD_COL_TEXT);
+            }
+        }
+    }
+}
+
+// Draws active subtitle lines near the bottom of the viewport (even when HUD chrome is hidden).
+fn hud_draw_subtitles(
+    dl:       raven::DisplayList&,
+    lay:      const HudLayout&,
+    st:       const HudState&,
+    hud_vis:  bool,
+    font_ui:  u32,
+    sub_text: const u8[:],
+) {
+    guard st.sub_enabled && sub_text.len > 0 else { return; }
+    guard st.win_w >= 120.0 && st.win_h >= 80.0 else { return; }
+
+    var starts: i64[4] = [0; 4];
+    var ends:   i64[4] = [0; 4];
+    let n_lines = hud_split_sub_lines(sub_text, starts, ends);
+    guard n_lines > 0 else { return; }
+
+    let font_sz = hud_clamp_f32(st.win_h * 0.030, 14.0, 22.0);
+    let max_box_w = hud_max_f32(st.win_w - 48.0, 80.0);
+    let pad_x: f32 = 16.0;
+    let pad_y: f32 = 8.0;
+    let line_h = font_sz * 1.28;
+    let max_line_w = max_box_w - pad_x * 2.0;
+
+    let max_w = hud_sub_measure_max_w(font_ui, font_sz, sub_text, starts, ends, n_lines, max_line_w);
+    guard max_w > 0.0 else { return; }
+
+    let box_w = hud_min_f32(max_w + pad_x * 2.0, max_box_w);
+    let box_h = n_lines * line_h + pad_y * 2.0;
+    let box_x = (st.win_w - box_w) * 0.5;
+    let bot_anchor = if hud_vis && lay.bar_h > 0.0 {
+        lay.bar_y - 16.0
+    } else {
+        st.win_h - hud_clamp_f32(st.win_h * 0.06, 24.0, 56.0)
+    };
+    let min_top = if hud_vis && lay.top_h > 0.0 { lay.top_y + lay.top_h + 8.0 } else { 8.0 };
+    let box_y = hud_max_f32(bot_anchor - box_h, min_top);
+
+    let _ = raven::dl_push_rect(dl, box_x, box_y, box_w, box_h, 8.0, 0x06080ECC);
+    let _ = raven::dl_push_rect_outline(dl, box_x, box_y, box_w, box_h, 8.0, 1.0, 0xFFFFFF1A);
+    hud_sub_draw_lines(dl, font_ui, font_sz, sub_text, starts, ends, n_lines, box_x, box_y, box_w, pad_x, pad_y, line_h, max_line_w);
+}
+
+// Draws an active OSD toast pill when `st.osd_len > 0 && st.now_us <= st.osd_expire_us`.
+fn hud_draw_osd_toast(
+    dl:      raven::DisplayList&,
+    lay:     const HudLayout&,
+    st:      const HudState&,
+    hud_vis: bool,
+    font_ui: u32,
+) {
+    guard st.osd_len > 0 && st.now_us <= st.osd_expire_us else { return; }
+    let len: i64 = st.osd_len;
+    guard len > 0 && len <= 96 && st.win_w >= 120.0 && st.win_h >= 80.0 else { return; }
+
+    let font_sz: f32 = 13.0;
+    let max_w = hud_max_f32(st.win_w - 40.0, 60.0);
+    var msg: u8[>..] = [];
+    hud_truncate_utf8(font_ui, font_sz, st.osd_text[0..len], max_w - 28.0, msg);
+    guard msg.len > 0 else { return; }
+
+    let tm = hud_measure_text(font_ui, font_sz, msg[..], false);
+    let pill_w = hud_min_f32(tm.width_px + 28.0, max_w);
+    let pill_h: f32 = 32.0;
+    let pill_x = (st.win_w - pill_w) * 0.5;
+    let pill_y = if hud_vis && lay.top_h > 0.0 { lay.top_y + lay.top_h + 12.0 } else { 18.0 };
+
+    let _ = raven::dl_push_shadow(dl, pill_x, pill_y + 2.0, pill_w, pill_h, 16.0, 14.0, 0x00000080);
+    let _ = raven::dl_push_glass(dl, pill_x, pill_y, pill_w, pill_h, 16.0, HUD_COL_GLASS);
+    let _ = raven::dl_push_rect(dl, pill_x, pill_y, pill_w, pill_h, 16.0, 0x10141EC8);
+    let _ = raven::dl_push_rect_outline(dl, pill_x, pill_y, pill_w, pill_h, 16.0, 1.0, 0xFFFFFF26);
+
+    let tx = pill_x + hud_max_f32((pill_w - tm.width_px) * 0.5, 10.0);
+    let ty = pill_y + hud_max_f32((pill_h - tm.height_px) * 0.5, 2.0);
+    let _ = raven::dl_push_text(dl, font_ui, font_sz, tx, ty, msg[..], HUD_COL_TEXT);
+}
+
+fn hud_format_stats_audio(
+    st:   const HudState&,
+    info: const kometa_av::AvMediaInfo&,
+    out:  u8[>..]&,
+) {
+    out.clear();
+    out.append("Audio: ");
+    if !st.has_audio {
+        out.append("None");
+        return;
+    }
+    hud_append_sample_rate(info.sample_rate, out);
+    if info.channels > 0 {
+        out.append(str(" ", info.channels, "ch"));
+    }
+    if st.muted {
+        out.append(" (Muted)");
+    }
+}
+
+fn hud_format_stats_playback(st: const HudState&, out: u8[>..]&) {
+    out.clear();
+    var sp: u8[>..] = [];
+    hud_format_speed(st.speed_milli, sp);
+    let loop_s = if st.loop_enabled { "On" } else { "Off" };
+    let sub_s = if !st.sub_enabled {
+        "Off"
+    } else if st.sub_loaded {
+        "Loaded"
+    } else {
+        "On"
+    };
+    out.append(str("Speed: ", sp[..], " | Loop: ", loop_s, " | Sub: ", sub_s));
+}
+
+// Draws a floating playback/stream stats card when `st.show_stats` is enabled.
+fn hud_draw_stats_overlay(
+    dl:        raven::DisplayList&,
+    lay:       const HudLayout&,
+    st:        const HudState&,
+    info:      const kometa_av::AvMediaInfo&,
+    hud_vis:   bool,
+    font_ui:   u32,
+    font_mono: u32,
+) {
+    guard st.show_stats else { return; }
+    guard st.win_w >= 200.0 && st.win_h >= 160.0 else { return; }
+
+    var r_vid: u8[>..] = [];
+    r_vid.append(str("Video: ", hud_codec_name(info.video_codec)));
+    if info.width > 0 && info.height > 0 {
+        r_vid.append(str(" ", info.width, "x", info.height));
+    }
+
+    var r_aud: u8[>..] = [];
+    hud_format_stats_audio(st, info, r_aud);
+
+    var r_play: u8[>..] = [];
+    hud_format_stats_playback(st, r_play);
+
+    var r_pos: u8[>..] = [];
+    var tc:    u8[>..] = [];
+    hud_format_timecode(st.pos_us, st.duration_us, tc);
+    r_pos.append(str("Time:  ", tc[..]));
+    if st.playlist_count > 1 {
+        let disp = if st.playlist_idx >= 0 && st.playlist_idx < st.playlist_count {
+            st.playlist_idx + 1
+        } else {
+            1
+        };
+        r_pos.append(str(" | Track ", disp, "/", st.playlist_count));
+    }
+
+    let hdr = "Stream Stats";
+    let h_tm = hud_measure_text(font_ui, 12.5, hdr, false);
+    let m1 = hud_measure_text(font_mono, 11.5, r_vid[..], true);
+    let m2 = hud_measure_text(font_mono, 11.5, r_aud[..], true);
+    let m3 = hud_measure_text(font_mono, 11.5, r_play[..], true);
+    let m4 = hud_measure_text(font_mono, 11.5, r_pos[..], true);
+    let max_tw = hud_max_f32(
+        hud_max_f32(h_tm.width_px, m1.width_px),
+        hud_max_f32(m2.width_px, hud_max_f32(m3.width_px, m4.width_px)),
+    );
+
+    let card_w = hud_min_f32(max_tw + 28.0, hud_max_f32(st.win_w - 32.0, 120.0));
+    let card_h: f32 = 104.0;
+    let card_x: f32 = 16.0;
+    let card_y = if hud_vis && lay.top_h > 0.0 { lay.top_y + lay.top_h + 12.0 } else { 16.0 };
+
+    let _ = raven::dl_push_shadow(dl, card_x, card_y + 3.0, card_w, card_h, 10.0, 16.0, 0x00000080);
+    let _ = raven::dl_push_glass(dl, card_x, card_y, card_w, card_h, 10.0, HUD_COL_GLASS);
+    let _ = raven::dl_push_rect(dl, card_x, card_y, card_w, card_h, 10.0, 0x0D111AD8);
+    let _ = raven::dl_push_rect_outline(dl, card_x, card_y, card_w, card_h, 10.0, 1.0, 0xFFFFFF24);
+
+    let tx = card_x + 14.0;
+    let _ = raven::dl_push_text(dl, font_ui, 12.5, tx, card_y + 10.0, hdr, HUD_COL_TRACK_FILL);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 30.0, r_vid[..], HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 47.0, r_aud[..], HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 64.0, r_play[..], HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 81.0, r_pos[..], HUD_COL_TEXT_MUTED);
+}
+
+// Emits backdrop, video quad, letterbox hairline, scrims, floating header, bottom dock, subtitles, OSD, and stats into `dl`.
 fn hud_render(
     dl:           raven::DisplayList&,
     tex_id:       u32,
@@ -915,6 +1467,7 @@ fn hud_render(
     font_ui_bold: u32,
     font_mono:    u32,
     title:        const u8[:] = "Kometa TV",
+    sub_text:     const u8[:] = "",
 ) {
     raven::dl_clear(dl);
     let win_w: f32 = if st.win_w > 0.0 { st.win_w } else { 0.0 };
@@ -922,14 +1475,18 @@ fn hud_render(
     if !(win_w > 0.0 && win_h > 0.0) { return; }
 
     hud_draw_stage(dl, tex_id, win_w, win_h, lay, st, font_ui, font_ui_bold);
-    if !(hud_is_visible(st) && lay.bar_w > 0.0 && lay.bar_h > 0.0) { return; }
-
-    hud_draw_scrims(dl, win_w, win_h);
-    if st.paused && !st.video_error {
-        hud_draw_paused_medallion(dl, icons, lay);
+    let vis = hud_is_visible(st) && lay.bar_w > 0.0 && lay.bar_h > 0.0;
+    if vis {
+        hud_draw_scrims(dl, win_w, win_h);
+        if st.paused && !st.video_error {
+            hud_draw_paused_medallion(dl, icons, lay);
+        }
+        hud_draw_top_bar(dl, icons, lay, st, info, font_ui, font_ui_bold, title);
+        hud_draw_bar_chrome(dl, lay);
+        hud_draw_seek_bar(dl, lay, st, font_mono);
+        hud_draw_controls_row(dl, icons, lay, st, font_mono);
     }
-    hud_draw_top_bar(dl, icons, lay, st, info, font_ui, font_ui_bold, title);
-    hud_draw_bar_chrome(dl, lay);
-    hud_draw_seek_bar(dl, lay, st, font_mono);
-    hud_draw_controls_row(dl, icons, lay, st, font_mono);
+    hud_draw_subtitles(dl, lay, st, vis, font_ui, sub_text);
+    hud_draw_osd_toast(dl, lay, st, vis, font_ui);
+    hud_draw_stats_overlay(dl, lay, st, info, vis, font_ui, font_mono);
 }

@@ -250,6 +250,67 @@ fn test_scrub_drag_threshold() {
     assert(sent);
 }
 
+fn test_step_frame_and_pure_helpers() {
+    // StepFrame sets playing = false, updates epoch, and queues pending command.
+    var ctrl = kometa_av::VideoWorkerCtrl { epoch: 2, playing: true, .. };
+    kometa_av::worker_accept_cmd(ctrl, kometa_av::VideoCmd {
+        epoch: 7, kind: kometa_av::VideoCmdKind.StepFrame, target_us: 0, playing: true,
+    });
+    assert(!ctrl.playing && ctrl.epoch == 7 && ctrl.has_pending_cmd);
+    assert(ctrl.pending_cmd.kind == kometa_av::VideoCmdKind.StepFrame);
+
+    // Stale SetPlaying (`epoch < 7`) cannot unpause after StepFrame updated epoch.
+    kometa_av::worker_accept_cmd(ctrl, kometa_av::VideoCmd {
+        epoch: 6, kind: kometa_av::VideoCmdKind.SetPlaying, target_us: 0, playing: true,
+    });
+    assert(!ctrl.playing);
+
+    let step_cmd, got_step = kometa_av::worker_take_pending_cmd(ctrl);
+    assert(got_step && step_cmd.kind == kometa_av::VideoCmdKind.StepFrame && !ctrl.has_pending_cmd);
+
+    // StepFrame preempts WebM scrub throttle wait.
+    var cur_cmd = kometa_av::VideoCmd {
+        epoch: 7, kind: kometa_av::VideoCmdKind.ScrubPreview, target_us: 100_000, playing: false,
+    };
+    let keep = kometa_av::worker_accept_webm_wait_cmd(ctrl, cur_cmd, kometa_av::VideoCmd {
+        epoch: 8, kind: kometa_av::VideoCmdKind.StepFrame, target_us: 0, playing: false,
+    });
+    assert(!keep && ctrl.epoch == 8 && !ctrl.playing && ctrl.has_pending_cmd);
+    assert(ctrl.pending_cmd.kind == kometa_av::VideoCmdKind.StepFrame);
+
+    // av_seek_percent (`0..9` -> `0%..90%`, clamped and overflow-safe).
+    assert(kometa_av::av_seek_percent(0, 5) == 0);
+    assert(kometa_av::av_seek_percent(-100, 5) == 0);
+    assert(kometa_av::av_seek_percent(10_000_000, 0) == 0);
+    assert(kometa_av::av_seek_percent(10_000_000, 1) == 1_000_000);
+    assert(kometa_av::av_seek_percent(10_000_000, 5) == 5_000_000);
+    assert(kometa_av::av_seek_percent(10_000_000, 9) == 9_000_000);
+    assert(kometa_av::av_seek_percent(10_000_000, -1) == 0);
+    assert(kometa_av::av_seek_percent(10_000_000, 12) == 9_000_000);
+    assert(kometa_av::av_seek_percent(105, 3) == 31);
+    let max_i64: i64 = 9_223_372_036_854_775_807;
+    assert(kometa_av::av_seek_percent(max_i64, 9) == 8_301_034_833_169_298_226);
+
+    // av_step_back_target (`max(0, pos_us - max(last_dur_us, 40_000))`).
+    assert(kometa_av::av_step_back_target(100_000, 16_667) == 60_000);
+    assert(kometa_av::av_step_back_target(100_000, 0) == 60_000);
+    assert(kometa_av::av_step_back_target(100_000, -500) == 60_000);
+    assert(kometa_av::av_step_back_target(100_000, 50_000) == 50_000);
+    assert(kometa_av::av_step_back_target(40_000, 16_667) == 0);
+    assert(kometa_av::av_step_back_target(20_000, 16_667) == 0);
+    assert(kometa_av::av_step_back_target(-50, 16_667) == 0);
+    assert(kometa_av::av_step_back_target(100_000, max_i64) == 0);
+
+    // av_osd_is_active.
+    assert(!kometa_av::av_osd_is_active(0, 0));
+    assert(!kometa_av::av_osd_is_active(100, 0));
+    assert(!kometa_av::av_osd_is_active(100, -1));
+    assert(!kometa_av::av_osd_is_active(-1, 1000));
+    assert(kometa_av::av_osd_is_active(0, 1000));
+    assert(kometa_av::av_osd_is_active(1000, 1000));
+    assert(!kometa_av::av_osd_is_active(1001, 1000));
+}
+
 fn main() {
     test_key_cache_lru_and_budget();
     test_key_cache_resolution_change_reinit();
@@ -258,5 +319,6 @@ fn main() {
     test_webm_wait_throttle_and_preemption();
     test_decoded_state_and_seq_helpers();
     test_scrub_drag_threshold();
+    test_step_frame_and_pure_helpers();
     print("av ctrl tests ok\n");
 }

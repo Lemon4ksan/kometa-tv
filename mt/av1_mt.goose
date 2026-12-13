@@ -4,6 +4,9 @@
 // Opt-in multi-threaded AV1 tile decoder using Goose thread_fn workers and flat qput/qget queues.
 namespace kometa_av1_mt;
 
+import std;
+import kometa_video from "..";
+
 struct Av1MtRefMeta {
     slot_idx: i32  = -1,
     is_16:    bool = false,

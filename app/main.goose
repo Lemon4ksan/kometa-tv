@@ -15,7 +15,11 @@ import raven from "../vendor/goose-raven";
 const PLAYER_AUDIO_BUF_FRAMES: u32 = 4096;
 const PLAYER_AUDIO_LOW_FRAMES: i64 = 2048;
 const PLAYER_SEEK_STEP_US:     i64 = 5_000_000;
+const PLAYER_SEEK_SHORT_US:    i64 = 1_000_000;
+const PLAYER_SEEK_MED_US:      i64 = 10_000_000;
+const PLAYER_SEEK_LONG_US:     i64 = 30_000_000;
 const VIDEO_FRAME_QUEUE_LIMIT: i64 = 3;
+const AUDIO_TS_OUT_CAP_FRAMES: i64 = 8192;
 
 struct VideoInitMsg {
     ok:             bool                     = false,
@@ -68,6 +72,10 @@ struct PlayerState {
     min_preview_epoch:      i64                    = 0,
     seeking_exact:          bool                   = false,
     exact_seek_us:          i64                    = 0,
+    stepping_frame:         bool                   = false,
+    last_frame_dur_us:      i64                    = 0,
+    pending_track_switch:   bool                   = false,
+    eos_handled:            bool                   = false,
     tex_id:                 u32                    = 0,
     tex_w:                  i32                    = 0,
     tex_h:                  i32                    = 0,
@@ -80,6 +88,31 @@ struct PlayerState {
     last_ptr_y:             f32                    = -1.0,
     hud_st:                 kometa_tv_ui::HudState = kometa_tv_ui::HudState { .. },
     info:                   kometa_av::AvMediaInfo = kometa_av::AvMediaInfo { .. },
+}
+
+struct PlayerPrefs {
+    volume:       f32  = 0.85,
+    muted:        bool = false,
+    speed_milli:  i32  = kometa_av::AV_SPEED_DEFAULT_MILLI,
+    loop_enabled: bool = false,
+    sub_enabled:  bool = true,
+    show_stats:   bool = false,
+    font_ui:      u32  = 0,
+    font_ui_bold: u32  = 0,
+    font_mono:    u32  = 0,
+}
+
+root struct AudioPipe {
+    ts:          kometa_dsp::TimeStretchStereo = kometa_dsp::TimeStretchStereo { .. },
+    ts_ready:    bool                          = false,
+    eos_decoded: bool                          = false,
+    in_pos:      i64                           = 0,
+    in_frames:   i64                           = 0,
+    out_pos:     i64                           = 0,
+    out_frames:  i64                           = 0,
+    in_buf:      f32[>..]                      = [],
+    out_buf:     f32[>..]                      = [],
+    tx_buf:      f32[>..]                      = [],
 }
 
 fn try_candidate_path(cand: const u8[:], out: u8[>..]&) -> bool {
@@ -103,6 +136,50 @@ fn resolve_media_path(out: u8[>..]&) -> bool {
         if try_candidate_path(c1[..], out) { return true; }
         let c2 = str(rdir[..], "sample.mp4");
         if try_candidate_path(c2[..], out) { return true; }
+    }
+    return false;
+}
+
+fn build_playlist_from_single_arg(pl: kometa_av::MediaPlaylist&, single_path: const u8[:]) -> bool {
+    guard single_path.len > 0 && file_exists(single_path) else { return false; }
+    var parent: u8[>..] = [];
+    if kometa_av::playlist_parent_dir(single_path, parent) {
+        var listing: u8[>..] = [];
+        if list_dir(parent[..], listing) {
+            let _ = kometa_av::playlist_from_dir_listing(pl, parent[..], listing[..], single_path);
+        }
+    }
+    if kometa_av::playlist_count(pl) == 0 {
+        let _ = kometa_av::playlist_push(pl, single_path);
+        pl.cur_idx = 0;
+    }
+    return kometa_av::playlist_count(pl) > 0;
+}
+
+fn build_startup_playlist(pl: kometa_av::MediaPlaylist&) -> bool {
+    kometa_av::playlist_clear(pl);
+    let argc = arg_count();
+    var tmp: u8[>..] = [];
+    if argc >= 3 {
+        for i in 1..argc {
+            tmp.clear();
+            arg(i, tmp);
+            if tmp.len > 0 && file_exists(tmp[..]) {
+                let _ = kometa_av::playlist_push(pl, tmp[..]);
+            }
+        }
+        pl.cur_idx = 0;
+        return kometa_av::playlist_count(pl) > 0;
+    }
+    if argc == 2 {
+        tmp.clear();
+        arg(1, tmp);
+        return build_playlist_from_single_arg(pl, tmp[..]);
+    }
+    if resolve_media_path(tmp) {
+        let _ = kometa_av::playlist_push(pl, tmp[..]);
+        pl.cur_idx = 0;
+        return true;
     }
     return false;
 }
@@ -266,6 +343,7 @@ fn probe_audio_on_main(
     path:      const u8[:],
     audio_io:  u8[>..]&,
 ) {
+    audio_dec.reset();
     audio_ds.reset(st.file_size, true);
     let dst = pump_audio_ds_needs(audio_ds, audio_dec, path, audio_io, kometa::DeckSourceStatus.NeedRead);
     if dst == kometa::DeckSourceStatus.Ready {
@@ -284,14 +362,95 @@ fn probe_audio_on_main(
     st.audio_eos = true;
 }
 
+fn audio_pipe_reset(ap: AudioPipe&) {
+    if ap.ts_ready { ap.ts.reset(); }
+    ap.eos_decoded = false;
+    ap.in_pos = 0;
+    ap.in_frames = 0;
+    ap.out_pos = 0;
+    ap.out_frames = 0;
+}
+
+fn audio_pipe_init(ap: AudioPipe&, sample_rate: u32, channels: u8, speed_milli: i32) {
+    ap.eos_decoded = false;
+    ap.in_pos = 0;
+    ap.in_frames = 0;
+    ap.out_pos = 0;
+    ap.out_frames = 0;
+    if (channels == 1 || channels == 2) && sample_rate > 0 {
+        let rate: f64 = speed_milli / 1000.0;
+        ap.ts_ready = ap.ts.init(sample_rate, rate);
+        if ap.ts_ready {
+            ap.out_buf.resize(AUDIO_TS_OUT_CAP_FRAMES * 2, 0.0);
+            ap.tx_buf.resize(AUDIO_TS_OUT_CAP_FRAMES * 2, 0.0);
+            return;
+        }
+    }
+    ap.ts_ready = false;
+}
+
+fn audio_pipe_flush_out(ap: AudioPipe&, sink: kometa_audio::AudioSink&, gain: f32) -> bool {
+    if ap.out_pos >= ap.out_frames {
+        ap.out_pos = 0;
+        ap.out_frames = 0;
+        return true;
+    }
+    let avail = sink.available_write();
+    guard avail > 0 else { return false; }
+    let rem = ap.out_frames - ap.out_pos;
+    var take = if avail < rem { avail } else { rem };
+    if take > AUDIO_TS_OUT_CAP_FRAMES { take = AUDIO_TS_OUT_CAP_FRAMES; }
+    let src_off = ap.out_pos * 2;
+    let n_samp = take * 2;
+    guard src_off >= 0 && src_off + n_samp <= ap.out_buf.len && n_samp <= ap.tx_buf.len else { return false; }
+    for i in n_samp {
+        ap.tx_buf[i] = ap.out_buf[src_off + i] * gain;
+    }
+    let wrote = sink.write_f32(ap.tx_buf[0..n_samp]);
+    if wrote > 0 {
+        ap.out_pos += wrote;
+    }
+    if ap.out_pos >= ap.out_frames {
+        ap.out_pos = 0;
+        ap.out_frames = 0;
+        return true;
+    }
+    return false;
+}
+
+fn audio_pipe_fill_in(ap: AudioPipe&, pcm_buf: const f32[:], frames: i64, src_ch: i64) -> bool {
+    guard frames > 0 else { return false; }
+    let need = frames * 2;
+    ap.in_buf.resize(need, 0.0);
+    guard ap.in_buf.len >= need else { return false; }
+    if src_ch == 1 {
+        guard frames <= pcm_buf.len else { return false; }
+        for f in frames {
+            let s = pcm_buf[f];
+            ap.in_buf[f * 2] = s;
+            ap.in_buf[f * 2 + 1] = s;
+        }
+    } else {
+        guard need <= pcm_buf.len else { return false; }
+        for i in need {
+            ap.in_buf[i] = pcm_buf[i];
+        }
+    }
+    ap.in_pos = 0;
+    ap.in_frames = frames;
+    return true;
+}
+
 fn seek_audio_main(
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
     st:        PlayerState&,
+    ap:        AudioPipe&,
     path:      const u8[:],
     audio_io:  u8[>..]&,
     target_us: i64,
 ) {
+    audio_pipe_reset(ap);
     guard st.info.has_audio else { st.audio_eos = true; return; }
     st.audio_eos = false;
     let target_ms = (target_us as! u64) / 1000;
@@ -357,11 +516,77 @@ fn pump_one_audio_chunk(
     return true;
 }
 
+fn audio_pipe_ensure_input(
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    ap:        AudioPipe&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+    pcm_buf:   f32[:],
+    src_ch:    i64,
+) -> bool {
+    if ap.in_pos < ap.in_frames || ap.eos_decoded { return true; }
+    let frames, dst = step_audio_chunk_main(audio_ds, audio_dec, path, audio_io, pcm_buf);
+    if dst == kometa::DeckSourceStatus.PcmFrame && frames > 0 {
+        let _ = audio_pipe_fill_in(ap, pcm_buf, frames, src_ch);
+        return true;
+    }
+    if dst == kometa::DeckSourceStatus.Eos || dst == kometa::DeckSourceStatus.Error {
+        ap.eos_decoded = true;
+        return true;
+    }
+    return false;
+}
+
+fn pump_one_stretched_chunk(
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+    pcm_buf:   f32[:],
+    src_ch:    i64,
+    gain:      f32,
+) -> bool {
+    if !audio_pipe_flush_out(ap, sink, gain) { return false; }
+    let avail = sink.available_write();
+    guard avail > 0 else { return false; }
+    if ap.in_pos >= ap.in_frames && !ap.eos_decoded && avail < PLAYER_AUDIO_LOW_FRAMES {
+        return false;
+    }
+    if !audio_pipe_ensure_input(audio_ds, audio_dec, ap, path, audio_io, pcm_buf, src_ch) {
+        return true;
+    }
+    let lo = ap.in_pos * 2;
+    let hi = ap.in_frames * 2;
+    let in_slice = if lo >= 0 && lo < hi && hi <= ap.in_buf.len { ap.in_buf[lo..hi] } else { ap.in_buf[0..0] };
+    let consumed, written = ap.ts.process_stereo(in_slice, ap.out_buf[..]);
+    ap.in_pos += consumed;
+    if ap.in_pos >= ap.in_frames {
+        ap.in_pos = 0;
+        ap.in_frames = 0;
+    }
+    ap.out_pos = 0;
+    ap.out_frames = written;
+    if written > 0 {
+        let _ = audio_pipe_flush_out(ap, sink, gain);
+        return true;
+    }
+    if ap.eos_decoded && ap.in_pos >= ap.in_frames {
+        st.audio_eos = true;
+        return false;
+    }
+    return consumed > 0;
+}
+
 fn pump_audio_ring(
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
     sink:      kometa_audio::AudioSink&,
     st:        PlayerState&,
+    ap:        AudioPipe&,
     path:      const u8[:],
     audio_io:  u8[>..]&,
     pcm_buf:   f32[:],
@@ -372,9 +597,12 @@ fn pump_audio_ring(
     let ch:   i64 = if st.info.channels > 0 { st.info.channels } else { 2 };
     let gain: f32 = if st.hud_st.muted { 0.0 } else { st.hud_st.volume };
     for _ in 8 {
-        if !pump_one_audio_chunk(audio_ds, audio_dec, sink, st, path, audio_io, pcm_buf, ch, gain) {
-            break;
-        }
+        let ok = if ap.ts_ready {
+            pump_one_stretched_chunk(audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf, ch, gain)
+        } else {
+            pump_one_audio_chunk(audio_ds, audio_dec, sink, st, path, audio_io, pcm_buf, ch, gain)
+        };
+        if !ok { break; }
     }
 }
 
@@ -865,6 +1093,80 @@ fn worker_step_playback_frame(
     }
 }
 
+fn worker_step_one_frame_iter(
+    s:          kometa_av::AvSession&,
+    vid:        kometa_tv::VideoCodecWork&,
+    frm:        kometa_video::VideoFrame&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
+    path:       const u8[:],
+    io_scratch: u8[>..]&,
+    rgba_buf:   u8[>..]&,
+    epoch:      i64,
+) -> bool {
+    let vst = kometa_av::av_step_video_slice(s, vid, frm, 1, false);
+    if vst == kometa_av::AvStatus.VideoFrame {
+        worker_emit_decoded_frame(s, frm, kc, ctrl, rgba_buf, epoch, true);
+        return false;
+    }
+    if vst == kometa_av::AvStatus.NeedRead {
+        return worker_step_need_read(s, vid, ctrl, path, io_scratch, epoch, false, true);
+    }
+    if vst == kometa_av::AvStatus.Error || vst == kometa_av::AvStatus.Eos {
+        ctrl.eos = true;
+        emit_worker_status_msg(s, ctrl, epoch, false, true, vst == kometa_av::AvStatus.Error);
+        return false;
+    }
+    return true;
+}
+
+fn worker_handle_step_frame(
+    s:          kometa_av::AvSession&,
+    vid:        kometa_tv::VideoCodecWork&,
+    frm:        kometa_video::VideoFrame&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
+    path:       const u8[:],
+    io_scratch: u8[>..]&,
+    rgba_buf:   u8[>..]&,
+    cmd:        kometa_av::VideoCmd,
+) {
+    ctrl.playing = false;
+    ctrl.epoch = cmd.epoch;
+    if ctrl.eos {
+        emit_worker_status_msg(s, ctrl, cmd.epoch, false, true, false);
+        return;
+    }
+    loop {
+        drain_video_cmds(ctrl);
+        if ctrl.quit || ctrl.has_pending_cmd { return; }
+        if !worker_step_one_frame_iter(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd.epoch) {
+            return;
+        }
+    }
+}
+
+fn worker_dispatch_cmd(
+    s:          kometa_av::AvSession&,
+    vid:        kometa_tv::VideoCodecWork&,
+    frm:        kometa_video::VideoFrame&,
+    kc:         kometa_av::KeyCache&,
+    ctrl:       kometa_av::VideoWorkerCtrl&,
+    ckpt_store: kometa_av::SeekCkptStore&,
+    path:       const u8[:],
+    io_scratch: u8[>..]&,
+    rgba_buf:   u8[>..]&,
+    cmd:        kometa_av::VideoCmd,
+) {
+    if cmd.kind == kometa_av::VideoCmdKind.ScrubPreview {
+        worker_handle_scrub_preview(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd);
+    } else if cmd.kind == kometa_av::VideoCmdKind.ExactSeek {
+        worker_handle_exact_seek(s, vid, frm, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf, cmd);
+    } else if cmd.kind == kometa_av::VideoCmdKind.StepFrame {
+        worker_handle_step_frame(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd);
+    }
+}
+
 fn worker_run_loop(
     s:          kometa_av::AvSession&,
     vid:        kometa_tv::VideoCodecWork&,
@@ -882,11 +1184,7 @@ fn worker_run_loop(
         if ctrl.quit { break; }
         let cmd, has_cmd = kometa_av::worker_take_pending_cmd(ctrl);
         if has_cmd {
-            if cmd.kind == kometa_av::VideoCmdKind.ScrubPreview {
-                worker_handle_scrub_preview(s, vid, frm, kc, ctrl, path, io_scratch, rgba_buf, cmd);
-            } else if cmd.kind == kometa_av::VideoCmdKind.ExactSeek {
-                worker_handle_exact_seek(s, vid, frm, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf, cmd);
-            }
+            worker_dispatch_cmd(s, vid, frm, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf, cmd);
             continue;
         }
         if !ctrl.playing || ctrl.eos {
@@ -1043,7 +1341,8 @@ fn ckpt_gop_dist(g: const CkptGop&, focus_us: i64) -> i64 {
 fn ckpt_pick_next_gop(gops: const CkptGop[:], focus_us: i64) -> i64 {
     var best_idx:  i64 = -1;
     var best_dist: i64 = 0;
-    for g, i in gops {
+    for i in gops.len {
+        let g .= gops[i];
         if g.visited { continue; }
         let d = ckpt_gop_dist(g, focus_us);
         if best_idx < 0 || d < best_dist {
@@ -1247,6 +1546,7 @@ fn start_exact_seek(
     audio_dec:         kometa_codec::AudioDecoder&,
     sink:              kometa_audio::AudioSink&,
     st:                PlayerState&,
+    ap:                AudioPipe&,
     path:              const u8[:],
     audio_io:          u8[>..]&,
     target_us:         i64,
@@ -1259,11 +1559,13 @@ fn start_exact_seek(
     if !keep_drag_preview { st.min_preview_epoch = st.seek_epoch; }
     st.video_eos = false;
     st.has_pending_frame = false;
+    st.stepping_frame = false;
+    st.eos_handled = false;
     st.hud_st.video_error = false;
     st.hud_st.video_err = kometa_video::VideoError.Ok;
     let played: u64 = if st.audio_open { sink.played_frames() } else { 0 };
     if st.audio_open { sink.flush(); }
-    seek_audio_main(audio_ds, audio_dec, st, path, audio_io, clamped);
+    seek_audio_main(audio_ds, audio_dec, st, ap, path, audio_io, clamped);
     kometa_av::av_clock_on_audio_seek(clk, clamped, played);
     st.seeking_exact = true;
     st.exact_seek_us = clamped;
@@ -1290,6 +1592,23 @@ fn finish_exact_seek(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, s
     }
 }
 
+fn set_paused_state(
+    clk:    kometa_av::AvClock&,
+    sink:   kometa_audio::AudioSink&,
+    st:     PlayerState&,
+    paused: bool,
+) {
+    st.hud_st.paused = paused;
+    let played: u64 = if st.audio_open { sink.played_frames() } else { 0 };
+    kometa_av::av_clock_set_paused(clk, paused, played);
+    if st.audio_open {
+        if paused { let _ = sink.pause(); } else { let _ = sink.resume(); }
+    }
+    let _ = qput(kometa_av::VideoCmd {
+        epoch: st.seek_epoch, kind: kometa_av::VideoCmdKind.SetPlaying, target_us: 0, playing: !paused,
+    });
+}
+
 fn toggle_pause(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, st: PlayerState&) {
     if st.hud_st.dragging_seek || st.seeking_exact {
         let next = !st.was_paused_before_drag;
@@ -1302,16 +1621,7 @@ fn toggle_pause(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, st: Pl
         }
         return;
     }
-    let next_paused = !st.hud_st.paused;
-    st.hud_st.paused = next_paused;
-    let played: u64 = if st.audio_open { sink.played_frames() } else { 0 };
-    kometa_av::av_clock_set_paused(clk, next_paused, played);
-    if st.audio_open {
-        if next_paused { let _ = sink.pause(); } else { let _ = sink.resume(); }
-    }
-    let _ = qput(kometa_av::VideoCmd {
-        epoch: st.seek_epoch, kind: kometa_av::VideoCmdKind.SetPlaying, target_us: 0, playing: !next_paused,
-    });
+    set_paused_state(clk, sink, st, !st.hud_st.paused);
 }
 
 fn toggle_mute(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, st: PlayerState&) {
@@ -1399,6 +1709,7 @@ fn finish_seek_drag(
     audio_dec: kometa_codec::AudioDecoder&,
     sink:      kometa_audio::AudioSink&,
     st:        PlayerState&,
+    ap:        AudioPipe&,
     path:      const u8[:],
     audio_io:  u8[>..]&,
     target_us: i64,
@@ -1407,7 +1718,7 @@ fn finish_seek_drag(
     st.hud_st.dragging_seek = false;
     st.drag_preview_sent = false;
     raven::window_set_capture(win, false);
-    start_exact_seek(clk, audio_ds, audio_dec, sink, st, path, audio_io, target_us, keep_preview);
+    start_exact_seek(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, target_us, keep_preview);
 }
 
 fn finish_exact_seek_msg(
@@ -1425,8 +1736,62 @@ fn finish_exact_seek_msg(
     } else {
         upload_rgba_pixels(st, msg.pixels[..], msg.width, msg.height);
         st.has_pending_frame = false;
+        if msg.dur_us > 0 { st.last_frame_dur_us = msg.dur_us; }
     }
     finish_exact_seek(clk, sink, st);
+}
+
+fn poll_one_step_frame_msg(
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+) -> bool {
+    let msg, ok = qpoll<VideoFrameMsg>();
+    guard ok else { return false; }
+    if msg.is_preview || msg.epoch != st.seek_epoch { return true; }
+    st.stepping_frame = false;
+    if msg.has_video_err {
+        st.video_eos = true;
+        st.hud_st.video_error = true;
+        st.hud_st.video_err = msg.video_err;
+        return false;
+    }
+    if msg.eos {
+        st.video_eos = true;
+        return false;
+    }
+    upload_rgba_pixels(st, msg.pixels[..], msg.width, msg.height);
+    st.has_pending_frame = false;
+    if msg.dur_us > 0 { st.last_frame_dur_us = msg.dur_us; }
+    let pts = if msg.pts_us >= 0 { msg.pts_us } else { st.hud_st.pos_us };
+    st.hud_st.pos_us = pts;
+    let played: u64 = if st.audio_open { sink.played_frames() } else { 0 };
+    if st.audio_open { sink.flush(); }
+    seek_audio_main(audio_ds, audio_dec, st, ap, path, audio_io, pts);
+    kometa_av::av_clock_on_audio_seek(clk, pts, played);
+    return false;
+}
+
+fn drain_step_frame_msgs(
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+) {
+    for _ in 32 {
+        if !poll_one_step_frame_msg(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io) {
+            break;
+        }
+    }
 }
 
 fn poll_one_seek_or_preview_msg(
@@ -1496,6 +1861,12 @@ fn fetch_next_pending_frame(st: PlayerState&, pending_rgba: u8[>..]&) -> bool {
     return st.has_pending_frame;
 }
 
+fn present_pending_frame(st: PlayerState&, pending_rgba: const u8[:], clear_pending: bool) {
+    upload_rgba_pixels(st, pending_rgba, st.pending_w, st.pending_h);
+    if st.pending_dur_us > 0 { st.last_frame_dur_us = st.pending_dur_us; }
+    if clear_pending { st.has_pending_frame = false; }
+}
+
 fn pace_and_present_video_async(st: PlayerState&, pending_rgba: u8[>..]&, media_us: i64) {
     guard !st.hud_st.paused && !st.hud_st.dragging_seek && !st.seeking_exact else { return; }
     if !st.has_pending_frame && !st.video_eos {
@@ -1506,18 +1877,323 @@ fn pace_and_present_video_async(st: PlayerState&, pending_rgba: u8[>..]&, media_
         let act = kometa_av::av_clock_decide(media_us, st.pending_pts_us, st.pending_dur_us);
         if act == kometa_av::AvSyncAction.Wait { return; }
         if act == kometa_av::AvSyncAction.Present {
-            upload_rgba_pixels(st, pending_rgba[..], st.pending_w, st.pending_h);
-            st.has_pending_frame = false;
+            present_pending_frame(st, pending_rgba[..], true);
             return;
         }
         st.has_pending_frame = false;
         if !fetch_next_pending_frame(st, pending_rgba) {
-            upload_rgba_pixels(st, pending_rgba[..], st.pending_w, st.pending_h);
+            present_pending_frame(st, pending_rgba[..], false);
             return;
         }
     }
-    upload_rgba_pixels(st, pending_rgba[..], st.pending_w, st.pending_h);
+    present_pending_frame(st, pending_rgba[..], true);
+}
+
+fn set_osd_speed(st: PlayerState&, speed_milli: i32, now_us: i64) {
+    var sp: u8[>..] = [];
+    kometa_tv_ui::hud_format_speed(speed_milli, sp);
+    let msg = str("Speed: ", sp[..]);
+    kometa_tv_ui::hud_set_osd(st.hud_st, msg[..], now_us);
+}
+
+fn set_osd_volume(st: PlayerState&, now_us: i64) {
+    var vp: u8[>..] = [];
+    kometa_tv_ui::hud_format_vol_pct(st.hud_st, vp);
+    let msg = str("Volume: ", vp[..]);
+    kometa_tv_ui::hud_set_osd(st.hud_st, msg[..], now_us);
+}
+
+fn set_osd_seek_pos(st: PlayerState&, pos_us: i64, now_us: i64) {
+    var tc: u8[>..] = [];
+    kometa_tv_ui::hud_format_timecode(pos_us, st.info.duration_us, tc);
+    let msg = str("Seek: ", tc[..]);
+    kometa_tv_ui::hud_set_osd(st.hud_st, msg[..], now_us);
+}
+
+fn apply_speed_milli(
+    clk:        kometa_av::AvClock&,
+    audio_ds:   kometa::DeckSource&,
+    audio_dec:  kometa_codec::AudioDecoder&,
+    sink:       kometa_audio::AudioSink&,
+    st:         PlayerState&,
+    ap:         AudioPipe&,
+    path:       const u8[:],
+    audio_io:   u8[>..]&,
+    next_milli: i32,
+    now_us:     i64,
+) {
+    let clamped = kometa_av::av_clock_clamp_speed(next_milli);
+    st.hud_st.speed_milli = clamped;
+    let played: u64 = if st.audio_open { sink.played_frames() } else { 0 };
+    kometa_av::av_clock_set_speed(clk, clamped, played);
+    if ap.ts_ready {
+        let _ = ap.ts.set_rate(clamped / 1000.0);
+    }
+    if st.audio_open && st.info.seekable && !st.audio_eos && !st.hud_st.dragging_seek && !st.seeking_exact {
+        let pos_us = kometa_av::av_clock_media_us(clk, played);
+        sink.flush();
+        seek_audio_main(audio_ds, audio_dec, st, ap, path, audio_io, pos_us);
+        kometa_av::av_clock_on_audio_seek(clk, pos_us, sink.played_frames());
+    }
+    set_osd_speed(st, clamped, now_us);
+}
+
+fn trigger_step_forward(
+    clk:    kometa_av::AvClock&,
+    sink:   kometa_audio::AudioSink&,
+    st:     PlayerState&,
+    now_us: i64,
+) {
+    guard !st.hud_st.dragging_seek && !st.seeking_exact && !st.video_eos else { return; }
+    if !st.hud_st.paused {
+        set_paused_state(clk, sink, st, true);
+    }
+    st.seek_epoch += 1;
+    st.min_preview_epoch = st.seek_epoch;
     st.has_pending_frame = false;
+    st.stepping_frame = true;
+    let _ = qput(kometa_av::VideoCmd {
+        epoch:     st.seek_epoch,
+        kind:      kometa_av::VideoCmdKind.StepFrame,
+        target_us: 0,
+        playing:   false,
+    });
+    kometa_tv_ui::hud_set_osd(st.hud_st, "Step Forward", now_us);
+}
+
+fn trigger_step_backward(
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+    now_us:    i64,
+) {
+    guard !st.hud_st.dragging_seek && !st.seeking_exact else { return; }
+    if !st.hud_st.paused {
+        set_paused_state(clk, sink, st, true);
+    }
+    let target = kometa_av::av_step_back_target(st.hud_st.pos_us, st.last_frame_dur_us);
+    start_exact_seek(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, target, false);
+    kometa_tv_ui::hud_set_osd(st.hud_st, "Step Back", now_us);
+}
+
+fn request_playlist_step(
+    pl:     kometa_av::MediaPlaylist&,
+    st:     PlayerState&,
+    delta:  i64,
+    now_us: i64,
+) {
+    if kometa_av::playlist_step(pl, delta, st.hud_st.loop_enabled) {
+        st.pending_track_switch = true;
+        st.running = false;
+        return;
+    }
+    let msg = if delta > 0 { "End of Playlist" } else { "Start of Playlist" };
+    kometa_tv_ui::hud_set_osd(st.hud_st, msg, now_us);
+}
+
+fn select_or_push_playlist_path(pl: kometa_av::MediaPlaylist&, target: const u8[:]) {
+    let n = kometa_av::playlist_count(pl);
+    for i in n {
+        if kometa_av::playlist_item_at(pl, i) == target {
+            pl.cur_idx = i;
+            return;
+        }
+    }
+    let idx = kometa_av::playlist_push(pl, target);
+    if idx >= 0 {
+        pl.cur_idx = idx;
+    }
+}
+
+fn handle_clipboard_paste(pl: kometa_av::MediaPlaylist&, st: PlayerState&, now_us: i64) {
+    var raw: u8[>..] = [];
+    guard raven::clipboard_get(raw) else {
+        kometa_tv_ui::hud_set_osd(st.hud_st, "Clipboard empty", now_us);
+        return;
+    }
+    var norm: u8[>..] = [];
+    guard kometa_av::playlist_normalize_clipboard_path(raw[..], norm) && file_exists(norm[..]) else {
+        kometa_tv_ui::hud_set_osd(st.hud_st, "Invalid clipboard path", now_us);
+        return;
+    }
+    select_or_push_playlist_path(pl, norm[..]);
+    st.pending_track_switch = true;
+    st.running = false;
+}
+
+fn seek_and_osd(
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+    target_us: i64,
+    now_us:    i64,
+) {
+    guard !st.hud_st.dragging_seek else { return; }
+    let clamped = kometa_av::clamp_seek_target(st.info.duration_us, target_us);
+    start_exact_seek(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, clamped, false);
+    set_osd_seek_pos(st, clamped, now_us);
+}
+
+fn lr_seek_step_us(mods: u32) -> i64 {
+    if (mods & raven::MOD_SHIFT) != 0 { return PLAYER_SEEK_SHORT_US; }
+    if (mods & raven::MOD_CTRL) != 0 { return PLAYER_SEEK_LONG_US; }
+    return PLAYER_SEEK_STEP_US;
+}
+
+fn handle_hotkey_seek(
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+    key:       u32,
+    mods:      u32,
+    now_us:    i64,
+) -> bool {
+    if key == raven::KEY_LEFT {
+        seek_and_osd(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, st.hud_st.pos_us - lr_seek_step_us(mods), now_us);
+        return true;
+    }
+    if key == raven::KEY_RIGHT {
+        seek_and_osd(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, st.hud_st.pos_us + lr_seek_step_us(mods), now_us);
+        return true;
+    }
+    if key == (raven::R_KEY_J as! u32) {
+        seek_and_osd(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, st.hud_st.pos_us - PLAYER_SEEK_MED_US, now_us);
+        return true;
+    }
+    if key == (raven::R_KEY_L as! u32) {
+        seek_and_osd(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, st.hud_st.pos_us + PLAYER_SEEK_MED_US, now_us);
+        return true;
+    }
+    if key == raven::KEY_HOME {
+        seek_and_osd(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, 0, now_us);
+        return true;
+    }
+    if key == raven::KEY_END {
+        let tail = if st.info.duration_us > 500_000 { st.info.duration_us - 500_000 } else { 0 };
+        seek_and_osd(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, tail, now_us);
+        return true;
+    }
+    let k0 = raven::R_KEY_0 as! u32;
+    let k9 = raven::R_KEY_9 as! u32;
+    if key >= k0 && key <= k9 {
+        let digit = (key - k0) as! i32;
+        let target = kometa_av::av_seek_percent(st.info.duration_us, digit);
+        seek_and_osd(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, target, now_us);
+        return true;
+    }
+    return false;
+}
+
+fn handle_hotkey_speed_audio(
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+    key:       u32,
+    now_us:    i64,
+) -> bool {
+    if key == (raven::R_KEY_LEFT_BRACKET as! u32) {
+        let next = kometa_av::av_clock_step_speed(st.hud_st.speed_milli, -1);
+        apply_speed_milli(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, next, now_us);
+        return true;
+    }
+    if key == (raven::R_KEY_RIGHT_BRACKET as! u32) {
+        let next = kometa_av::av_clock_step_speed(st.hud_st.speed_milli, 1);
+        apply_speed_milli(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, next, now_us);
+        return true;
+    }
+    if key == raven::KEY_BACKSPACE {
+        apply_speed_milli(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, kometa_av::AV_SPEED_DEFAULT_MILLI, now_us);
+        return true;
+    }
+    if key == raven::KEY_UP {
+        set_volume_ratio(clk, sink, st, st.hud_st.volume + 0.05);
+        set_osd_volume(st, now_us);
+        return true;
+    }
+    if key == raven::KEY_DOWN {
+        set_volume_ratio(clk, sink, st, st.hud_st.volume - 0.05);
+        set_osd_volume(st, now_us);
+        return true;
+    }
+    if key == (raven::R_KEY_M as! u32) {
+        toggle_mute(clk, sink, st);
+        kometa_tv_ui::hud_set_osd(st.hud_st, if st.hud_st.muted { "Muted" } else { "Unmuted" }, now_us);
+        return true;
+    }
+    return false;
+}
+
+fn handle_hotkey_play_window(
+    win:    raven::GfxWindow,
+    clk:    kometa_av::AvClock&,
+    sink:   kometa_audio::AudioSink&,
+    st:     PlayerState&,
+    key:    u32,
+    now_us: i64,
+) -> bool {
+    if key == raven::KEY_ESCAPE || key == (raven::R_KEY_Q as! u32) {
+        st.running = false;
+        return true;
+    }
+    if key == (raven::R_KEY_SPACE as! u32) || key == (raven::R_KEY_K as! u32) {
+        toggle_pause(clk, sink, st);
+        kometa_tv_ui::hud_set_osd(st.hud_st, if st.hud_st.paused { "Paused" } else { "Playing" }, now_us);
+        return true;
+    }
+    if key == (raven::R_KEY_F as! u32) || key == (raven::R_KEY_F11 as! u32) {
+        raven::window_toggle_maximize(win);
+        return true;
+    }
+    return false;
+}
+
+fn handle_hotkey_view_toggles(
+    st:     PlayerState&,
+    pl:     kometa_av::MediaPlaylist&,
+    key:    u32,
+    mods:   u32,
+    now_us: i64,
+) -> bool {
+    if key == (raven::R_KEY_R as! u32) {
+        st.hud_st.loop_enabled = !st.hud_st.loop_enabled;
+        kometa_tv_ui::hud_set_osd(st.hud_st, if st.hud_st.loop_enabled { "Loop: On" } else { "Loop: Off" }, now_us);
+        return true;
+    }
+    if key == (raven::R_KEY_V as! u32) && (mods & raven::MOD_CTRL) != 0 {
+        handle_clipboard_paste(pl, st, now_us);
+        return true;
+    }
+    if key == (raven::R_KEY_V as! u32) || key == (raven::R_KEY_S as! u32) {
+        st.hud_st.sub_enabled = !st.hud_st.sub_enabled;
+        kometa_tv_ui::hud_set_osd(st.hud_st, if st.hud_st.sub_enabled { "Subtitles: On" } else { "Subtitles: Off" }, now_us);
+        return true;
+    }
+    if key == (raven::R_KEY_I as! u32) {
+        st.hud_st.show_stats = !st.hud_st.show_stats;
+        kometa_tv_ui::hud_set_osd(st.hud_st, if st.hud_st.show_stats { "Stats: On" } else { "Stats: Off" }, now_us);
+        return true;
+    }
+    return false;
 }
 
 fn handle_key_down(
@@ -1527,42 +2203,105 @@ fn handle_key_down(
     audio_dec: kometa_codec::AudioDecoder&,
     sink:      kometa_audio::AudioSink&,
     st:        PlayerState&,
+    ap:        AudioPipe&,
+    pl:        kometa_av::MediaPlaylist&,
     path:      const u8[:],
     audio_io:  u8[>..]&,
     key:       u32,
+    mods:      u32,
+    now_us:    i64,
 ) {
-    if key == raven::KEY_ESCAPE || key == (raven::R_KEY_Q as! u32) {
-        st.running = false;
-    } else if key == (raven::R_KEY_SPACE as! u32) {
-        toggle_pause(clk, sink, st);
-    } else if key == raven::KEY_LEFT {
-        if !st.hud_st.dragging_seek {
-            start_exact_seek(clk, audio_ds, audio_dec, sink, st, path, audio_io, st.hud_st.pos_us - PLAYER_SEEK_STEP_US, false);
-        }
-    } else if key == raven::KEY_RIGHT {
-        if !st.hud_st.dragging_seek {
-            start_exact_seek(clk, audio_ds, audio_dec, sink, st, path, audio_io, st.hud_st.pos_us + PLAYER_SEEK_STEP_US, false);
-        }
-    } else if key == raven::KEY_UP {
-        set_volume_ratio(clk, sink, st, st.hud_st.volume + 0.05);
-    } else if key == raven::KEY_DOWN {
-        st.hud_st.volume = kometa_tv_ui::hud_clamp_f32(st.hud_st.volume - 0.05, 0.0, 1.0);
-    } else if key == (raven::R_KEY_M as! u32) {
-        toggle_mute(clk, sink, st);
-    } else if key == (raven::R_KEY_F as! u32) {
-        raven::window_toggle_maximize(win);
+    if handle_hotkey_play_window(win, clk, sink, st, key, now_us) { return; }
+    if handle_hotkey_view_toggles(st, pl, key, mods, now_us) { return; }
+    if handle_hotkey_speed_audio(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, key, now_us) { return; }
+    if handle_hotkey_seek(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, key, mods, now_us) { return; }
+    if key == (raven::R_KEY_PERIOD as! u32) {
+        trigger_step_forward(clk, sink, st, now_us);
+    } else if key == (raven::R_KEY_COMMA as! u32) {
+        trigger_step_backward(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, now_us);
+    } else if key == (raven::R_KEY_N as! u32) {
+        request_playlist_step(pl, st, 1, now_us);
+    } else if key == (raven::R_KEY_P as! u32) {
+        request_playlist_step(pl, st, -1, now_us);
+    }
+}
+
+fn handle_mouse_wheel(
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+    dy:        f32,
+    mods:      u32,
+    now_us:    i64,
+) {
+    guard dy != 0.0 else { return; }
+    if (mods & raven::MOD_SHIFT) != 0 {
+        let delta = if dy > 0.0 { PLAYER_SEEK_STEP_US } else { -PLAYER_SEEK_STEP_US };
+        seek_and_osd(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, st.hud_st.pos_us + delta, now_us);
+        return;
+    }
+    let step: f32 = if dy > 0.0 { 0.05 } else { -0.05 };
+    set_volume_ratio(clk, sink, st, st.hud_st.volume + step);
+    set_osd_volume(st, now_us);
+}
+
+fn handle_hud_toggles(
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    pl:        kometa_av::MediaPlaylist&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+    act:       kometa_tv_ui::HudHitAction,
+    now_us:    i64,
+) {
+    match act {
+        PrevTrack => { request_playlist_step(pl, st, -1, now_us); },
+        NextTrack => { request_playlist_step(pl, st, 1, now_us); },
+        CycleSpeed => {
+            let next = if st.hud_st.speed_milli >= kometa_av::AV_SPEED_MAX_MILLI {
+                kometa_av::AV_SPEED_MIN_MILLI
+            } else {
+                kometa_av::av_clock_step_speed(st.hud_st.speed_milli, 1)
+            };
+            apply_speed_milli(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, next, now_us);
+        },
+        ToggleLoop => {
+            st.hud_st.loop_enabled = !st.hud_st.loop_enabled;
+            kometa_tv_ui::hud_set_osd(st.hud_st, if st.hud_st.loop_enabled { "Loop: On" } else { "Loop: Off" }, now_us);
+        },
+        ToggleSubs => {
+            st.hud_st.sub_enabled = !st.hud_st.sub_enabled;
+            kometa_tv_ui::hud_set_osd(st.hud_st, if st.hud_st.sub_enabled { "Subtitles: On" } else { "Subtitles: Off" }, now_us);
+        },
+        _ => {},
     }
 }
 
 fn handle_mouse_down(
-    win:    raven::GfxWindow,
-    lay:    const kometa_tv_ui::HudLayout&,
-    clk:    kometa_av::AvClock&,
-    sink:   kometa_audio::AudioSink&,
-    st:     PlayerState&,
-    px:     f32,
-    py:     f32,
-    now_us: i64,
+    win:       raven::GfxWindow,
+    lay:       const kometa_tv_ui::HudLayout&,
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    pl:        kometa_av::MediaPlaylist&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+    px:        f32,
+    py:        f32,
+    clicks:    i32,
+    now_us:    i64,
 ) {
     let vis = kometa_tv_ui::hud_is_visible(st.hud_st);
     let act, ratio = kometa_tv_ui::hud_hit_test(lay, vis, px, py);
@@ -1574,7 +2313,13 @@ fn handle_mouse_down(
             set_volume_ratio(clk, sink, st, ratio);
         },
         TogglePlay => { toggle_pause(clk, sink, st); },
-        CanvasBlank => { toggle_pause(clk, sink, st); },
+        CanvasBlank => {
+            if clicks >= 2 {
+                raven::window_toggle_maximize(win);
+            } else {
+                toggle_pause(clk, sink, st);
+            }
+        },
         ToggleMute => { toggle_mute(clk, sink, st); },
         ToggleFullscreen => { raven::window_toggle_maximize(win); },
         DragWindow => { raven::window_begin_move(win); },
@@ -1582,6 +2327,9 @@ fn handle_mouse_down(
         WinMaximize => { raven::window_toggle_maximize(win); },
         WinClose => { st.running = false; },
         None => {},
+        _ => {
+            handle_hud_toggles(clk, audio_ds, audio_dec, sink, st, ap, pl, path, audio_io, act, now_us);
+        },
     }
 }
 
@@ -1611,6 +2359,7 @@ fn handle_mouse_up(
     audio_dec: kometa_codec::AudioDecoder&,
     sink:      kometa_audio::AudioSink&,
     st:        PlayerState&,
+    ap:        AudioPipe&,
     path:      const u8[:],
     audio_io:  u8[>..]&,
     px:        f32,
@@ -1618,7 +2367,7 @@ fn handle_mouse_up(
     if st.hud_st.dragging_seek {
         let ratio = kometa_tv_ui::hud_seek_ratio(lay, px);
         let target = kometa_av::seek_target_from_ratio(st.info.duration_us, ratio);
-        finish_seek_drag(win, clk, audio_ds, audio_dec, sink, st, path, audio_io, target);
+        finish_seek_drag(win, clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, target);
     }
     if st.hud_st.dragging_vol {
         st.hud_st.dragging_vol = false;
@@ -1635,6 +2384,8 @@ fn poll_window_events(
     audio_dec: kometa_codec::AudioDecoder&,
     sink:      kometa_audio::AudioSink&,
     st:        PlayerState&,
+    ap:        AudioPipe&,
+    pl:        kometa_av::MediaPlaylist&,
     path:      const u8[:],
     audio_io:  u8[>..]&,
     now_us:    i64,
@@ -1646,15 +2397,27 @@ fn poll_window_events(
             st.running = false;
         } else if ev.kind == raven::GfxEventKind.KeyDown {
             st.hud_st.last_activity_us = now_us;
-            handle_key_down(win, clk, audio_ds, audio_dec, sink, st, path, audio_io, ev.key_or_button);
+            handle_key_down(
+                win, clk, audio_ds, audio_dec, sink, st, ap, pl, path, audio_io,
+                ev.key_or_button, ev.modifiers, now_us,
+            );
         } else if ev.kind == raven::GfxEventKind.MouseMove {
             st.hud_st.last_activity_us = now_us;
             handle_mouse_move(lay, clk, sink, st, ev.x, ev.y);
         } else if ev.kind == raven::GfxEventKind.MouseDown && ev.key_or_button == lmb_btn {
             st.hud_st.last_activity_us = now_us;
-            handle_mouse_down(win, lay, clk, sink, st, ev.x, ev.y, now_us);
+            handle_mouse_down(
+                win, lay, clk, audio_ds, audio_dec, sink, st, ap, pl, path, audio_io,
+                ev.x, ev.y, ev.clicks_or_flags, now_us,
+            );
         } else if ev.kind == raven::GfxEventKind.MouseUp && ev.key_or_button == lmb_btn {
-            handle_mouse_up(win, lay, clk, audio_ds, audio_dec, sink, st, path, audio_io, ev.x);
+            handle_mouse_up(win, lay, clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, ev.x);
+        } else if ev.kind == raven::GfxEventKind.MouseWheel {
+            st.hud_st.last_activity_us = now_us;
+            handle_mouse_wheel(
+                clk, audio_ds, audio_dec, sink, st, ap, path, audio_io,
+                ev.dy, ev.modifiers, now_us,
+            );
         }
     }
 }
@@ -1663,13 +2426,20 @@ fn open_audio_for_session(
     clk:     kometa_av::AvClock&,
     sink:    kometa_audio::AudioSink&,
     st:      PlayerState&,
+    ap:      AudioPipe&,
     pcm_buf: f32[>..]&,
 ) {
     guard st.info.has_audio && st.info.sample_rate > 0 else { return; }
-    let ch: u8 = if st.info.channels > 0 { st.info.channels } else { 2 };
+    let out_ch: u8 = if st.info.channels == 1 || st.info.channels == 2 {
+        2
+    } else if st.info.channels > 0 {
+        st.info.channels
+    } else {
+        2
+    };
     let cfg = kometa_audio::AudioOutputConfig {
         sample_rate:   st.info.sample_rate,
-        channels:      ch,
+        channels:      out_ch,
         buffer_frames: PLAYER_AUDIO_BUF_FRAMES,
         backend:       kometa_audio::AudioBackend.Auto,
     };
@@ -1677,6 +2447,7 @@ fn open_audio_for_session(
     if !ok {
         st.hud_st.has_audio = false;
         st.audio_eos = true;
+        ap.ts_ready = false;
         kometa_av::av_clock_init(clk, false, 0);
         return;
     }
@@ -1684,14 +2455,20 @@ fn open_audio_for_session(
     st.audio_open = true;
     let pcm_cap = kometa_codec::AUDIO_DECODE_CHUNK_MIN_F32;
     pcm_buf.resize(pcm_cap, 0.0);
+    audio_pipe_init(ap, st.info.sample_rate, st.info.channels, st.hud_st.speed_milli);
 }
 
 fn is_interactive_hit(act: kometa_tv_ui::HudHitAction) -> bool {
     match act {
         TogglePlay => { return true; },
+        PrevTrack => { return true; },
+        NextTrack => { return true; },
         SeekRatio => { return true; },
         ToggleMute => { return true; },
         VolumeRatio => { return true; },
+        CycleSpeed => { return true; },
+        ToggleLoop => { return true; },
+        ToggleSubs => { return true; },
         ToggleFullscreen => { return true; },
         WinMinimize => { return true; },
         WinMaximize => { return true; },
@@ -1735,6 +2512,7 @@ fn sync_pointer_and_fallback(
     audio_dec: kometa_codec::AudioDecoder&,
     sink:      kometa_audio::AudioSink&,
     st:        PlayerState&,
+    ap:        AudioPipe&,
     path:      const u8[:],
     audio_io:  u8[>..]&,
     now_us:    i64,
@@ -1754,7 +2532,7 @@ fn sync_pointer_and_fallback(
         st.hud_st.last_activity_us = now_us;
     }
     if !lmb && st.hud_st.dragging_seek {
-        finish_seek_drag(win, clk, audio_ds, audio_dec, sink, st, path, audio_io, st.scrub_target_us);
+        finish_seek_drag(win, clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, st.scrub_target_us);
     }
     if !lmb && st.hud_st.dragging_vol {
         st.hud_st.dragging_vol = false;
@@ -1768,6 +2546,7 @@ fn tick_av_playback(
     audio_dec:    kometa_codec::AudioDecoder&,
     sink:         kometa_audio::AudioSink&,
     st:           PlayerState&,
+    ap:           AudioPipe&,
     path:         const u8[:],
     audio_io:     u8[>..]&,
     pending_rgba: u8[>..]&,
@@ -1782,16 +2561,53 @@ fn tick_av_playback(
     if st.seeking_exact {
         drain_seek_or_preview_msgs(clk, sink, st);
         if !st.seeking_exact {
-            pump_audio_ring(audio_ds, audio_dec, sink, st, path, audio_io, pcm_buf);
+            pump_audio_ring(audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf);
         }
         return;
     }
+    if st.stepping_frame {
+        drain_step_frame_msgs(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io);
+        return;
+    }
     kometa_av::av_clock_advance_wall(clk, dt_us);
-    pump_audio_ring(audio_ds, audio_dec, sink, st, path, audio_io, pcm_buf);
+    pump_audio_ring(audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf);
     let played: u64 = if st.audio_open { sink.played_frames() } else { 0 };
     let media_us = kometa_av::av_clock_media_us(clk, played);
     st.hud_st.pos_us = media_us;
     pace_and_present_video_async(st, pending_rgba, media_us);
+}
+
+fn handle_natural_eos(
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    pl:        kometa_av::MediaPlaylist&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+) {
+    guard st.video_eos && st.audio_eos && !st.hud_st.dragging_seek && !st.seeking_exact else { return; }
+    guard !st.hud_st.paused && !st.eos_handled else { return; }
+    if st.hud_st.loop_enabled && !st.hud_st.video_error {
+        st.was_paused_before_drag = false;
+        start_exact_seek(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, 0, false);
+        return;
+    }
+    let count = kometa_av::playlist_count(pl);
+    if count > 1 && pl.cur_idx + 1 < count {
+        if kometa_av::playlist_step(pl, 1, false) {
+            st.pending_track_switch = true;
+            st.running = false;
+            return;
+        }
+    }
+    st.eos_handled = true;
+    set_paused_state(clk, sink, st, true);
+    if st.info.duration_us > 0 {
+        st.hud_st.pos_us = st.info.duration_us;
+    }
 }
 
 fn run_frame_loop(
@@ -1801,6 +2617,9 @@ fn run_frame_loop(
     audio_dec:    kometa_codec::AudioDecoder&,
     sink:         kometa_audio::AudioSink&,
     st:           PlayerState&,
+    ap:           AudioPipe&,
+    pl:           kometa_av::MediaPlaylist&,
+    sub_tr:       const kometa_av::SubtitleTrack&,
     path:         const u8[:],
     audio_io:     u8[>..]&,
     pending_rgba: u8[>..]&,
@@ -1808,6 +2627,7 @@ fn run_frame_loop(
 ) {
     var dl = raven::DisplayList { .. };
     raven::init_display_list(dl);
+    var sub_text: u8[>..] = [];
     st.last_ns = clock_ns();
     while st.running {
         raven::gfx_poll_os_events();
@@ -1819,12 +2639,17 @@ fn run_frame_loop(
 
         sync_canvas_state(win, st);
         let lay = kometa_tv_ui::hud_compute_layout(st.hud_st.win_w, st.hud_st.win_h, st.info.width, st.info.height);
-        poll_window_events(win, lay, clk, audio_ds, audio_dec, sink, st, path, audio_io, now_us);
-        sync_pointer_and_fallback(win, clk, audio_ds, audio_dec, sink, st, path, audio_io, now_us);
+        poll_window_events(win, lay, clk, audio_ds, audio_dec, sink, st, ap, pl, path, audio_io, now_us);
+        sync_pointer_and_fallback(win, clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, now_us);
         sync_hover_and_cursor(win, lay, st);
 
-        tick_av_playback(clk, audio_ds, audio_dec, sink, st, path, audio_io, pending_rgba, pcm_buf, dt_us);
+        tick_av_playback(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, pending_rgba, pcm_buf, dt_us);
+        handle_natural_eos(clk, audio_ds, audio_dec, sink, st, ap, pl, path, audio_io);
 
+        sub_text.clear();
+        if st.hud_st.sub_loaded && st.hud_st.sub_enabled {
+            let _ = kometa_av::sub_find_active(sub_tr, st.hud_st.pos_us, sub_text);
+        }
         let title = extract_media_title(path);
         kometa_tv_ui::hud_render(
             dl,
@@ -1837,6 +2662,7 @@ fn run_frame_loop(
             st.font_ui_bold,
             st.font_mono,
             title,
+            sub_text[..],
         );
         let _ = raven::submit_display_list(win, dl);
         let _ = raven::gfx_draw_frame();
@@ -1869,46 +2695,183 @@ fn shutdown_ckpt_worker(ckpt_id: i64) {
     let _ = thread_wait(ckpt_id);
 }
 
+fn drain_video_queues() {
+    loop {
+        let _, ok = qpoll<VideoInitMsg>();
+        if !ok { break; }
+    }
+    loop {
+        let _, ok = qpoll<VideoFrameMsg>();
+        if !ok { break; }
+    }
+    loop {
+        let _, ok = qpoll<kometa_av::VideoCmd>();
+        if !ok { break; }
+    }
+}
+
+fn drain_ckpt_queues() {
+    loop {
+        let _, ok = qpoll<kometa_av::SeekCkpt>();
+        if !ok { break; }
+    }
+    loop {
+        let _, ok = qpoll<CkptCmd>();
+        if !ok { break; }
+    }
+}
+
+fn drain_all_worker_queues() {
+    drain_video_queues();
+    drain_ckpt_queues();
+}
+
 fn is_ckpt_eligible(info: const kometa_av::AvMediaInfo&) -> bool {
     return info.container == kometa_av::AvContainer.Mp4 &&
         info.video_codec == kometa_tv::VideoCodec.H264 &&
         info.seekable;
 }
 
-fn resolve_media_path_fixed(buf: u8[4096]&) -> i64 {
-    var tmp: u8[>..] = [];
-    let ok = resolve_media_path(tmp);
-    let n = tmp.len;
-    guard ok && n > 0 && n <= 4096 else { return 0; }
-    buf[0..n].move_from(tmp[0..n]);
-    return n;
+fn try_load_sidecar_ext(media_path: const u8[:], ext: const u8[:], tr: kometa_av::SubtitleTrack&) -> bool {
+    var sub_path: u8[>..] = [];
+    guard kometa_av::sub_sidecar_path(media_path, ext, sub_path) else { return false; }
+    guard file_exists(sub_path[..]) else { return false; }
+    var raw: u8[>..] = [];
+    guard read_file(sub_path[..], raw) && raw.len > 0 else { return false; }
+    return kometa_av::sub_parse_bytes(tr, raw[..]) > 0 && tr.loaded;
 }
 
-fn run_player(
-    audio_ds:  kometa::DeckSource&,
-    audio_dec: kometa_codec::AudioDecoder&,
-    path:      const u8[:],
-    file_size: i64,
+fn load_sidecar_subtitles(media_path: const u8[:], tr: kometa_av::SubtitleTrack&) -> bool {
+    kometa_av::sub_clear(tr);
+    if try_load_sidecar_ext(media_path, ".srt", tr) { return true; }
+    return try_load_sidecar_ext(media_path, ".vtt", tr);
+}
+
+fn ensure_player_window(
+    win:         raven::GfxWindow&,
+    icons:       kometa_tv_ui::HudIcons&,
+    icons_ready: bool&,
+    prefs:       PlayerPrefs&,
+    info:        const kometa_av::AvMediaInfo&,
+) -> bool {
+    if win.handle != raven::WINDOW_HANDLE_NONE { return true; }
+    let win_w, win_h = compute_initial_window(info.width, info.height);
+    var created, werr = raven::create_canvas_window_ex("Kometa TV", win_w, win_h, raven::WIN_FLAG_CUSTOM_HEADER);
+    guard werr == raven::GfxError.Ok else {
+        print("kometa-tv: failed to create player window\n");
+        return false;
+    }
+    win = created;
+    raven::window_set_min_size(win, 480, 320);
+    raven::set_window_clear_color(win, kometa_tv_ui::HUD_COL_BACKDROP);
+    prefs.font_ui = raven::font_default();
+    let bold_f = raven::font_variant(prefs.font_ui, raven::FontVariant.Bold);
+    prefs.font_ui_bold = if bold_f != 0 { bold_f } else { prefs.font_ui };
+    prefs.font_mono = raven::font_monospace();
+    icons = kometa_tv_ui::hud_icons_create();
+    icons_ready = true;
+    return true;
+}
+
+fn init_track_state(
+    win:    raven::GfxWindow,
+    icons:  const kometa_tv_ui::HudIcons&,
+    prefs:  const PlayerPrefs&,
+    st:     PlayerState&,
+    clk:    kometa_av::AvClock&,
+    pl:     const kometa_av::MediaPlaylist&,
+    sub_tr: kometa_av::SubtitleTrack&,
+    path:   const u8[:],
 ) {
+    let fname = extract_media_title(path);
+    let full_title = str("Kometa TV - ", fname);
+    raven::set_window_title(win, full_title[..]);
+
+    sync_canvas_state(win, st);
+    st.font_ui = prefs.font_ui;
+    st.font_ui_bold = prefs.font_ui_bold;
+    st.font_mono = prefs.font_mono;
+    st.icons = icons;
+    st.video_eos = false;
+    st.audio_eos = !st.info.has_audio;
+    st.has_pending_frame = false;
+    st.tex_id = 0;
+    st.tex_w = 0;
+    st.tex_h = 0;
+    st.hud_st.paused = false;
+    st.hud_st.volume = prefs.volume;
+    st.hud_st.muted = prefs.muted;
+    st.hud_st.speed_milli = prefs.speed_milli;
+    st.hud_st.loop_enabled = prefs.loop_enabled;
+    st.hud_st.sub_enabled = prefs.sub_enabled;
+    st.hud_st.show_stats = prefs.show_stats;
+    st.hud_st.playlist_idx = pl.cur_idx;
+    st.hud_st.playlist_count = kometa_av::playlist_count(pl);
+    st.hud_st.duration_us = st.info.duration_us;
+    st.hud_st.has_audio = st.info.has_audio;
+    st.hud_st.sub_loaded = load_sidecar_subtitles(path, sub_tr);
+    let init_ns = clock_ns();
+    st.hud_st.now_us = init_ns / 1000;
+    st.hud_st.last_activity_us = st.hud_st.now_us;
+
+    kometa_av::av_clock_init(clk, st.info.has_audio, st.info.sample_rate);
+    if prefs.speed_milli != kometa_av::AV_SPEED_DEFAULT_MILLI {
+        kometa_av::av_clock_set_speed(clk, prefs.speed_milli, 0);
+    }
+    if prefs.muted {
+        kometa_av::av_clock_set_muted(clk, true, 0);
+    }
+    if st.hud_st.playlist_count > 1 {
+        let osd = str("Track ", st.hud_st.playlist_idx + 1, "/", st.hud_st.playlist_count, ": ", fname);
+        kometa_tv_ui::hud_set_osd(st.hud_st, osd[..], st.hud_st.now_us);
+    }
+}
+
+fn save_track_prefs(prefs: PlayerPrefs&, st: const PlayerState&) {
+    prefs.volume = st.hud_st.volume;
+    prefs.muted = st.hud_st.muted;
+    prefs.speed_milli = st.hud_st.speed_milli;
+    prefs.loop_enabled = st.hud_st.loop_enabled;
+    prefs.sub_enabled = st.hud_st.sub_enabled;
+    prefs.show_stats = st.hud_st.show_stats;
+}
+
+fn play_track_session(
+    win:         raven::GfxWindow&,
+    icons:       kometa_tv_ui::HudIcons&,
+    icons_ready: bool&,
+    prefs:       PlayerPrefs&,
+    audio_ds:    kometa::DeckSource&,
+    audio_dec:   kometa_codec::AudioDecoder&,
+    ap:          AudioPipe&,
+    pl:          kometa_av::MediaPlaylist&,
+    path:        const u8[:],
+    file_size:   i64,
+) -> bool {
     var st = PlayerState { .. };
     st.file_size = file_size;
     var audio_io:     u8[>..]  = [];
     var pending_rgba: u8[>..]  = [];
     var pcm_buf:      f32[>..] = [];
     var clk = kometa_av::AvClock { .. };
+    var sub_tr = kometa_av::SubtitleTrack { .. };
 
+    drain_all_worker_queues();
     qlimit<VideoFrameMsg>(VIDEO_FRAME_QUEUE_LIMIT);
     qlimit<kometa_av::SeekCkpt>(12);
     qlimit<CkptCmd>(64);
+
     let worker_id = thread_spawn(video_worker, owned_bytes(path), file_size);
+    defer drain_all_worker_queues();
+    defer shutdown_video_worker(worker_id);
+
     let init_msg = qget<VideoInitMsg>();
     guard init_msg.ok else {
-        shutdown_video_worker(worker_id);
         print("kometa-tv: unable to probe or decode media file\n");
-        return;
+        return false;
     }
-
     st.info = init_msg.info;
+
     var ckpt_id: i64 = 0;
     if is_ckpt_eligible(st.info) {
         ckpt_id = thread_spawn(ckpt_worker, owned_bytes(path), file_size);
@@ -1917,17 +2880,42 @@ fn run_player(
     defer if st.ckpt_started {
         shutdown_ckpt_worker(ckpt_id);
     };
+
     if init_msg.may_have_audio {
         probe_audio_on_main(audio_ds, audio_dec, st, path, audio_io);
+    } else {
+        st.info.has_audio = false;
     }
-    kometa_av::av_clock_init(clk, st.info.has_audio, st.info.sample_rate);
-    st.hud_st.duration_us = st.info.duration_us;
-    st.hud_st.has_audio = st.info.has_audio;
-    st.audio_eos = !st.info.has_audio;
-    let init_ns = clock_ns();
-    st.hud_st.now_us = init_ns / 1000;
-    st.hud_st.last_activity_us = st.hud_st.now_us;
+    guard ensure_player_window(win, icons, icons_ready, prefs, st.info) else {
+        return false;
+    }
+    defer if st.tex_id != 0 {
+        raven::texture_destroy(st.tex_id);
+        st.tex_id = 0;
+    };
 
+    init_track_state(win, icons, prefs, st, clk, pl, sub_tr, path);
+
+    var sink = kometa_audio::AudioSink { .. };
+    defer sink.close();
+    open_audio_for_session(clk, sink, st, ap, pcm_buf);
+
+    if fetch_next_pending_frame(st, pending_rgba) {
+        upload_rgba_pixels(st, pending_rgba[..], st.pending_w, st.pending_h);
+        if st.pending_dur_us > 0 { st.last_frame_dur_us = st.pending_dur_us; }
+        st.has_pending_frame = false;
+    }
+    pump_audio_ring(audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf[..]);
+    run_frame_loop(win, clk, audio_ds, audio_dec, sink, st, ap, pl, sub_tr, path, audio_io, pending_rgba, pcm_buf[..]);
+    save_track_prefs(prefs, st);
+    return st.pending_track_switch;
+}
+
+fn run_player(
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    pl:        kometa_av::MediaPlaylist&,
+) {
     var lib_path: u8[>..] = [];
     resolve_raven_lib(lib_path);
     let cfg = raven::GfxConfig {
@@ -1938,64 +2926,47 @@ fn run_player(
     };
     let gerr = raven::gfx_init(cfg, lib_path[..]);
     guard gerr == raven::GfxError.Ok else {
-        shutdown_video_worker(worker_id);
         print("kometa-tv: failed to initialize raven (", raven::gfx_error_name(gerr), ")\n");
         return;
     }
     defer raven::gfx_shutdown();
 
-    let win_w, win_h = compute_initial_window(st.info.width, st.info.height);
-    var win, werr = raven::create_canvas_window_ex("Kometa TV", win_w, win_h, raven::WIN_FLAG_CUSTOM_HEADER);
-    guard werr == raven::GfxError.Ok else {
-        shutdown_video_worker(worker_id);
-        print("kometa-tv: failed to create player window\n");
-        return;
-    }
+    var win = raven::GfxWindow { .. };
     defer raven::destroy_window(win);
-    raven::window_set_min_size(win, 480, 320);
-    raven::set_window_clear_color(win, kometa_tv_ui::HUD_COL_BACKDROP);
-
-    defer if st.tex_id != 0 {
-        raven::texture_destroy(st.tex_id);
-        st.tex_id = 0;
+    var icons = kometa_tv_ui::HudIcons { .. };
+    var icons_ready = false;
+    defer if icons_ready {
+        kometa_tv_ui::hud_icons_destroy(icons);
     };
 
-    st.hud_st.win_w = win_w;
-    st.hud_st.win_h = win_h;
-    st.font_ui = raven::font_default();
-    let bold_f = raven::font_variant(st.font_ui, raven::FontVariant.Bold);
-    st.font_ui_bold = if bold_f != 0 { bold_f } else { st.font_ui };
-    st.font_mono = raven::font_monospace();
-    st.icons = kometa_tv_ui::hud_icons_create();
-    defer kometa_tv_ui::hud_icons_destroy(st.icons);
+    var prefs = PlayerPrefs { .. };
+    var ap = AudioPipe { .. };
+    var path_copy: u8[>..] = [];
 
-    var sink = kometa_audio::AudioSink { .. };
-    defer sink.close();
-    defer shutdown_video_worker(worker_id);
-    open_audio_for_session(clk, sink, st, pcm_buf);
-
-    if fetch_next_pending_frame(st, pending_rgba) {
-        upload_rgba_pixels(st, pending_rgba[..], st.pending_w, st.pending_h);
-        st.has_pending_frame = false;
+    loop {
+        let cur = kometa_av::playlist_current(pl);
+        guard cur.len > 0 else { break; }
+        path_copy.clear();
+        path_copy.append(cur);
+        let file_size = probe_file_size(path_copy[..]);
+        guard file_size > 0 else {
+            print("kometa-tv: file is missing or empty\n");
+            break;
+        }
+        let next_track = play_track_session(
+            win, icons, icons_ready, prefs, audio_ds, audio_dec, ap, pl, path_copy[..], file_size,
+        );
+        if !next_track { break; }
     }
-    pump_audio_ring(audio_ds, audio_dec, sink, st, path, audio_io, pcm_buf[..]);
-    run_frame_loop(win, clk, audio_ds, audio_dec, sink, st, path, audio_io, pending_rgba, pcm_buf[..]);
 }
 
 fn main() {
-    var path_buf: u8[4096] = [0; 4096];
-    let path_len = resolve_media_path_fixed(path_buf);
-    guard path_len > 0 && path_len <= 4096 else {
-        print("usage: kometa-tv <path/to/video>\n");
+    var pl = kometa_av::MediaPlaylist { .. };
+    guard build_startup_playlist(pl) else {
+        print("usage: kometa-tv <path/to/video> [more files...]\n");
         return;
     }
-    let file_size = probe_file_size(path_buf[0..path_len]);
-    guard file_size > 0 else {
-        print("kometa-tv: file is missing or empty\n");
-        return;
-    }
-
     var audio_ds = kometa::DeckSource { .. };
     var audio_dec = kometa_codec::AudioDecoder { .. };
-    run_player(audio_ds, audio_dec, path_buf[0..path_len], file_size);
+    run_player(audio_ds, audio_dec, pl);
 }

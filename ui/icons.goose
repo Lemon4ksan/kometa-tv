@@ -14,6 +14,10 @@ const ICON_RGBA_BYTES: i64 = 6400; // 40 * 40 * 4
 enum HudIconKind {
     Play,
     Pause,
+    Prev,
+    Next,
+    Loop,
+    Subs,
     VolOn,
     VolMute,
     FsEnter,
@@ -27,6 +31,10 @@ enum HudIconKind {
 struct HudIcons {
     play:        u32 = 0,
     pause:       u32 = 0,
+    prev:        u32 = 0,
+    next:        u32 = 0,
+    loop_icon:   u32 = 0,
+    subs:        u32 = 0,
     vol_on:      u32 = 0,
     vol_mute:    u32 = 0,
     fs_enter:    u32 = 0,
@@ -178,6 +186,38 @@ fn sdf_icon_pause(px: f32, py: f32) -> f32 {
     return sdf_min(d_l, d_r);
 }
 
+fn sdf_icon_prev(px: f32, py: f32) -> f32 {
+    let d_bar = sdf_round_box(px, py, 12.0, 20.0, 1.6, 8.5, 1.1);
+    let d_tri = sdf_triangle(px, py, 16.5, 20.0, 28.5, 12.0, 28.5, 28.0) - 1.3;
+    return sdf_min(d_bar, d_tri);
+}
+
+fn sdf_icon_next(px: f32, py: f32) -> f32 {
+    let d_tri = sdf_triangle(px, py, 23.5, 20.0, 11.5, 12.0, 11.5, 28.0) - 1.3;
+    let d_bar = sdf_round_box(px, py, 28.0, 20.0, 1.6, 8.5, 1.1);
+    return sdf_min(d_tri, d_bar);
+}
+
+fn sdf_icon_loop(px: f32, py: f32) -> f32 {
+    let d_ring = sdf_round_box_outline(px, py, 20.0, 20.0, 9.0, 6.5, 3.5, 1.35);
+    let d_gap_tr = sdf_round_box(px, py, 28.5, 14.5, 4.5, 5.0, 0.5);
+    let d_gap_bl = sdf_round_box(px, py, 11.5, 25.5, 4.5, 5.0, 0.5);
+    let d_cut = sdf_max(d_ring, -sdf_min(d_gap_tr, d_gap_bl));
+    let d_arr_tr = sdf_triangle(px, py, 28.5, 13.5, 23.5, 9.8, 23.5, 17.2) - 0.6;
+    let d_arr_bl = sdf_triangle(px, py, 11.5, 26.5, 16.5, 22.8, 16.5, 30.2) - 0.6;
+    return sdf_min(d_cut, sdf_min(d_arr_tr, d_arr_bl));
+}
+
+fn sdf_icon_subs(px: f32, py: f32) -> f32 {
+    let d_box = sdf_round_box_outline(px, py, 20.0, 20.0, 10.5, 8.0, 2.5, 1.35);
+    let d_l1a = sdf_segment(px, py, 13.5, 18.5, 21.5, 18.5, 1.25);
+    let d_l1b = sdf_segment(px, py, 24.5, 18.5, 26.5, 18.5, 1.25);
+    let d_l2a = sdf_segment(px, py, 13.5, 22.5, 16.5, 22.5, 1.25);
+    let d_l2b = sdf_segment(px, py, 19.5, 22.5, 26.5, 22.5, 1.25);
+    let d_lines = sdf_min(sdf_min(d_l1a, d_l1b), sdf_min(d_l2a, d_l2b));
+    return sdf_min(d_box, d_lines);
+}
+
 fn sdf_icon_vol_on(px: f32, py: f32) -> f32 {
     let d_spk = sdf_speaker_cone(px, py);
     let d_a1 = sdf_sound_arc(px, py, 18.5, 20.0, 6.5, 1.35, 0.7660, 0.6428);
@@ -227,6 +267,10 @@ fn sdf_icon_eval(kind: HudIconKind, px: f32, py: f32) -> f32 {
     match kind {
         Play => { return sdf_icon_play(px, py); },
         Pause => { return sdf_icon_pause(px, py); },
+        Prev => { return sdf_icon_prev(px, py); },
+        Next => { return sdf_icon_next(px, py); },
+        Loop => { return sdf_icon_loop(px, py); },
+        Subs => { return sdf_icon_subs(px, py); },
         VolOn => { return sdf_icon_vol_on(px, py); },
         VolMute => { return sdf_icon_vol_mute(px, py); },
         FsEnter => { return sdf_icon_fs_enter(px, py); },
@@ -276,6 +320,10 @@ fn hud_icons_create() -> HudIcons {
     return HudIcons {
         play:        bake_icon_texture(HudIconKind.Play),
         pause:       bake_icon_texture(HudIconKind.Pause),
+        prev:        bake_icon_texture(HudIconKind.Prev),
+        next:        bake_icon_texture(HudIconKind.Next),
+        loop_icon:   bake_icon_texture(HudIconKind.Loop),
+        subs:        bake_icon_texture(HudIconKind.Subs),
         vol_on:      bake_icon_texture(HudIconKind.VolOn),
         vol_mute:    bake_icon_texture(HudIconKind.VolMute),
         fs_enter:    bake_icon_texture(HudIconKind.FsEnter),
@@ -298,6 +346,10 @@ fn destroy_icon_tex(tex_id: u32&) {
 fn hud_icons_destroy(icons: HudIcons&) {
     destroy_icon_tex(icons.play);
     destroy_icon_tex(icons.pause);
+    destroy_icon_tex(icons.prev);
+    destroy_icon_tex(icons.next);
+    destroy_icon_tex(icons.loop_icon);
+    destroy_icon_tex(icons.subs);
     destroy_icon_tex(icons.vol_on);
     destroy_icon_tex(icons.vol_mute);
     destroy_icon_tex(icons.fs_enter);
@@ -312,6 +364,10 @@ fn hud_icon_tex_id(icons: const HudIcons&, kind: HudIconKind) -> u32 {
     match kind {
         Play => { return icons.play; },
         Pause => { return icons.pause; },
+        Prev => { return icons.prev; },
+        Next => { return icons.next; },
+        Loop => { return icons.loop_icon; },
+        Subs => { return icons.subs; },
         VolOn => { return icons.vol_on; },
         VolMute => { return icons.vol_mute; },
         FsEnter => { return icons.fs_enter; },
@@ -342,6 +398,48 @@ fn draw_fallback_pause(dl: raven::DisplayList&, x: f32, y: f32, sz: f32, rgba: u
     let pr = pw * 0.45;
     let _ = raven::dl_push_rect(dl, x + sz * 0.28, py, pw, ph, pr, rgba);
     let _ = raven::dl_push_rect(dl, x + sz * 0.56, py, pw, ph, pr, rgba);
+}
+
+fn draw_fallback_prev(dl: raven::DisplayList&, x: f32, y: f32, sz: f32, rgba: u32) {
+    let t = sdf_clamp(sz * 0.09, 1.2, 2.2);
+    let bw = sdf_clamp(sz * 0.10, 1.5, 3.0);
+    let y0 = y + sz * 0.26;
+    let ym = y + sz * 0.50;
+    let y1 = y + sz * 0.74;
+    let _ = raven::dl_push_rect(dl, x + sz * 0.22, y0, bw, y1 - y0, 1.0, rgba);
+    let tx0 = x + sz * 0.40;
+    let tx1 = x + sz * 0.76;
+    let _ = raven::dl_push_line(dl, tx0, ym, tx1, y0, t, rgba);
+    let _ = raven::dl_push_line(dl, tx1, y0, tx1, y1, t, rgba);
+    let _ = raven::dl_push_line(dl, tx1, y1, tx0, ym, t, rgba);
+}
+
+fn draw_fallback_next(dl: raven::DisplayList&, x: f32, y: f32, sz: f32, rgba: u32) {
+    let t = sdf_clamp(sz * 0.09, 1.2, 2.2);
+    let bw = sdf_clamp(sz * 0.10, 1.5, 3.0);
+    let y0 = y + sz * 0.26;
+    let ym = y + sz * 0.50;
+    let y1 = y + sz * 0.74;
+    let tx0 = x + sz * 0.24;
+    let tx1 = x + sz * 0.60;
+    let _ = raven::dl_push_line(dl, tx0, y0, tx1, ym, t, rgba);
+    let _ = raven::dl_push_line(dl, tx1, ym, tx0, y1, t, rgba);
+    let _ = raven::dl_push_line(dl, tx0, y1, tx0, y0, t, rgba);
+    let _ = raven::dl_push_rect(dl, x + sz * 0.78 - bw, y0, bw, y1 - y0, 1.0, rgba);
+}
+
+fn draw_fallback_loop(dl: raven::DisplayList&, x: f32, y: f32, sz: f32, rgba: u32) {
+    let t = sdf_clamp(sz * 0.08, 1.2, 2.0);
+    let _ = raven::dl_push_rect_outline(dl, x + sz * 0.22, y + sz * 0.28, sz * 0.56, sz * 0.44, sz * 0.14, t, rgba);
+    let _ = raven::dl_push_line(dl, x + sz * 0.62, y + sz * 0.18, x + sz * 0.74, y + sz * 0.28, t, rgba);
+    let _ = raven::dl_push_line(dl, x + sz * 0.38, y + sz * 0.82, x + sz * 0.26, y + sz * 0.72, t, rgba);
+}
+
+fn draw_fallback_subs(dl: raven::DisplayList&, x: f32, y: f32, sz: f32, rgba: u32) {
+    let t = sdf_clamp(sz * 0.08, 1.2, 2.0);
+    let _ = raven::dl_push_rect_outline(dl, x + sz * 0.18, y + sz * 0.24, sz * 0.64, sz * 0.52, sz * 0.12, t, rgba);
+    let _ = raven::dl_push_line(dl, x + sz * 0.30, y + sz * 0.46, x + sz * 0.70, y + sz * 0.46, t, rgba);
+    let _ = raven::dl_push_line(dl, x + sz * 0.30, y + sz * 0.60, x + sz * 0.62, y + sz * 0.60, t, rgba);
 }
 
 fn draw_fallback_vol(dl: raven::DisplayList&, x: f32, y: f32, sz: f32, muted: bool, rgba: u32) {
@@ -409,6 +507,10 @@ fn draw_icon_fallback(dl: raven::DisplayList&, kind: HudIconKind, x: f32, y: f32
     match kind {
         Play => { draw_fallback_play(dl, x, y, sz, rgba); },
         Pause => { draw_fallback_pause(dl, x, y, sz, rgba); },
+        Prev => { draw_fallback_prev(dl, x, y, sz, rgba); },
+        Next => { draw_fallback_next(dl, x, y, sz, rgba); },
+        Loop => { draw_fallback_loop(dl, x, y, sz, rgba); },
+        Subs => { draw_fallback_subs(dl, x, y, sz, rgba); },
         VolOn => { draw_fallback_vol(dl, x, y, sz, false, rgba); },
         VolMute => { draw_fallback_vol(dl, x, y, sz, true, rgba); },
         FsEnter => { draw_fallback_fs(dl, x, y, sz, false, rgba); },

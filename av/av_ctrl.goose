@@ -12,12 +12,14 @@ const WEBM_SCRUB_INTERVAL_US:    i64 = 120_000;
 const WEBM_SCRUB_MAX_WAIT_MS:    i64 = 120;
 const SCRUB_CLICK_HOLD_US:       i64 = 110_000;
 const SCRUB_DRAG_PX_THRESH:      f32 = 3.0;
+const STEP_BACK_MIN_US:          i64 = 40_000;
 
 // Control commands dispatched from UI/clock thread to the async video decode worker.
 enum VideoCmdKind {
     SetPlaying,
     ScrubPreview,
     ExactSeek,
+    StepFrame,
     Quit,
 }
 
@@ -242,6 +244,10 @@ fn worker_accept_cmd(ctrl: VideoWorkerCtrl&, cmd: VideoCmd) {
         }
         return;
     }
+    if cmd.kind == VideoCmdKind.StepFrame {
+        ctrl.playing = false;
+        ctrl.epoch = cmd.epoch;
+    }
     ctrl.pending_cmd = cmd;
     ctrl.has_pending_cmd = true;
 }
@@ -428,4 +434,28 @@ fn should_activate_scrub_drag(already_sent: bool, press_x: f32, cur_x: f32, elap
     guard !already_sent else { return false; }
     let dx = abs(cur_x - press_x);
     return dx >= SCRUB_DRAG_PX_THRESH || elapsed_us >= SCRUB_CLICK_HOLD_US;
+}
+
+// Computes an overflow-safe seek target at `digit * 10%` of `dur_us` (`digit` clamped to `0..9`).
+fn av_seek_percent(dur_us: i64, digit: i32) -> i64 {
+    guard dur_us > 0 else { return 0; }
+    var d = digit;
+    if d < 0 { d = 0; }
+    if d > 9 { d = 9; }
+    let d64: i64 = d;
+    return (dur_us / 10) * d64 + ((dur_us % 10) * d64) / 10;
+}
+
+// Computes backward single-step seek target clamped at `0`, stepping back by at least `40_000` us.
+fn av_step_back_target(pos_us: i64, last_dur_us: i64) -> i64 {
+    let step = if last_dur_us > STEP_BACK_MIN_US { last_dur_us } else { STEP_BACK_MIN_US };
+    if pos_us <= step {
+        return 0;
+    }
+    return pos_us - step;
+}
+
+// Returns true when an OSD toast with expiry `expire_us` should be visible at `now_us`.
+fn av_osd_is_active(now_us: i64, expire_us: i64) -> bool {
+    return expire_us > 0 && now_us >= 0 && now_us <= expire_us;
 }
