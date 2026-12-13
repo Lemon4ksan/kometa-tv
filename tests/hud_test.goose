@@ -57,8 +57,8 @@ fn test_layout_aspect_and_bounds() {
     assert(near_f32(hd.vol_w, 64.0) && hd.vol_x + hd.vol_w < hd.fs_x);
     assert(hd.prev_w > 0.0 && hd.next_w > 0.0 && hd.speed_w > 0.0 && hd.loop_w > 0.0 && hd.sub_w > 0.0);
     assert(hd.vol_x + hd.vol_w < hd.prev_x && hd.prev_x + hd.prev_w < hd.next_x);
-    assert(hd.next_x + hd.next_w < hd.speed_x && hd.speed_x + hd.speed_w < hd.loop_x);
-    assert(hd.loop_x + hd.loop_w < hd.sub_x && hd.sub_x + hd.sub_w < hd.fs_x);
+    assert(hd.next_x + hd.next_w < hd.sub_x && hd.sub_x + hd.sub_w < hd.speed_x);
+    assert(hd.speed_x + hd.speed_w < hd.loop_x && hd.loop_x + hd.loop_w < hd.fs_x);
 
     // Wide and tall viewport letterbox/pillarbox assertions live in test_layout_letterbox_bounds.
 }
@@ -87,12 +87,19 @@ fn test_layout_extra_controls() {
     assert(port.speed_w > 0.0 && port.loop_w > 0.0 && port.sub_w > 0.0);
     assert(near_f32(port.prev_w, 0.0) && near_f32(port.next_w, 0.0));
 
-    // Dock between 380px and 520px keeps volume slider but hides extra right-side controls.
+    // Compact square dock (480px -> bar_w 452) keeps volume, loop, and speed visible.
+    let sq = kometa_tv_ui::hud_compute_layout(480.0, 480.0, 374, 374);
+    assert_layout_non_negative(sq);
+    assert(sq.bar_w >= 410.0 && sq.bar_w < 470.0);
+    assert(near_f32(sq.vol_w, 64.0) && sq.loop_w > 0.0 && sq.speed_w > 0.0);
+    assert(near_f32(sq.sub_w, 0.0) && near_f32(sq.prev_w, 0.0) && near_f32(sq.next_w, 0.0));
+
+    // Mid dock (500px -> bar_w 472) also enables subtitles while hiding prev/next.
     let mid = kometa_tv_ui::hud_compute_layout(500.0, 600.0, 640, 360);
     assert_layout_non_negative(mid);
-    assert(mid.bar_w >= 380.0 && mid.bar_w < 520.0);
+    assert(mid.bar_w >= 470.0 && mid.bar_w < 560.0);
     assert(near_f32(mid.vol_w, 64.0));
-    assert(near_f32(mid.speed_w, 0.0) && near_f32(mid.loop_w, 0.0) && near_f32(mid.sub_w, 0.0));
+    assert(mid.speed_w > 0.0 && mid.loop_w > 0.0 && mid.sub_w > 0.0);
     assert(near_f32(mid.prev_w, 0.0) && near_f32(mid.next_w, 0.0));
 
     // Narrow dock < 380px gracefully hides inline volume slider.
@@ -198,6 +205,10 @@ fn test_hit_testing() {
     let act_sub, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.sub_x + 8.0, lay.sub_y + 8.0);
     assert(act_sub == kometa_tv_ui::HudHitAction.ToggleSubs);
 
+    assert(lay.tc_w > 0.0);
+    let act_tc, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.tc_x + 8.0, lay.tc_y + 8.0);
+    assert(act_tc == kometa_tv_ui::HudHitAction.ToggleTimeMode);
+
     let act_fs, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.fs_x + 8.0, lay.fs_y + 8.0);
     assert(act_fs == kometa_tv_ui::HudHitAction.ToggleFullscreen);
 
@@ -215,6 +226,13 @@ fn test_formatting() {
     var buf: u8[>..] = [];
     kometa_tv_ui::hud_format_timecode(65_000_000, 150_000_000, buf);
     assert(buf[..] == "01:05 / 02:30");
+
+    // Timecode clamps pos_us to dur_us when dur_us > 0 and formats remaining mode cleanly.
+    kometa_tv_ui::hud_format_timecode(7_000_000, 3_000_000, buf);
+    assert(buf[..] == "00:03 / 00:03");
+
+    kometa_tv_ui::hud_format_timecode_ex(1_000_000, 3_000_000, true, buf);
+    assert(buf[..] == "-00:02 / 00:03");
 
     kometa_tv_ui::hud_format_timecode(-5_000_000, -1, buf);
     assert(buf[..] == "00:00 / 00:00");
@@ -390,10 +408,17 @@ fn test_render_display_list() {
     assert(has_text_slice(dl, "Video: H.264 640x360"));
     assert(count_cmd_kind(dl, raven::CMD_GLASS) == 2); // OSD toast + stats card (no top/bottom HUD glass)
 
-    // Subtitles disabled and expired OSD are omitted while HUD remains hidden.
-    st.sub_enabled = false;
+    // Help overlay renders even when HUD is hidden.
     st.show_stats = false;
     st.now_us = 6_300_001;
+    st.show_help = true;
+    kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 1, "sample_av.mp4", "");
+    assert(has_text_slice(dl, "Shortcuts (H / F1)"));
+    assert(count_cmd_kind(dl, raven::CMD_GLASS) == 1);
+
+    // Subtitles disabled and expired OSD are omitted while HUD remains hidden.
+    st.show_help = false;
+    st.sub_enabled = false;
     kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 1, "sample_av.mp4", "Hidden line");
     assert(!has_text_slice(dl, "Hidden line"));
     assert(!has_text_slice(dl, "Loop: On"));
@@ -462,18 +487,21 @@ fn test_top_bar_truncation_and_icons() {
     raven::init_display_list(dl);
     var gpu_icons = kometa_tv_ui::HudIcons { .. };
     gpu_icons.play = 42;
+    gpu_icons.replay = 41;
     gpu_icons.prev = 43;
     gpu_icons.next = 44;
     gpu_icons.loop_icon = 45;
     gpu_icons.subs = 46;
     kometa_tv_ui::hud_draw_icon(dl, gpu_icons, kometa_tv_ui::HudIconKind.Play, 0.0, 0.0, 20.0, 0xFFFFFFFF);
+    kometa_tv_ui::hud_draw_icon(dl, gpu_icons, kometa_tv_ui::HudIconKind.Replay, 10.0, 0.0, 20.0, 0xFFFFFFFF);
     kometa_tv_ui::hud_draw_icon(dl, gpu_icons, kometa_tv_ui::HudIconKind.Prev, 20.0, 0.0, 20.0, 0xFFFFFFFF);
     kometa_tv_ui::hud_draw_icon(dl, gpu_icons, kometa_tv_ui::HudIconKind.Next, 40.0, 0.0, 20.0, 0xFFFFFFFF);
     kometa_tv_ui::hud_draw_icon(dl, gpu_icons, kometa_tv_ui::HudIconKind.Loop, 60.0, 0.0, 20.0, 0xFFFFFFFF);
     kometa_tv_ui::hud_draw_icon(dl, gpu_icons, kometa_tv_ui::HudIconKind.Subs, 80.0, 0.0, 20.0, 0xFFFFFFFF);
-    assert(dl.cmds.len == 5 && count_cmd_kind(dl, raven::CMD_IMAGE) == 5 && dl.cmds[0].resource_id == 42 && dl.cmds[4].resource_id == 46);
+    assert(dl.cmds.len == 6 && count_cmd_kind(dl, raven::CMD_IMAGE) == 6 && dl.cmds[0].resource_id == 42 && dl.cmds[1].resource_id == 41 && dl.cmds[5].resource_id == 46);
 
     raven::dl_clear(dl);
+    kometa_tv_ui::draw_icon_fallback(dl, kometa_tv_ui::HudIconKind.Replay, 0.0, 0.0, 20.0, 0xFFFFFFFF);
     kometa_tv_ui::draw_icon_fallback(dl, kometa_tv_ui::HudIconKind.Prev, 0.0, 0.0, 20.0, 0xFFFFFFFF);
     kometa_tv_ui::draw_icon_fallback(dl, kometa_tv_ui::HudIconKind.Next, 20.0, 0.0, 20.0, 0xFFFFFFFF);
     kometa_tv_ui::draw_icon_fallback(dl, kometa_tv_ui::HudIconKind.Loop, 40.0, 0.0, 20.0, 0xFFFFFFFF);
@@ -540,7 +568,7 @@ fn test_headless_null_backend_sdf_icons() {
 
     var icons = kometa_tv_ui::hud_icons_create();
     defer kometa_tv_ui::hud_icons_destroy(icons);
-    assert(icons.play != 0 && icons.pause != 0 && icons.vol_on != 0 && icons.vol_mute != 0);
+    assert(icons.play != 0 && icons.pause != 0 && icons.replay != 0 && icons.vol_on != 0 && icons.vol_mute != 0);
     assert(icons.prev != 0 && icons.next != 0 && icons.loop_icon != 0 && icons.subs != 0);
     assert(icons.fs_enter != 0 && icons.fs_exit != 0 && icons.win_close != 0);
     let iw, ih, iok = raven::texture_size(icons.play);

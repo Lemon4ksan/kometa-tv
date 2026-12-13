@@ -14,6 +14,7 @@ const ICON_RGBA_BYTES: i64 = 6400; // 40 * 40 * 4
 enum HudIconKind {
     Play,
     Pause,
+    Replay,
     Prev,
     Next,
     Loop,
@@ -31,6 +32,7 @@ enum HudIconKind {
 struct HudIcons {
     play:        u32 = 0,
     pause:       u32 = 0,
+    replay:      u32 = 0,
     prev:        u32 = 0,
     next:        u32 = 0,
     loop_icon:   u32 = 0,
@@ -186,6 +188,16 @@ fn sdf_icon_pause(px: f32, py: f32) -> f32 {
     return sdf_min(d_l, d_r);
 }
 
+fn sdf_icon_replay(px: f32, py: f32) -> f32 {
+    let dx = px - 20.0;
+    let dy = py - 20.0;
+    let d_ring = sdf_abs(sdf_sqrt(dx * dx + dy * dy) - 8.5) - 1.45;
+    let d_gap = sdf_round_box(px, py, 27.0, 13.5, 6.5, 5.5, 0.5);
+    let d_arc = sdf_max(d_ring, -d_gap);
+    let d_arr = sdf_triangle(px, py, 24.8, 12.2, 19.6, 8.2, 19.6, 15.0) - 0.5;
+    return sdf_min(d_arc, d_arr);
+}
+
 fn sdf_icon_prev(px: f32, py: f32) -> f32 {
     let d_bar = sdf_round_box(px, py, 12.0, 20.0, 1.6, 8.5, 1.1);
     let d_tri = sdf_triangle(px, py, 16.5, 20.0, 28.5, 12.0, 28.5, 28.0) - 1.3;
@@ -267,6 +279,7 @@ fn sdf_icon_eval(kind: HudIconKind, px: f32, py: f32) -> f32 {
     match kind {
         Play => { return sdf_icon_play(px, py); },
         Pause => { return sdf_icon_pause(px, py); },
+        Replay => { return sdf_icon_replay(px, py); },
         Prev => { return sdf_icon_prev(px, py); },
         Next => { return sdf_icon_next(px, py); },
         Loop => { return sdf_icon_loop(px, py); },
@@ -320,6 +333,7 @@ fn hud_icons_create() -> HudIcons {
     return HudIcons {
         play:        bake_icon_texture(HudIconKind.Play),
         pause:       bake_icon_texture(HudIconKind.Pause),
+        replay:      bake_icon_texture(HudIconKind.Replay),
         prev:        bake_icon_texture(HudIconKind.Prev),
         next:        bake_icon_texture(HudIconKind.Next),
         loop_icon:   bake_icon_texture(HudIconKind.Loop),
@@ -346,6 +360,7 @@ fn destroy_icon_tex(tex_id: u32&) {
 fn hud_icons_destroy(icons: HudIcons&) {
     destroy_icon_tex(icons.play);
     destroy_icon_tex(icons.pause);
+    destroy_icon_tex(icons.replay);
     destroy_icon_tex(icons.prev);
     destroy_icon_tex(icons.next);
     destroy_icon_tex(icons.loop_icon);
@@ -364,6 +379,7 @@ fn hud_icon_tex_id(icons: const HudIcons&, kind: HudIconKind) -> u32 {
     match kind {
         Play => { return icons.play; },
         Pause => { return icons.pause; },
+        Replay => { return icons.replay; },
         Prev => { return icons.prev; },
         Next => { return icons.next; },
         Loop => { return icons.loop_icon; },
@@ -398,6 +414,14 @@ fn draw_fallback_pause(dl: raven::DisplayList&, x: f32, y: f32, sz: f32, rgba: u
     let pr = pw * 0.45;
     let _ = raven::dl_push_rect(dl, x + sz * 0.28, py, pw, ph, pr, rgba);
     let _ = raven::dl_push_rect(dl, x + sz * 0.56, py, pw, ph, pr, rgba);
+}
+
+fn draw_fallback_replay(dl: raven::DisplayList&, x: f32, y: f32, sz: f32, rgba: u32) {
+    let t = sdf_clamp(sz * 0.08, 1.2, 2.0);
+    let d = sz * 0.52;
+    let _ = raven::dl_push_rect_outline(dl, x + sz * 0.24, y + sz * 0.24, d, d, d * 0.5, t, rgba);
+    let _ = raven::dl_push_line(dl, x + sz * 0.54, y + sz * 0.14, x + sz * 0.66, y + sz * 0.26, t, rgba);
+    let _ = raven::dl_push_line(dl, x + sz * 0.66, y + sz * 0.26, x + sz * 0.52, y + sz * 0.36, t, rgba);
 }
 
 fn draw_fallback_prev(dl: raven::DisplayList&, x: f32, y: f32, sz: f32, rgba: u32) {
@@ -507,6 +531,7 @@ fn draw_icon_fallback(dl: raven::DisplayList&, kind: HudIconKind, x: f32, y: f32
     match kind {
         Play => { draw_fallback_play(dl, x, y, sz, rgba); },
         Pause => { draw_fallback_pause(dl, x, y, sz, rgba); },
+        Replay => { draw_fallback_replay(dl, x, y, sz, rgba); },
         Prev => { draw_fallback_prev(dl, x, y, sz, rgba); },
         Next => { draw_fallback_next(dl, x, y, sz, rgba); },
         Loop => { draw_fallback_loop(dl, x, y, sz, rgba); },

@@ -46,6 +46,7 @@ enum HudHitAction {
     SeekRatio,
     ToggleMute,
     VolumeRatio,
+    ToggleTimeMode,
     CycleSpeed,
     ToggleLoop,
     ToggleSubs,
@@ -61,6 +62,7 @@ struct HudState {
     win_w:            f32                      = 1280.0,
     win_h:            f32                      = 720.0,
     paused:           bool                     = false,
+    ended:            bool                     = false,
     muted:            bool                     = false,
     volume:           f32                      = 0.85,
     pos_us:           i64                      = 0,
@@ -82,6 +84,8 @@ struct HudState {
     sub_enabled:      bool                     = true,
     sub_loaded:       bool                     = false,
     show_stats:       bool                     = false,
+    show_remaining:   bool                     = false,
+    show_help:        bool                     = false,
     playlist_idx:     i64                      = 0,
     playlist_count:   i64                      = 1,
     osd_expire_us:    i64                      = 0,
@@ -154,6 +158,10 @@ struct HudLayout {
     fs_y:    f32 = 0.0,
     fs_w:    f32 = 0.0,
     fs_h:    f32 = 0.0,
+    tc_x:    f32 = 0.0,
+    tc_y:    f32 = 0.0,
+    tc_w:    f32 = 0.0,
+    tc_h:    f32 = 0.0,
 }
 
 fn hud_clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
@@ -226,35 +234,59 @@ fn hud_layout_top_bar(lay: HudLayout&, w: f32, h: f32) {
 }
 
 fn hud_layout_extra_controls(lay: HudLayout&, row_top: f32, row_h: f32) {
-    guard lay.bar_w >= 520.0 && row_h >= 16.0 else { return; }
+    guard lay.bar_w >= 340.0 && row_h >= 16.0 else { return; }
     let btn_gap: f32 = 6.0;
     let btn_h = hud_min_f32(28.0, row_h);
 
-    lay.sub_w = 30.0;
-    lay.sub_h = btn_h;
-    lay.sub_x = lay.fs_x - btn_gap - lay.sub_w;
-    lay.sub_y = row_top + (row_h - lay.sub_h) * 0.5;
-
     lay.loop_w = 30.0;
     lay.loop_h = btn_h;
-    lay.loop_x = lay.sub_x - btn_gap - lay.loop_w;
+    lay.loop_x = lay.fs_x - btn_gap - lay.loop_w;
     lay.loop_y = row_top + (row_h - lay.loop_h) * 0.5;
 
-    lay.speed_w = 44.0;
+    guard lay.bar_w >= 410.0 else { return; }
+    lay.speed_w = 42.0;
     lay.speed_h = hud_min_f32(26.0, row_h);
     lay.speed_x = lay.loop_x - btn_gap - lay.speed_w;
     lay.speed_y = row_top + (row_h - lay.speed_h) * 0.5;
 
-    guard lay.bar_w >= 600.0 else { return; }
+    guard lay.bar_w >= 470.0 else { return; }
+    lay.sub_w = 28.0;
+    lay.sub_h = btn_h;
+    lay.sub_x = lay.speed_x - btn_gap - lay.sub_w;
+    lay.sub_y = row_top + (row_h - lay.sub_h) * 0.5;
+
+    guard lay.bar_w >= 560.0 else { return; }
     lay.next_w = 28.0;
     lay.next_h = btn_h;
-    lay.next_x = lay.speed_x - 8.0 - lay.next_w;
+    lay.next_x = lay.sub_x - btn_gap - lay.next_w;
     lay.next_y = row_top + (row_h - lay.next_h) * 0.5;
 
     lay.prev_w = 28.0;
     lay.prev_h = btn_h;
     lay.prev_x = lay.next_x - 4.0 - lay.prev_w;
     lay.prev_y = row_top + (row_h - lay.prev_h) * 0.5;
+}
+
+fn hud_layout_timecode_hit(lay: HudLayout&) {
+    let tc_left = if lay.vol_w > 0.0 { lay.vol_x + lay.vol_w + 52.0 } else { lay.mute_x + lay.mute_w + 12.0 };
+    var right_lim = lay.fs_x;
+    if lay.prev_w > 0.0 {
+        right_lim = lay.prev_x;
+    } else if lay.next_w > 0.0 {
+        right_lim = lay.next_x;
+    } else if lay.sub_w > 0.0 {
+        right_lim = lay.sub_x;
+    } else if lay.speed_w > 0.0 {
+        right_lim = lay.speed_x;
+    } else if lay.loop_w > 0.0 {
+        right_lim = lay.loop_x;
+    }
+    let avail = right_lim - 10.0 - tc_left;
+    guard avail >= 76.0 else { return; }
+    lay.tc_x = tc_left - 4.0;
+    lay.tc_y = lay.play_y;
+    lay.tc_w = hud_min_f32(128.0, avail + 4.0);
+    lay.tc_h = lay.play_h;
 }
 
 fn hud_layout_controls(lay: HudLayout&) {
@@ -291,6 +323,7 @@ fn hud_layout_controls(lay: HudLayout&) {
     }
 
     hud_layout_extra_controls(lay, row_top, row_h);
+    hud_layout_timecode_hit(lay);
 }
 
 // Computes letterboxed video bounds, floating header chrome, and responsive bottom dock for `(win_w, win_h)`.
@@ -414,6 +447,9 @@ fn hud_hit_bottom_bar(lay: const HudLayout&, px: f32, py: f32) -> HudHitAction, 
     if extra != HudHitAction.None {
         return extra, 0.0;
     }
+    if lay.tc_w > 0.0 && hud_point_in_rect(px, py, lay.tc_x, lay.tc_y, lay.tc_w, lay.tc_h) {
+        return HudHitAction.ToggleTimeMode, 0.0;
+    }
     if hud_point_in_rect(px, py, lay.fs_x, lay.fs_y, lay.fs_w, lay.fs_h) {
         return HudHitAction.ToggleFullscreen, 0.0;
     }
@@ -459,15 +495,33 @@ fn hud_append_clock_sec(total_s: i64, with_hours: bool, out: u8[>..]&) {
     hud_append_two_digits(secs, out);
 }
 
-// Formats `cur_us / dur_us` into `out` as `MM:SS / MM:SS` or `HH:MM:SS / HH:MM:SS`.
-fn hud_format_timecode(cur_us: i64, dur_us: i64, out: u8[>..]&) {
+// Formats `cur_us / dur_us` into `out` as `MM:SS / MM:SS` (clamped) or `-MM:SS / MM:SS` when `remaining`.
+fn hud_format_timecode_ex(cur_us: i64, dur_us: i64, remaining: bool, out: u8[>..]&) {
     out.clear();
-    let cur_s = if cur_us > 0 { cur_us / 1_000_000 } else { 0 };
+    let clamped_us = if dur_us > 0 && cur_us > dur_us {
+        dur_us
+    } else if cur_us > 0 {
+        cur_us
+    } else {
+        0
+    };
+    let cur_s = clamped_us / 1_000_000;
     let dur_s = if dur_us > 0 { dur_us / 1_000_000 } else { 0 };
     let use_hours = cur_s >= 3600 || dur_s >= 3600;
-    hud_append_clock_sec(cur_s, use_hours, out);
+    if remaining && dur_us > 0 {
+        let rem_s = if dur_s > cur_s { dur_s - cur_s } else { 0 };
+        out.push('-');
+        hud_append_clock_sec(rem_s, use_hours, out);
+    } else {
+        hud_append_clock_sec(cur_s, use_hours, out);
+    }
     out.append(" / ");
     hud_append_clock_sec(dur_s, use_hours, out);
+}
+
+// Formats `cur_us / dur_us` into `out` as `MM:SS / MM:SS` or `HH:MM:SS / HH:MM:SS`, clamped to `dur_us`.
+fn hud_format_timecode(cur_us: i64, dur_us: i64, out: u8[>..]&) {
+    hud_format_timecode_ex(cur_us, dur_us, false, out);
 }
 
 fn hud_codec_name(codec: kometa_tv::VideoCodec) -> const u8[:] {
@@ -911,7 +965,12 @@ fn hud_draw_top_bar(
     hud_draw_top_title_badge(dl, lay, st, info, font_ui, font_ui_bold, title);
 }
 
-fn hud_draw_paused_medallion(dl: raven::DisplayList&, icons: const HudIcons&, lay: const HudLayout&) {
+fn hud_draw_paused_medallion(
+    dl:    raven::DisplayList&,
+    icons: const HudIcons&,
+    lay:   const HudLayout&,
+    ended: bool,
+) {
     guard lay.video_w >= 96.0 && lay.video_h >= 96.0 else { return; }
     let med_x = lay.video_x + lay.video_w * 0.5 - 32.0;
     let med_y = lay.video_y + lay.video_h * 0.5 - 32.0;
@@ -921,16 +980,70 @@ fn hud_draw_paused_medallion(dl: raven::DisplayList&, icons: const HudIcons&, la
     let _ = raven::dl_push_glass(dl, med_x, med_y, 64.0, 64.0, 32.0, 0x161B2699);
     let _ = raven::dl_push_rect(dl, med_x, med_y, 64.0, 64.0, 32.0, 0x12162270);
     let _ = raven::dl_push_rect_outline(dl, med_x, med_y, 64.0, 64.0, 32.0, 1.5, 0xFFFFFF35);
-    hud_draw_icon(dl, icons, HudIconKind.Play, med_x + 18.0, med_y + 18.0, 28.0, HUD_COL_TEXT);
+    let kind = if ended { HudIconKind.Replay } else { HudIconKind.Play };
+    let ox: f32 = if ended { 18.0 } else { 18.0 };
+    hud_draw_icon(dl, icons, kind, med_x + ox, med_y + 18.0, 28.0, HUD_COL_TEXT);
 }
 
 fn hud_right_controls_left(lay: const HudLayout&) -> f32 {
     if lay.prev_w > 0.0 { return lay.prev_x; }
     if lay.next_w > 0.0 { return lay.next_x; }
+    if lay.sub_w > 0.0 { return lay.sub_x; }
     if lay.speed_w > 0.0 { return lay.speed_x; }
     if lay.loop_w > 0.0 { return lay.loop_x; }
-    if lay.sub_w > 0.0 { return lay.sub_x; }
     return lay.fs_x;
+}
+
+fn hud_vol_pct_color(st: const HudState&) -> u32 {
+    if !st.has_audio { return 0x64748BFF; }
+    if st.muted { return HUD_COL_MUTE_ACCENT; }
+    return HUD_COL_TEXT_MUTED;
+}
+
+fn hud_draw_vol_pct_label(
+    dl:        raven::DisplayList&,
+    lay:       const HudLayout&,
+    st:        const HudState&,
+    font_mono: u32,
+    cy:        f32,
+) -> f32 {
+    var pct_buf: u8[>..] = [];
+    if st.has_audio {
+        hud_format_vol_pct(st, pct_buf);
+    } else {
+        pct_buf.append("--");
+    }
+    let pct_tm = hud_measure_text(font_mono, 11.5, pct_buf[..], true);
+    let pct_x = lay.vol_x + lay.vol_w + 8.0;
+    let pct_y = cy - pct_tm.height_px * 0.5;
+    let right_lim = hud_right_controls_left(lay);
+    if pct_x + pct_tm.width_px <= right_lim - 8.0 {
+        let _ = raven::dl_push_text(dl, font_mono, 11.5, pct_x, pct_y, pct_buf[..], hud_vol_pct_color(st));
+    }
+    return pct_x + hud_max_f32(pct_tm.width_px + 14.0, 44.0);
+}
+
+fn hud_draw_vol_track(
+    dl:     raven::DisplayList&,
+    lay:    const HudLayout&,
+    st:     const HudState&,
+    active: bool,
+    cy:     f32,
+) {
+    let th: f32 = if active { 5.0 } else { 4.0 };
+    let ty = cy - th * 0.5;
+    let tr = th * 0.5;
+    let eff_vol = if st.muted { 0.0 } else { hud_clamp_f32(st.volume, 0.0, 1.0) };
+    let fill_col: u32 = if st.has_audio { HUD_COL_TRACK_FILL } else { 0x64748B88 };
+    let knob_col: u32 = if st.has_audio { HUD_COL_KNOB } else { HUD_COL_TEXT_MUTED };
+
+    let _ = raven::dl_push_rect(dl, lay.vol_x, ty, lay.vol_w, th, tr, HUD_COL_TRACK_BG);
+    let fill_w = lay.vol_w * eff_vol;
+    if fill_w > 0.5 {
+        let _ = raven::dl_push_rect(dl, lay.vol_x, ty, fill_w, th, tr, fill_col);
+    }
+    let knob_r: f32 = if active { 5.5 } else { 4.5 };
+    let _ = raven::dl_push_circle(dl, lay.vol_x + fill_w, cy, knob_r, knob_col);
 }
 
 fn hud_draw_vol_slider(
@@ -940,32 +1053,11 @@ fn hud_draw_vol_slider(
     font_mono: u32,
 ) -> f32 {
     guard lay.vol_w > 0.0 && lay.vol_h > 0.0 else { return lay.mute_x + lay.mute_w + 12.0; }
-    let active = st.dragging_vol || (st.pointer_in && st.hover_action == HudHitAction.VolumeRatio);
-    let th: f32 = if active { 5.0 } else { 4.0 };
+    let hovered = st.pointer_in && st.hover_action == HudHitAction.VolumeRatio;
+    let active = st.has_audio && (st.dragging_vol || hovered);
     let cy = lay.vol_y + lay.vol_h * 0.5;
-    let ty = cy - th * 0.5;
-    let tr = th * 0.5;
-    let eff_vol = if st.muted { 0.0 } else { hud_clamp_f32(st.volume, 0.0, 1.0) };
-
-    let _ = raven::dl_push_rect(dl, lay.vol_x, ty, lay.vol_w, th, tr, HUD_COL_TRACK_BG);
-    let fill_w = lay.vol_w * eff_vol;
-    if fill_w > 0.5 {
-        let _ = raven::dl_push_rect(dl, lay.vol_x, ty, fill_w, th, tr, HUD_COL_TRACK_FILL);
-    }
-    let knob_r: f32 = if active { 5.5 } else { 4.5 };
-    let _ = raven::dl_push_circle(dl, lay.vol_x + fill_w, cy, knob_r, HUD_COL_KNOB);
-
-    var pct_buf: u8[>..] = [];
-    hud_format_vol_pct(st, pct_buf);
-    let pct_tm = hud_measure_text(font_mono, 11.5, pct_buf[..], true);
-    let pct_x = lay.vol_x + lay.vol_w + 8.0;
-    let pct_y = cy - pct_tm.height_px * 0.5;
-    let pct_col: u32 = if st.muted { HUD_COL_MUTE_ACCENT } else { HUD_COL_TEXT_MUTED };
-    let right_lim = hud_right_controls_left(lay);
-    if pct_x + pct_tm.width_px <= right_lim - 8.0 {
-        let _ = raven::dl_push_text(dl, font_mono, 11.5, pct_x, pct_y, pct_buf[..], pct_col);
-    }
-    return pct_x + hud_max_f32(pct_tm.width_px + 14.0, 44.0);
+    hud_draw_vol_track(dl, lay, st, active, cy);
+    return hud_draw_vol_pct_label(dl, lay, st, font_mono, cy);
 }
 
 fn hud_draw_icon_btn(
@@ -1069,7 +1161,13 @@ fn hud_draw_transport_btns(dl: raven::DisplayList&, icons: const HudIcons&, lay:
     let play_r = hud_min_f32(lay.play_w, lay.play_h) * 0.5;
     let _ = raven::dl_push_rect(dl, lay.play_x, lay.play_y, lay.play_w, lay.play_h, play_r, play_bg);
     let play_isz = hud_min_f32(18.0, hud_min_f32(lay.play_w, lay.play_h) * 0.55);
-    let play_kind = if st.paused { HudIconKind.Play } else { HudIconKind.Pause };
+    let play_kind = if st.ended {
+        HudIconKind.Replay
+    } else if st.paused {
+        HudIconKind.Play
+    } else {
+        HudIconKind.Pause
+    };
     hud_draw_icon(dl, icons, play_kind, lay.play_x + (lay.play_w - play_isz) * 0.5, lay.play_y + (lay.play_h - play_isz) * 0.5, play_isz, HUD_COL_TEXT);
 
     if st.pointer_in && st.hover_action == HudHitAction.ToggleMute {
@@ -1099,13 +1197,15 @@ fn hud_draw_controls_row(
     hud_draw_extra_btns(dl, icons, lay, st, font_mono);
     let tc_x = hud_draw_vol_slider(dl, lay, st, font_mono);
     var tc: u8[>..] = [];
-    hud_format_timecode(st.pos_us, st.duration_us, tc);
+    hud_format_timecode_ex(st.pos_us, st.duration_us, st.show_remaining, tc);
     let font_sz = hud_clamp_f32(lay.play_h * 0.36, 10.5, 13.0);
     let tc_tm = hud_measure_text(font_mono, font_sz, tc[..], true);
     let right_lim = hud_right_controls_left(lay);
     if tc_x + tc_tm.width_px <= right_lim - 10.0 {
         let cy = lay.play_y + lay.play_h * 0.5;
-        let _ = raven::dl_push_text(dl, font_mono, font_sz, tc_x, cy - tc_tm.height_px * 0.5, tc[..], 0xE2E8F0FF);
+        let tc_hov = st.pointer_in && st.hover_action == HudHitAction.ToggleTimeMode;
+        let tc_col: u32 = if tc_hov { HUD_COL_TEXT } else { 0xE2E8F0FF };
+        let _ = raven::dl_push_text(dl, font_mono, font_sz, tc_x, cy - tc_tm.height_px * 0.5, tc[..], tc_col);
     }
 }
 
@@ -1455,7 +1555,38 @@ fn hud_draw_stats_overlay(
     let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 81.0, r_pos[..], HUD_COL_TEXT_MUTED);
 }
 
-// Emits backdrop, video quad, letterbox hairline, scrims, floating header, bottom dock, subtitles, OSD, and stats into `dl`.
+fn hud_draw_help_overlay(
+    dl:        raven::DisplayList&,
+    st:        const HudState&,
+    font_ui:   u32,
+    font_mono: u32,
+) {
+    guard st.show_help else { return; }
+    guard st.win_w >= 260.0 && st.win_h >= 200.0 else { return; }
+    let card_w = hud_min_f32(430.0, hud_max_f32(st.win_w - 32.0, 220.0));
+    let card_h = hud_min_f32(210.0, hud_max_f32(st.win_h - 32.0, 140.0));
+    let card_x = (st.win_w - card_w) * 0.5;
+    let card_y = (st.win_h - card_h) * 0.5;
+
+    let _ = raven::dl_push_shadow(dl, card_x, card_y + 4.0, card_w, card_h, 12.0, 20.0, 0x00000090);
+    let _ = raven::dl_push_glass(dl, card_x, card_y, card_w, card_h, 12.0, 0x161B26CC);
+    let _ = raven::dl_push_rect(dl, card_x, card_y, card_w, card_h, 12.0, 0x0D111AE0);
+    let _ = raven::dl_push_rect_outline(dl, card_x, card_y, card_w, card_h, 12.0, 1.0, 0xFFFFFF2A);
+
+    let tx = card_x + 16.0;
+    let _ = raven::dl_push_text(dl, font_ui, 13.0, tx, card_y + 12.0, "Shortcuts (H / F1)", HUD_COL_TRACK_FILL);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 36.0, "Space / K     Play, Pause, or Replay", HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 54.0, "Left / Right  Seek -/+5s (Shift 1s, Ctrl 30s)", HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 72.0, "J / L / 0-9   Seek -/+10s or jump 0..90%", HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 90.0, "[ / ] / Bksp  Speed down/up or reset 1.0x", HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 108.0, ". / ,         Step forward / back 1 frame", HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 126.0, "R / M / V     Loop / Mute / Subtitles", HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 144.0, "N / P         Next / Previous track | Ctrl+V", HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 162.0, "I / Shift+S   Stats / Save BMP screenshot", HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, card_y + 180.0, "F / DblClick  Fullscreen | Esc / Q Quit", HUD_COL_TEXT_MUTED);
+}
+
+// Emits backdrop, video quad, letterbox hairline, scrims, floating header, bottom dock, subtitles, OSD, stats, and help into `dl`.
 fn hud_render(
     dl:           raven::DisplayList&,
     tex_id:       u32,
@@ -1478,8 +1609,8 @@ fn hud_render(
     let vis = hud_is_visible(st) && lay.bar_w > 0.0 && lay.bar_h > 0.0;
     if vis {
         hud_draw_scrims(dl, win_w, win_h);
-        if st.paused && !st.video_error {
-            hud_draw_paused_medallion(dl, icons, lay);
+        if (st.paused || st.ended) && !st.video_error {
+            hud_draw_paused_medallion(dl, icons, lay, st.ended);
         }
         hud_draw_top_bar(dl, icons, lay, st, info, font_ui, font_ui_bold, title);
         hud_draw_bar_chrome(dl, lay);
@@ -1489,4 +1620,5 @@ fn hud_render(
     hud_draw_subtitles(dl, lay, st, vis, font_ui, sub_text);
     hud_draw_osd_toast(dl, lay, st, vis, font_ui);
     hud_draw_stats_overlay(dl, lay, st, info, vis, font_ui, font_mono);
+    hud_draw_help_overlay(dl, st, font_ui, font_mono);
 }
