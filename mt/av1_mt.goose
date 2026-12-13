@@ -173,7 +173,7 @@ fn mt_pack_u8_rect(src: const u8[:], base: i64, stride: i64, x0: i64, y0: i64, w
     for r in 0..h {
         let srow = base + (y0 + r) * stride + x0;
         let drow = r * w;
-        for c in 0..w { out[drow + c] = src[srow + c]; }
+        out[drow..drow + w].move_from(src[srow..srow + w]);
     }
     return copy(out);
 }
@@ -188,7 +188,7 @@ fn mt_pack_u16_rect(src: const u16[:], base: i64, stride: i64, x0: i64, y0: i64,
     for r in 0..h {
         let srow = base + (y0 + r) * stride + x0;
         let drow = r * w;
-        for c in 0..w { out[drow + c] = src[srow + c]; }
+        out[drow..drow + w].move_from(src[srow..srow + w]);
     }
     return copy(out);
 }
@@ -199,7 +199,7 @@ fn mt_unpack_u8_rect(dst: u8[:], base: i64, stride: i64, x0: i64, y0: i64, w: i6
     for r in 0..h {
         let drow = base + (y0 + r) * stride + x0;
         let srow = src_off + r * w;
-        for c in 0..w { dst[drow + c] = src[srow + c]; }
+        dst[drow..drow + w].move_from(src[srow..srow + w]);
     }
 }
 
@@ -209,7 +209,7 @@ fn mt_unpack_u16_rect(dst: u16[:], base: i64, stride: i64, x0: i64, y0: i64, w: 
     for r in 0..h {
         let drow = base + (y0 + r) * stride + x0;
         let srow = src_off + r * w;
-        for c in 0..w { dst[drow + c] = src[srow + c]; }
+        dst[drow..drow + w].move_from(src[srow..srow + w]);
     }
 }
 
@@ -254,7 +254,7 @@ fn mt_append_u8_rect(out: u8[>..]&, src: const u8[:], base: i64, stride: i64, w:
     for r in 0..h {
         let srow = base + r * stride;
         let drow = off + r * w;
-        for c in 0..w { out[drow + c] = src[srow + c]; }
+        out[drow..drow + w].move_from(src[srow..srow + w]);
     }
     return off;
 }
@@ -267,7 +267,7 @@ fn mt_append_u16_rect(out: u16[>..]&, src: const u16[:], base: i64, stride: i64,
     for r in 0..h {
         let srow = base + r * stride;
         let drow = off + r * w;
-        for c in 0..w { out[drow + c] = src[srow + c]; }
+        out[drow..drow + w].move_from(src[srow..srow + w]);
     }
     return off;
 }
@@ -371,23 +371,13 @@ fn mt_make_tile_job(
     seq_gen: i64,
 ) -> Av1MtTileJob {
     var ts = w.ts[tidx];
-    let tbytes = mt_copy_u8_arr(pkt[ts.data_start..ts.data_end]);
+    let tile_len = ts.data_end - ts.data_start;
     let no_u8: u8[] = [];
-    let prev_seg = if w.prev_seg.len > 0 { mt_copy_u8_arr(w.prev_seg[..]) } else { copy(no_u8) };
-    let cur_seg = if w.cur_seg.len > 0 { mt_copy_u8_arr(w.cur_seg[..]) } else { copy(no_u8) };
-    let rmeta = mt_copy_ref_meta(pack.ref_meta[..]);
-    let ry8 = mt_copy_u8_arr(pack.ref_y8[..]);
-    let ru8 = mt_copy_u8_arr(pack.ref_u8[..]);
-    let rv8 = mt_copy_u8_arr(pack.ref_v8[..]);
-    let ry16 = mt_copy_u16_arr(pack.ref_y16[..]);
-    let ru16 = mt_copy_u16_arr(pack.ref_u16[..]);
-    let rv16 = mt_copy_u16_arr(pack.ref_v16[..]);
-    let rps = mt_copy_i32_arr(pack.rp_slot_idx[..]);
-    let rpb = mt_copy_tmv_arr(pack.rp_blocks[..]);
     ts.data_start = 0;
-    ts.data_end = tbytes.len;
+    ts.data_end = tile_len;
     var job = Av1MtTileJob {
-        quit:         false, seq_gen: seq_gen, tidx: tidx, dec: dec, ts: ts, tile_bytes: copy(tbytes),
+        quit:         false, seq_gen: seq_gen, tidx: tidx, dec: dec, ts: ts,
+        tile_bytes:   mt_copy_u8_arr(pkt[(w.ts[tidx].data_start)..(w.ts[tidx].data_end)]),
         cur_slot:     w.cur_slot, sr_slot: w.sr_slot, y_stride: w.y_stride, uv_stride: w.uv_stride,
         slot_cap_y:   w.slot_cap_y, slot_cap_uv: w.slot_cap_uv, restore_planes: w.restore_planes,
         lf_sharpness: w.lf_sharpness, lf_lut: w.lf_lut, lflvl_frame: w.lflvl_frame,
@@ -395,10 +385,17 @@ fn mt_make_tile_job(
         ref_scale_x:  w.ref_scale_x, ref_step_x: w.ref_step_x,
         ref_scale_y:  w.ref_scale_y, ref_step_y: w.ref_step_y,
         ref_poc:      w.ref_poc, ref_slot: w.ref_slot, in_cdf: w.in_cdf,
-        prev_seg:     copy(prev_seg), cur_seg: copy(cur_seg),
-        ref_meta:     copy(rmeta), ref_y8: copy(ry8), ref_u8: copy(ru8), ref_v8: copy(rv8),
-        ref_y16:      copy(ry16), ref_u16: copy(ru16), ref_v16: copy(rv16),
-        rp_slots:     copy(rps), rp_blocks: copy(rpb),
+        prev_seg:     if w.prev_seg.len > 0 { mt_copy_u8_arr(w.prev_seg[..]) } else { copy(no_u8) },
+        cur_seg:      if w.cur_seg.len > 0 { mt_copy_u8_arr(w.cur_seg[..]) } else { copy(no_u8) },
+        ref_meta:     mt_copy_ref_meta(pack.ref_meta[..]),
+        ref_y8:       mt_copy_u8_arr(pack.ref_y8[..]),
+        ref_u8:       mt_copy_u8_arr(pack.ref_u8[..]),
+        ref_v8:       mt_copy_u8_arr(pack.ref_v8[..]),
+        ref_y16:      mt_copy_u16_arr(pack.ref_y16[..]),
+        ref_u16:      mt_copy_u16_arr(pack.ref_u16[..]),
+        ref_v16:      mt_copy_u16_arr(pack.ref_v16[..]),
+        rp_slots:     mt_copy_i32_arr(pack.rp_slot_idx[..]),
+        rp_blocks:    mt_copy_tmv_arr(pack.rp_blocks[..]),
     };
     mt_init_job_rf(job, rf);
     return job;
@@ -987,6 +984,9 @@ fn mt_run_tile_frame(
 }
 
 // Decodes one AV1 temporal unit packet using parallel tile workers when a frame has >1 tile and `pool.num_workers > 1`.
+// Integration note: `kometa_av::AvSession` currently invokes `s.dec.decode_packet` internally inside its Sans-IO demux loop;
+// wiring `Av1MtPool` into `app/main.goose::video_worker` cleanly only requires `AvSession` / `VideoDecoder` to accept an optional
+// AV1 packet decode hook or `Av1MtPool` handle without duplicating container demuxing in `app/`.
 fn av1_mt_decode_packet(
     pool: Av1MtPool&,
     dec:  kometa_video::Av1Decoder&,

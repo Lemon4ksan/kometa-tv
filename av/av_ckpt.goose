@@ -476,6 +476,25 @@ fn ckpt_store_pick_victim(
     return victim;
 }
 
+fn ckpt_collect_slot(
+    slot:       const SeekCkpt&,
+    ck:         const SeekCkpt&,
+    i:          i64,
+    keep:       bool[CKPT_STORE_MAX_SLOTS]&,
+    last_uses:  i64[CKPT_STORE_MAX_SLOTS]&,
+    slot_bytes: i64[CKPT_STORE_MAX_SLOTS]&,
+    kept_cnt:   i64&,
+    kept_bytes: i64&,
+) {
+    if i < CKPT_STORE_MAX_SLOTS && slot.valid && !(slot.kidx == ck.kidx && slot.mp4_pos == ck.mp4_pos) {
+        keep[i] = true;
+        last_uses[i] = slot.last_use;
+        slot_bytes[i] = slot.byte_size;
+        kept_cnt += 1;
+        kept_bytes += slot.byte_size;
+    }
+}
+
 fn ckpt_store_collect_kept(
     st:         const SeekCkptStore&,
     ck:         const SeekCkpt&,
@@ -487,13 +506,7 @@ fn ckpt_store_collect_kept(
     var kept_cnt: i64 = 0;
     kept_bytes = 0;
     for slot, i in st.slots {
-        if i < CKPT_STORE_MAX_SLOTS && slot.valid && !(slot.kidx == ck.kidx && slot.mp4_pos == ck.mp4_pos) {
-            keep[i] = true;
-            last_uses[i] = slot.last_use;
-            slot_bytes[i] = slot.byte_size;
-            kept_cnt += 1;
-            kept_bytes += slot.byte_size;
-        }
+        ckpt_collect_slot(slot, ck, i, keep, last_uses, slot_bytes, kept_cnt, kept_bytes);
     }
     return kept_cnt;
 }
@@ -522,6 +535,10 @@ fn ckpt_store_plan_evict(
     return false;
 }
 
+fn ckpt_push_kept_slot(next: SeekCkpt[>..]&, slot: const SeekCkpt&) {
+    next.push(copy(slot));
+}
+
 // Inserts or refreshes `ck` in `st`, evicting least-recently-used entries to stay within limits and budget.
 fn ckpt_store_put(st: SeekCkptStore&, ck: const SeekCkpt&) {
     guard ck.valid && ck.kidx >= 0 && ck.byte_size > 0 && ck.byte_size <= CKPT_STORE_BYTE_BUDGET else {
@@ -538,7 +555,7 @@ fn ckpt_store_put(st: SeekCkptStore&, ck: const SeekCkpt&) {
     }
     var next: SeekCkpt[>..] = [];
     for slot, i in st.slots {
-        if i < CKPT_STORE_MAX_SLOTS && keep[i] { next.push(copy(slot)); }
+        if i < CKPT_STORE_MAX_SLOTS && keep[i] { ckpt_push_kept_slot(next, slot); }
     }
     st.use_tick += 1;
     let added .= next.push(copy(ck));
@@ -552,30 +569,50 @@ fn ckpt_matches_seek(ck: const SeekCkpt&, kidx: i64, target_us: i64) -> bool {
         ck.min_future_pts_us >= ck.max_coded_pts_us;
 }
 
+fn ckpt_consider_slot(
+    ck:        const SeekCkpt&,
+    i:         i64,
+    kidx:      i64,
+    target_us: i64,
+    best_idx:  i64&,
+    best_pos:  i64&,
+) {
+    if ckpt_matches_seek(ck, kidx, target_us) {
+        if best_idx < 0 || ck.mp4_pos > best_pos {
+            best_idx = i;
+            best_pos = ck.mp4_pos;
+        }
+    }
+}
+
+fn ckpt_set_last_use(ck: SeekCkpt&, tick: i64) {
+    ck.last_use = tick;
+}
+
 // Returns the slot index of the furthest valid checkpoint in `kidx` safe for `target_us`, or `-1`.
 fn ckpt_store_find_best(st: SeekCkptStore&, kidx: i64, target_us: i64) -> i64 {
     guard kidx >= 0 else { return -1; }
     var best_idx: i64 = -1;
     var best_pos: i64 = -1;
     for ck, i in st.slots {
-        if ckpt_matches_seek(ck, kidx, target_us) {
-            if best_idx < 0 || ck.mp4_pos > best_pos {
-                best_idx = i;
-                best_pos = ck.mp4_pos;
-            }
-        }
+        ckpt_consider_slot(ck, i, kidx, target_us, best_idx, best_pos);
     }
     if best_idx >= 0 {
         st.use_tick += 1;
         let tick = st.use_tick;
         for ck, i in st.slots {
             if i == best_idx {
-                ck.last_use = tick;
+                ckpt_set_last_use(ck, tick);
                 break;
             }
         }
     }
     return best_idx;
+}
+
+fn ckpt_copy_if_valid(ck: const SeekCkpt&) -> SeekCkpt, bool {
+    let ok = ck.valid;
+    return copy(ck), ok;
 }
 
 // Returns a copy of slot `slot_idx` and `true` if valid, or `(default, false)`.
@@ -584,10 +621,7 @@ fn ckpt_store_get(st: const SeekCkptStore&, slot_idx: i64) -> SeekCkpt, bool {
         return SeekCkpt { .. }, false;
     }
     for ck, i in st.slots {
-        if i == slot_idx {
-            let ok = ck.valid;
-            return copy(ck), ok;
-        }
+        if i == slot_idx { return ckpt_copy_if_valid(ck); }
     }
     return SeekCkpt { .. }, false;
 }

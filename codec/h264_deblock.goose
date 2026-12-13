@@ -29,7 +29,7 @@ fn h264_abs_diff_u8(a: u8, b: u8) -> i32 {
     return iabs(ai - bi);
 }
 
-inline fn h264_deblock_delta_p0q0(p1: i32, p0: i32, q0: i32, q1: i32, tc: i32) -> u8, u8 {
+fn h264_deblock_delta_p0q0(p1: i32, p0: i32, q0: i32, q1: i32, tc: i32) -> u8, u8 {
     let delta = iclip((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tc, tc);
     return clamp_u8(p0 + delta), clamp_u8(q0 - delta);
 }
@@ -75,7 +75,7 @@ inline fn h264_deblock_strong_chroma_px(v1_u: u8, v0_u: u8, o1_u: u8) -> u8 {
     return ((2 * v1 + v0 + o1 + 2) >> 2) as! u8;
 }
 
-inline fn h264_deblock_chroma_tap(p1_u: u8, p0_u: u8, q0_u: u8, q1_u: u8, tc0: i32, is_strong: bool) -> u8, u8 {
+fn h264_deblock_chroma_tap(p1_u: u8, p0_u: u8, q0_u: u8, q1_u: u8, tc0: i32, is_strong: bool) -> u8, u8 {
     if is_strong {
         return h264_deblock_strong_chroma_px(p1_u, p0_u, q1_u), h264_deblock_strong_chroma_px(q1_u, q0_u, p1_u);
     }

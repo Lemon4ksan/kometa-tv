@@ -44,12 +44,21 @@ fn av1_br_read_bit(br: Av1BitReader&, src: const u8[:]) -> u32 {
     return ((src[byte_idx] as! u32) >> shift) & 1;
 }
 
-fn av1_br_read_bits(br: Av1BitReader&, src: const u8[:], n: i64) -> u64 {
-    var acc: u64 = 0;
+fn av1_br_read_bits_u32(br: Av1BitReader&, src: const u8[:], n: i64) -> u32 {
+    var acc: u32 = 0;
     for _ in n {
         acc = (acc << 1) | av1_br_read_bit(br, src);
     }
     return acc;
+}
+
+fn av1_br_read_bits(br: Av1BitReader&, src: const u8[:], n: i64) -> u64 {
+    if n <= 32 {
+        return av1_br_read_bits_u32(br, src, n);
+    }
+    let hi = av1_br_read_bits_u32(br, src, n - 32) as! u64;
+    let lo = av1_br_read_bits_u32(br, src, 32) as! u64;
+    return (hi << 32) | lo;
 }
 
 fn av1_br_read_su(br: Av1BitReader&, src: const u8[:], n: i64) -> i64 {
@@ -83,24 +92,51 @@ fn av1_br_read_ns(br: Av1BitReader&, src: const u8[:], n: u64) -> u64 {
     return (v << 1) - m + extra;
 }
 
+fn av1_br_read_ns_i64(br: Av1BitReader&, src: const u8[:], n: i64) -> i64 {
+    if n <= 1 { return 0; }
+    let w = floor_log2_u64(n as! u64) + 1;
+    let m = (1 << w) - n;
+    let v = av1_br_read_bits_u32(br, src, w - 1) as! i64;
+    if v < m { return v; }
+    let extra = av1_br_read_bit(br, src) as! i64;
+    return (v << 1) - m + extra;
+}
+
 fn av1_br_read_le(br: Av1BitReader&, src: const u8[:], n_bytes: i64) -> u64 {
-    var val: u64 = 0;
+    var lo: u32 = 0;
+    var hi: u32 = 0;
     for i in n_bytes {
-        let b = av1_br_read_bits(br, src, 8);
-        val |= b << ((i * 8) as! u64);
+        let b = av1_br_read_bits_u32(br, src, 8);
+        if i < 4 {
+            lo |= b << ((i * 8) as! u32);
+        } else if i < 8 {
+            hi |= b << (((i - 4) * 8) as! u32);
+        }
     }
-    return val;
+    return ((hi as! u64) << 32) | lo;
+}
+
+fn av1_leb128_step(i: i64, b: u32, value: u32&, overflow: bool&) {
+    if i < 4 {
+        value |= (b & 0x7f) << ((i * 7) as! u32);
+    } else if i == 4 {
+        value |= (b & 0x0f) << 28;
+        if (b & 0x70) != 0 { overflow = true; }
+    } else if (b & 0x7f) != 0 {
+        overflow = true;
+    }
 }
 
 fn av1_read_leb128(src: const u8[:], pos: i64&) -> u64, bool {
-    var value: u64 = 0;
+    var value:    u32  = 0;
+    var overflow: bool = false;
     for i in 8 {
         if pos < 0 || pos >= src.len { return 0, false; }
-        let b = src[pos] as! u64;
+        let b = src[pos] as! u32;
         pos += 1;
-        value |= (b & 0x7f) << ((i * 7) as! u64);
+        av1_leb128_step(i, b, value, overflow);
         if (b & 0x80) == 0 {
-            if value > 0xFFFFFFFF { return 0, false; }
+            if overflow { return 0, false; }
             return value, true;
         }
     }
@@ -122,17 +158,19 @@ fn av1_subexp_recenter_u(ref: u64, n: u64, v: u64) -> u64 {
 }
 
 fn av1_br_read_subexp_u(br: Av1BitReader&, src: const u8[:], ref: u64, n: u64) -> u64 {
-    var v:    u64 = 0;
-    var step: u64 = 8;
+    guard n <= 0x3FFFFFFF_FFFFFFFF else { return 0; }
+    let n_i = n as! i64;
+    var v:    i64 = 0;
+    var step: i64 = 8;
     var b:    i64 = 3;
     while !br.overread {
         let thr = step * 3;
-        if n < v + thr {
-            v += av1_br_read_ns(br, src, n - v + 1);
+        if n_i < v + thr {
+            v += av1_br_read_ns_i64(br, src, n_i - v + 1);
             break;
         }
         if av1_br_read_bit(br, src) == 0 {
-            v += av1_br_read_bits(br, src, b);
+            v += av1_br_read_bits_u32(br, src, b);
             break;
         }
         let prev_v = v;
@@ -142,7 +180,7 @@ fn av1_br_read_subexp_u(br: Av1BitReader&, src: const u8[:], ref: u64, n: u64) -
             b += 1;
         }
     }
-    return av1_subexp_recenter_u(ref, n, v);
+    return av1_subexp_recenter_u(ref, n, v as! u64);
 }
 
 fn av1_br_read_subexp(br: Av1BitReader&, src: const u8[:], ref: i64, n_bits: i64) -> i32 {
@@ -161,25 +199,39 @@ struct Av1MsacDecoder {
     allow_update_cdf: bool = true,
 }
 
+fn av1_msac_refill_eof(hi: u32&, lo: u32&, fill_bits: i32) {
+    if fill_bits >= 64 {
+        hi = 0xFFFFFFFF;
+        lo = 0xFFFFFFFF;
+    } else if fill_bits >= 32 {
+        lo = 0xFFFFFFFF;
+        let rem = fill_bits - 32;
+        if rem > 0 { hi |= ((1 as! u32) << (rem as! u32)) - 1; }
+    } else if fill_bits > 0 {
+        lo |= ((1 as! u32) << (fill_bits as! u32)) - 1;
+    }
+}
+
 fn av1_msac_refill(d: Av1MsacDecoder&, src: const u8[:]) {
-    var c: i32 = 64 - d.cnt - 24;
-    var dif = d.dif;
+    var c:  i32 = 64 - d.cnt - 24;
+    var hi: u32 = (d.dif >> 32) as! u32;
+    var lo: u32 = (d.dif & 0xFFFFFFFF) as! u32;
     while c >= 0 {
         if d.pos >= src.len {
-            let fill_bits = c + 8;
-            if fill_bits >= 64 {
-                dif = 0xFFFFFFFFFFFFFFFF;
-            } else if fill_bits > 0 {
-                dif |= ((1 as! u64) << (fill_bits as! u64)) - 1;
-            }
+            av1_msac_refill_eof(hi, lo, c + 8);
             break;
         }
-        let b = (src[d.pos] ^ 0xff) as! u64;
+        let b = (src[d.pos] ^ 0xff) as! u32;
         d.pos += 1;
-        dif |= b << (c as! u64);
+        if c >= 32 {
+            if c < 64 { hi |= b << ((c - 32) as! u32); }
+        } else {
+            lo |= b << (c as! u32);
+            if c > 24 { hi |= b >> ((32 - c) as! u32); }
+        }
         c -= 8;
     }
-    d.dif = dif;
+    d.dif = ((hi as! u64) << 32) | lo;
     d.cnt = 64 - c - 24;
 }
 

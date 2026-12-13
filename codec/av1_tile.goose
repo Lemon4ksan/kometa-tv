@@ -260,19 +260,22 @@ fn av1_find_matching_top(
         if aw4 - off > bw4 { has_tr = false; }
         return false;
     }
-    var mask: u64 = 1 << (aw4 as! u32);
+    var m0: u32 = 0;
     var x = aw4;
-    while x < w4 {
+    let lim = imin(w4, 32);
+    while x < lim {
         let r2 = rf.r[top_row + w.bx + x];
         if av1_ref_matches(r2, ref_i) {
-            masks[0] |= mask;
+            m0 |= (1 as! u32) << (x as! u32);
             count += 1;
-            if count >= 8 { return true; }
+            if count >= 8 {
+                masks[0] |= m0;
+                return true;
+            }
         }
-        aw4 = AV1_BLOCK_DIMS[(r2.bs as! i32) * 4];
-        mask <<= (aw4 as! u32);
-        x += aw4;
+        x += AV1_BLOCK_DIMS[(r2.bs as! i32) * 4];
     }
+    masks[0] |= m0;
     return false;
 }
 
@@ -297,19 +300,22 @@ fn av1_find_matching_left(
         if (w.by & (lh4 - 1)) != 0 { has_tl = false; }
         return false;
     }
-    var mask: u64 = 1 << (lh4 as! u32);
+    var m1: u32 = 0;
     var y = lh4;
-    while y < h4 {
+    let lim = imin(h4, 32);
+    while y < lim {
         let r2 = rf.r[w.rt.r_off[by_base + y] + w.bx - 1];
         if av1_ref_matches(r2, ref_i) {
-            masks[1] |= mask;
+            m1 |= (1 as! u32) << (y as! u32);
             count += 1;
-            if count >= 8 { return true; }
+            if count >= 8 {
+                masks[1] |= m1;
+                return true;
+            }
         }
-        lh4 = AV1_BLOCK_DIMS[(r2.bs as! i32) * 4 + 1];
-        mask <<= (lh4 as! u32);
-        y += lh4;
+        y += AV1_BLOCK_DIMS[(r2.bs as! i32) * 4 + 1];
     }
+    masks[1] |= m1;
     return false;
 }
 

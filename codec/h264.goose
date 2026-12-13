@@ -246,6 +246,26 @@ fn h264_set_avcc_extradata(dec: H264Decoder&, extra: const u8[:]) -> VideoError 
     return h264_parse_avcc_seq(dec, extra, pos, num_pps);
 }
 
+fn h264_nal_slice(buf: const u8[:], start: i64, nlen: i64) -> const u8[:], bool {
+    guard start >= 0 && start <= buf.len else { return buf[0..0], false; }
+    let tail = buf[start..];
+    guard nlen >= 0 && nlen <= tail.len else { return buf[0..0], false; }
+    return tail[..nlen], true;
+}
+
+fn h264_step_ps_nal(dec: H264Decoder&, extra: const u8[:], pos: i64&) -> bool, VideoError {
+    if pos >= extra.len { return true, VideoError.Ok; }
+    let prev_pos = pos;
+    let start, nlen, has = h264_next_annexb_nal(extra, pos);
+    if has {
+        let nal, ok_span = h264_nal_slice(extra, start, nlen);
+        if !ok_span { return true, VideoError.InvalidHeader; }
+        let err = h264_store_ps_nal(dec, nal);
+        if !ok(err) { return true, err; }
+    }
+    return pos <= prev_pos, VideoError.Ok;
+}
+
 // Parses MP4 `avcC` decoder configuration or Annex-B parameter set NAL stream.
 fn h264_set_extradata(dec: H264Decoder&, extra: const u8[:]) -> VideoError {
     h264_ensure_tables(dec);
@@ -254,15 +274,10 @@ fn h264_set_extradata(dec: H264Decoder&, extra: const u8[:]) -> VideoError {
 
     dec.avcc_mode = false;
     var pos: i64 = 0;
-    while pos < extra.len {
-        let start, nlen, has = h264_next_annexb_nal(extra, pos);
-        if has {
-            guard start >= 0 && start <= extra.len else { return VideoError.InvalidHeader; }
-            let tail = extra[start..];
-            guard nlen >= 0 && nlen <= tail.len else { return VideoError.InvalidHeader; }
-            let err = h264_store_ps_nal(dec, tail[..nlen]);
-            if !ok(err) { return err; }
-        }
+    for _ in 0..extra.len {
+        let stop, err = h264_step_ps_nal(dec, extra, pos);
+        if !ok(err) { return err; }
+        if stop { break; }
     }
     return VideoError.Ok;
 }
@@ -364,6 +379,25 @@ fn h264_next_pkt_nal(dec: const H264Decoder&, pkt: const u8[:], pos: i64&) -> i6
     return h264_next_annexb_nal(pkt, pos);
 }
 
+fn h264_step_pkt_nal(
+    dec: H264Decoder&,
+    dpb: H264Dpb&,
+    ctx: H264FrameCtx&,
+    pkt: const u8[:],
+    pos: i64&,
+) -> bool, VideoError {
+    if pos >= pkt.len { return true, VideoError.Ok; }
+    let prev_pos = pos;
+    let start, nlen, has = h264_next_pkt_nal(dec, pkt, pos);
+    if has {
+        let nal, ok_span = h264_nal_slice(pkt, start, nlen);
+        if !ok_span { return true, VideoError.CorruptedBitstream; }
+        let err = h264_decode_nal_unit(dec, dpb, ctx, nal);
+        if !ok(err) { return true, err; }
+    }
+    return pos <= prev_pos, VideoError.Ok;
+}
+
 // Decodes one H.264 access unit packet (Annex-B or AVCC depending on `dec.avcc_mode`).
 fn h264_decode_packet(
     dec:       H264Decoder&,
@@ -376,17 +410,10 @@ fn h264_decode_packet(
     h264_ensure_tables(dec);
     got_frame = false;
     var pos: i64 = 0;
-    while pos < pkt.len {
-        let prev_pos = pos;
-        let start, nlen, has = h264_next_pkt_nal(dec, pkt, pos);
-        if has {
-            guard start >= 0 && start <= pkt.len else { return VideoError.CorruptedBitstream; }
-            let tail = pkt[start..];
-            guard nlen >= 0 && nlen <= tail.len else { return VideoError.CorruptedBitstream; }
-            let err = h264_decode_nal_unit(dec, dpb, ctx, tail[..nlen]);
-            if !ok(err) { return err; }
-        }
-        if pos <= prev_pos { break; }
+    for _ in 0..pkt.len {
+        let stop, err = h264_step_pkt_nal(dec, dpb, ctx, pkt, pos);
+        if !ok(err) { return err; }
+        if stop { break; }
     }
     if dec.in_frame && dec.mbs_done >= ctx.mb_w * ctx.mb_h {
         return h264_finish_frame(dec, dpb, ctx, out, got_frame);

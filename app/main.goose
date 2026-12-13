@@ -88,10 +88,12 @@ root struct PlayerState {
     tex_id:                 u32                           = 0,
     tex_w:                  i32                           = 0,
     tex_h:                  i32                           = 0,
-    shot_rgba:              u8[>..]                       = [],
+    frame_buf0:             u8[>..]                       = [],
+    frame_buf1:             u8[>..]                       = [],
     rot_rgba:               u8[>..]                       = [],
-    shot_w:                 i32                           = 0,
-    shot_h:                 i32                           = 0,
+    front_idx:              i32                           = 0,
+    front_w:                i32                           = 0,
+    front_h:                i32                           = 0,
     font_ui:                u32                           = 0,
     font_ui_bold:           u32                           = 0,
     font_mono:              u32                           = 0,
@@ -424,24 +426,45 @@ fn upload_display_texture(st: PlayerState&, rgba: const u8[:], w: i32, h: i32) {
     }
 }
 
-fn save_shot_frame(st: PlayerState&, rgba: const u8[:], w: i32, h: i32) {
-    let need = rgba.len;
-    guard w > 0 && h > 0 && need > 0 else { return; }
-    st.shot_rgba.resize(need, 0);
-    guard st.shot_rgba.len >= need else { return; }
-    kometa_av::copy_bytes_range(st.shot_rgba[..], 0, rgba);
-    st.shot_w = w;
-    st.shot_h = h;
+fn write_frame_buf(buf: u8[>..]&, rgba: const u8[:], need: i64) -> bool {
+    guard need > 0 && rgba.len >= need else { return false; }
+    buf.resize(need, 0);
+    guard buf.len >= need else { return false; }
+    kometa_av::copy_bytes_range(buf[..], 0, rgba[0..need]);
+    return true;
 }
 
-fn upload_rgba_pixels(st: PlayerState&, rgba: const u8[:], w: i32, h: i32) {
+fn write_frame_slot(st: PlayerState&, slot_idx: i32, rgba: const u8[:], need: i64) -> bool {
+    if slot_idx == 0 {
+        return write_frame_buf(st.frame_buf0, rgba, need);
+    }
+    return write_frame_buf(st.frame_buf1, rgba, need);
+}
+
+fn upload_front_texture(st: PlayerState&) {
+    guard st.front_w > 0 && st.front_h > 0 && st.front_w <= 8192 && st.front_h <= 8192 else { return; }
+    let w64: i64 = st.front_w;
+    let h64: i64 = st.front_h;
+    let need = w64 * h64 * 4;
+    if st.front_idx == 0 {
+        guard st.frame_buf0.len >= need else { return; }
+        upload_display_texture(st, st.frame_buf0[0..need], st.front_w, st.front_h);
+    } else {
+        guard st.frame_buf1.len >= need else { return; }
+        upload_display_texture(st, st.frame_buf1[0..need], st.front_w, st.front_h);
+    }
+}
+
+fn present_direct_rgba(st: PlayerState&, rgba: const u8[:], w: i32, h: i32) {
     guard w > 0 && h > 0 && w <= 8192 && h <= 8192 else { return; }
     let w64: i64 = w;
     let h64: i64 = h;
     let need = w64 * h64 * 4;
     guard need > 0 && rgba.len >= need else { return; }
-    save_shot_frame(st, rgba[0..need], w, h);
-    upload_display_texture(st, rgba[0..need], w, h);
+    guard write_frame_slot(st, st.front_idx, rgba, need) else { return; }
+    st.front_w = w;
+    st.front_h = h;
+    upload_front_texture(st);
 }
 
 fn bmp_push_le16(out: u8[>..]&, v: i32) {
@@ -524,17 +547,26 @@ fn build_screenshot_path(media_path: const u8[:], pos_us: i64, out: u8[>..]&) {
     out.append(s[..]);
 }
 
+fn front_frame_slice(st: const PlayerState&) -> const u8[:], bool {
+    let w64: i64 = st.front_w;
+    let h64: i64 = st.front_h;
+    let need = w64 * h64 * 4;
+    if st.front_idx == 0 {
+        return st.frame_buf0[..], w64 > 0 && h64 > 0 && st.frame_buf0.len >= need;
+    }
+    return st.frame_buf1[..], w64 > 0 && h64 > 0 && st.frame_buf1.len >= need;
+}
+
 fn take_screenshot(st: PlayerState&, path: const u8[:], now_us: i64) {
-    let w64: i64 = st.shot_w;
-    let h64: i64 = st.shot_h;
-    guard w64 > 0 && h64 > 0 && st.shot_rgba.len >= w64 * h64 * 4 else {
+    let rgba, has_frame = front_frame_slice(st);
+    guard has_frame else {
         kometa_tv_ui::hud_set_osd(st.hud_st, "No frame", now_us);
         return;
     }
     var out_path: u8[>..] = [];
     build_screenshot_path(path, st.hud_st.pos_us, out_path);
     var bmp: u8[>..] = [];
-    guard encode_rgba_bmp(st.shot_rgba[..], st.shot_w, st.shot_h, bmp) else {
+    guard encode_rgba_bmp(rgba, st.front_w, st.front_h, bmp) else {
         kometa_tv_ui::hud_set_osd(st.hud_st, "Screenshot failed", now_us);
         return;
     }
@@ -1438,6 +1470,9 @@ fn worker_video_session_run(
     worker_run_loop(s, vid, frm, kc, ctrl, ckpt_store, path, io_scratch, rgba_buf);
 }
 
+// Video decode worker thread: delegates demux + decode to `kometa_av::AvSession` (`s.dec.decode_packet`).
+// Note: multi-tile AV1 decoding (`kometa_av1_mt::av1_mt_decode_packet`) stays cleanly decoupled until `AvSession` / `VideoDecoder`
+// exposes an opt-in packet-decode hook, keeping `AvSession`'s Sans-IO container/preroll state machine out of `app/`.
 thread_fn video_worker(path_arr: u8[], file_size: i64) {
     var vp8 = kometa_video::Vp8Decoder { .. };
     var vp9_work = kometa_video::Vp9TileWork { .. };
@@ -1978,7 +2013,7 @@ fn finish_exact_seek_msg(
     } else if msg.eos {
         st.video_eos = true;
     } else {
-        upload_rgba_pixels(st, msg.pixels[..], msg.width, msg.height);
+        present_direct_rgba(st, msg.pixels[..], msg.width, msg.height);
         st.has_pending_frame = false;
         if msg.dur_us > 0 { st.last_frame_dur_us = msg.dur_us; }
         record_shown_frame_end(st, msg.pts_us, msg.dur_us);
@@ -2010,7 +2045,7 @@ fn poll_one_step_frame_msg(
         st.video_eos = true;
         return false;
     }
-    upload_rgba_pixels(st, msg.pixels[..], msg.width, msg.height);
+    present_direct_rgba(st, msg.pixels[..], msg.width, msg.height);
     st.has_pending_frame = false;
     if msg.dur_us > 0 { st.last_frame_dur_us = msg.dur_us; }
     let pts = if msg.pts_us >= 0 { msg.pts_us } else { st.hud_st.pos_us };
@@ -2048,7 +2083,7 @@ fn poll_one_seek_or_preview_msg(
     guard ok else { return false; }
     if msg.is_preview {
         if msg.epoch >= st.min_preview_epoch && !msg.eos && !msg.has_video_err {
-            upload_rgba_pixels(st, msg.pixels[..], msg.width, msg.height);
+            present_direct_rgba(st, msg.pixels[..], msg.width, msg.height);
             st.has_pending_frame = false;
         }
         return true;
@@ -2066,7 +2101,7 @@ fn drain_seek_or_preview_msgs(clk: kometa_av::AvClock&, sink: kometa_audio::Audi
     }
 }
 
-fn poll_one_playback_frame(st: PlayerState&, pending_rgba: u8[>..]&) -> bool {
+fn poll_one_playback_frame(st: PlayerState&) -> bool {
     let msg, ok = qpoll<VideoFrameMsg>();
     guard ok else { return false; }
     if msg.epoch != st.seek_epoch || msg.is_preview { return true; }
@@ -2085,9 +2120,8 @@ fn poll_one_playback_frame(st: PlayerState&, pending_rgba: u8[>..]&) -> bool {
     let h64: i64 = msg.height;
     let need = w64 * h64 * 4;
     guard need > 0 && msg.pixels.len >= need else { return true; }
-    pending_rgba.resize(need, 0);
-    guard pending_rgba.len >= need else { return false; }
-    kometa_av::copy_bytes_range(pending_rgba[..], 0, msg.pixels[0..need]);
+    let back_idx: i32 = if st.front_idx == 0 { 1 } else { 0 };
+    guard write_frame_slot(st, back_idx, msg.pixels[..], need) else { return false; }
     st.pending_pts_us = msg.pts_us;
     st.pending_dur_us = msg.dur_us;
     st.pending_w = msg.width;
@@ -2096,10 +2130,10 @@ fn poll_one_playback_frame(st: PlayerState&, pending_rgba: u8[>..]&) -> bool {
     return false;
 }
 
-fn fetch_next_pending_frame(st: PlayerState&, pending_rgba: u8[>..]&) -> bool {
+fn fetch_next_pending_frame(st: PlayerState&) -> bool {
     guard !st.has_pending_frame && !st.video_eos else { return st.has_pending_frame; }
     for _ in 16 {
-        let keep_going = poll_one_playback_frame(st, pending_rgba);
+        let keep_going = poll_one_playback_frame(st);
         if st.has_pending_frame || st.video_eos { return st.has_pending_frame; }
         if !keep_going { break; }
     }
@@ -2119,33 +2153,47 @@ fn record_shown_frame_end(st: PlayerState&, pts_us: i64, dur_us: i64) {
     }
 }
 
-fn present_pending_frame(st: PlayerState&, pending_rgba: const u8[:], clear_pending: bool) {
-    upload_rgba_pixels(st, pending_rgba, st.pending_w, st.pending_h);
+fn present_pending_frame(st: PlayerState&, clear_pending: bool) {
+    if st.pending_w > 0 && st.pending_h > 0 {
+        let w64: i64 = st.pending_w;
+        let h64: i64 = st.pending_h;
+        let need = w64 * h64 * 4;
+        let back_idx: i32 = if st.front_idx == 0 { 1 } else { 0 };
+        let back_ok = if back_idx == 0 { st.frame_buf0.len >= need } else { st.frame_buf1.len >= need };
+        if need > 0 && back_ok {
+            st.front_idx = back_idx;
+            st.front_w = st.pending_w;
+            st.front_h = st.pending_h;
+            upload_front_texture(st);
+        }
+        st.pending_w = 0;
+        st.pending_h = 0;
+    }
     if st.pending_dur_us > 0 { st.last_frame_dur_us = st.pending_dur_us; }
     record_shown_frame_end(st, st.pending_pts_us, st.pending_dur_us);
     if clear_pending { st.has_pending_frame = false; }
 }
 
-fn pace_and_present_video_async(st: PlayerState&, pending_rgba: u8[>..]&, media_us: i64) {
+fn pace_and_present_video_async(st: PlayerState&, media_us: i64) {
     guard !st.hud_st.paused && !st.hud_st.dragging_seek && !st.seeking_exact else { return; }
     if !st.has_pending_frame && !st.video_eos {
-        let _ = fetch_next_pending_frame(st, pending_rgba);
+        let _ = fetch_next_pending_frame(st);
     }
     guard st.has_pending_frame else { return; }
     for _ in 4 {
         let act = kometa_av::av_clock_decide(media_us, st.pending_pts_us, st.pending_dur_us);
         if act == kometa_av::AvSyncAction.Wait { return; }
         if act == kometa_av::AvSyncAction.Present {
-            present_pending_frame(st, pending_rgba[..], true);
+            present_pending_frame(st, true);
             return;
         }
         st.has_pending_frame = false;
-        if !fetch_next_pending_frame(st, pending_rgba) {
-            present_pending_frame(st, pending_rgba[..], false);
+        if !fetch_next_pending_frame(st) {
+            present_pending_frame(st, false);
             return;
         }
     }
-    present_pending_frame(st, pending_rgba[..], true);
+    present_pending_frame(st, true);
 }
 
 fn set_osd_speed(st: PlayerState&, speed_milli: i32, now_us: i64) {
@@ -2631,11 +2679,7 @@ fn cycle_ab_loop(st: PlayerState&, now_us: i64) {
 fn rotate_video_90(st: PlayerState&, now_us: i64) {
     kometa_av::view_rotate_90(st.view_tf);
     st.hud_st.rotation_deg = st.view_tf.rotation_deg;
-    let w64: i64 = st.shot_w;
-    let h64: i64 = st.shot_h;
-    if st.shot_w > 0 && st.shot_h > 0 && st.shot_rgba.len >= w64 * h64 * 4 {
-        upload_display_texture(st, st.shot_rgba[..], st.shot_w, st.shot_h);
-    }
+    upload_front_texture(st);
     let msg = str("Rotation: ", st.view_tf.rotation_deg, "deg");
     kometa_tv_ui::hud_set_osd(st.hud_st, msg[..], now_us);
 }
@@ -3237,17 +3281,16 @@ fn clamp_display_pos_us(dur_us: i64, pos_us: i64) -> i64 {
 }
 
 fn tick_av_playback(
-    clk:          kometa_av::AvClock&,
-    audio_ds:     kometa::DeckSource&,
-    audio_dec:    kometa_codec::AudioDecoder&,
-    sink:         kometa_audio::AudioSink&,
-    st:           PlayerState&,
-    ap:           AudioPipe&,
-    path:         const u8[:],
-    audio_io:     u8[>..]&,
-    pending_rgba: u8[>..]&,
-    pcm_buf:      f32[:],
-    dt_us:        i64,
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+    pcm_buf:   f32[:],
+    dt_us:     i64,
 ) {
     if st.hud_st.dragging_seek {
         maybe_activate_scrub_drag(st);
@@ -3274,7 +3317,7 @@ fn tick_av_playback(
     let played: u64 = if st.audio_open { sink.played_frames() } else { 0 };
     let media_us = kometa_av::av_clock_media_us(clk, played);
     st.hud_st.pos_us = clamp_display_pos_us(st.info.duration_us, media_us);
-    pace_and_present_video_async(st, pending_rgba, media_us);
+    pace_and_present_video_async(st, media_us);
 }
 
 fn handle_natural_eos(
@@ -3354,21 +3397,20 @@ fn check_mid_playback_picker(picker: FilePickerState&, pl: kometa_av::MediaPlayl
 }
 
 fn run_frame_loop(
-    win:          raven::GfxWindow,
-    prefs:        PlayerPrefs&,
-    picker:       FilePickerState&,
-    clk:          kometa_av::AvClock&,
-    audio_ds:     kometa::DeckSource&,
-    audio_dec:    kometa_codec::AudioDecoder&,
-    sink:         kometa_audio::AudioSink&,
-    st:           PlayerState&,
-    ap:           AudioPipe&,
-    pl:           kometa_av::MediaPlaylist&,
-    sub_tr:       kometa_av::SubtitleTrack&,
-    path:         const u8[:],
-    audio_io:     u8[>..]&,
-    pending_rgba: u8[>..]&,
-    pcm_buf:      f32[:],
+    win:       raven::GfxWindow,
+    prefs:     PlayerPrefs&,
+    picker:    FilePickerState&,
+    clk:       kometa_av::AvClock&,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    sink:      kometa_audio::AudioSink&,
+    st:        PlayerState&,
+    ap:        AudioPipe&,
+    pl:        kometa_av::MediaPlaylist&,
+    sub_tr:    kometa_av::SubtitleTrack&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+    pcm_buf:   f32[:],
 ) {
     var dl = raven::DisplayList { .. };
     raven::init_display_list(dl);
@@ -3389,7 +3431,7 @@ fn run_frame_loop(
         sync_pointer_and_fallback(win, clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, now_us);
         sync_hover_and_cursor(win, lay, st);
 
-        tick_av_playback(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, pending_rgba, pcm_buf, dt_us);
+        tick_av_playback(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf, dt_us);
         maybe_wrap_ab_loop(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io);
         handle_natural_eos(clk, audio_ds, audio_dec, sink, st, ap, pl, path, audio_io);
 
@@ -3589,9 +3631,13 @@ fn init_track_state(
     st.tex_id = 0;
     st.tex_w = 0;
     st.tex_h = 0;
-    st.shot_w = 0;
-    st.shot_h = 0;
-    st.shot_rgba.clear();
+    st.front_idx = 0;
+    st.front_w = 0;
+    st.front_h = 0;
+    st.pending_w = 0;
+    st.pending_h = 0;
+    st.frame_buf0.clear();
+    st.frame_buf1.clear();
     st.last_shown_end_us = 0;
     st.eos_handled = false;
     st.hud_st.paused = false;
@@ -3658,9 +3704,8 @@ fn play_track_session(
 ) -> bool, bool {
     var st = PlayerState { .. };
     st.file_size = file_size;
-    var audio_io:     u8[>..]  = [];
-    var pending_rgba: u8[>..]  = [];
-    var pcm_buf:      f32[>..] = [];
+    var audio_io: u8[>..]  = [];
+    var pcm_buf:  f32[>..] = [];
     var clk = kometa_av::AvClock { .. };
     var sub_tr = kometa_av::SubtitleTrack { .. };
 
@@ -3716,12 +3761,12 @@ fn play_track_session(
         st.was_paused_before_drag = false;
         start_exact_seek(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, saved_us, false);
     } else {
-        if fetch_next_pending_frame(st, pending_rgba) {
-            present_pending_frame(st, pending_rgba[..], true);
+        if fetch_next_pending_frame(st) {
+            present_pending_frame(st, true);
         }
         pump_audio_ring(audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf[..]);
     }
-    run_frame_loop(win, prefs, picker, clk, audio_ds, audio_dec, sink, st, ap, pl, sub_tr, path, audio_io, pending_rgba, pcm_buf[..]);
+    run_frame_loop(win, prefs, picker, clk, audio_ds, audio_dec, sink, st, ap, pl, sub_tr, path, audio_io, pcm_buf[..]);
     save_track_prefs(prefs, st);
     let save_pos = if st.hud_st.ended { st.info.duration_us } else { st.hud_st.pos_us };
     kometa_av::resume_upsert(resume_st, path, save_pos, st.info.duration_us);

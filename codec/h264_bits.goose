@@ -119,8 +119,7 @@ fn h264_unescape_rbsp(nal: const u8[:], rbsp: u8[>..]&) -> u8, u8 {
     let nal_ref_idc = (hdr >> 5) & 3;
     let nal_type = hdr & 0x1F;
     var zeros: i32 = 0;
-    var i:     i64 = 1;
-    while i < nal.len {
+    for i in 1..nal.len {
         let b = nal[i];
         if b == 0 {
             zeros += 1;
@@ -131,19 +130,17 @@ fn h264_unescape_rbsp(nal: const u8[:], rbsp: u8[>..]&) -> u8, u8 {
             zeros = 0;
             rbsp.push(b);
         }
-        i += 1;
     }
     return nal_ref_idc, nal_type;
 }
 
 fn h264_find_start_code(src: const u8[:], from: i64) -> i64, i64 {
-    var i = from;
-    while i + 2 < src.len {
-        if src[i] == 0 && src[i + 1] == 0 {
-            if src[i + 2] == 1 { return i, i + 3; }
-            if i + 3 < src.len && src[i + 2] == 0 && src[i + 3] == 1 { return i, i + 4; }
-        }
-        i += 1;
+    let end = src.len - 2;
+    guard from >= 0 && from < end else { return src.len, src.len; }
+    for i in from..end {
+        if src[i] != 0 || src[i + 1] != 0 { continue; }
+        if src[i + 2] == 1 { return i, i + 3; }
+        if i + 3 < src.len && src[i + 2] == 0 && src[i + 3] == 1 { return i, i + 4; }
     }
     return src.len, src.len;
 }
@@ -162,8 +159,11 @@ fn h264_next_annexb_nal(src: const u8[:], pos: i64&) -> i64, i64, bool {
     }
     let next_sc, _next_start = h264_find_start_code(src, start);
     var end = next_sc;
-    while end > start && src[end - 1] == 0 && next_sc < src.len {
-        end -= 1;
+    if next_sc < src.len {
+        for _ in start..next_sc {
+            if src[end - 1] != 0 { break; }
+            end -= 1;
+        }
     }
     pos = next_sc;
     return start, end - start, end > start;

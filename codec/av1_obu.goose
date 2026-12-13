@@ -524,12 +524,14 @@ fn av1_parse_av1c(extra: const u8[:], seq: Av1SequenceHeader&) -> bool {
     guard extra.len >= 4 else { return false; }
     guard (extra[0] & 0x80) != 0 && (extra[0] & 0x7f) == 1 else { return false; }
     var pos: i64 = 4;
-    while pos < extra.len {
+    for _ in 4..extra.len {
+        if pos >= extra.len { break; }
         let obu = av1_parse_obu_header(extra, pos);
         if !obu.ok { return false; }
         if obu.obu_type == AV1_OBU_SEQ_HDR {
             return av1_parse_sequence_header(seq, extra[obu.payload_start..obu.payload_end]);
         }
+        if obu.payload_end <= pos { return false; }
         pos = obu.payload_end;
     }
     return false;

@@ -7,6 +7,7 @@
 // RUN: %t.exe
 import std;
 import kometa_video from "..";
+import mt from "../mt";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 
 var g_pkt:      u8[>..]                      = [];
@@ -277,6 +278,109 @@ fn bench_to_rgba8_10bit(suite: lit::BenchSuite&) {
     };
 }
 
+fn load_av1_tile8(idx: i64, pkt: u8[>..]&) {
+    pkt.clear();
+    if idx == 0 {
+        hex_append(pkt, "12000a0b00000003bdfcf9b5f2008032a50814003431a0c20825214dc10574004b02d9918eb91f47290128cf47ae2cab73621c96b4244347fccd6f559ed2fc140448313631aa12859e2c214db8b143fcd6c4d32ae4ec4e74815d");
+        hex_append(pkt, "448a8e33e1e98a2b3cc7931931b2898ea33c6774d8b316e68d9a94781124bd73bf9ae55020af2a069dd2a134a755415fffd08c54cfcdeb42ef4d332f266cf295f5b38b63eaf561572133dfecb71a57dd6fb30a53b17f4d2e3ed2");
+        hex_append(pkt, "a3240fb6504781d37de0fc35954f3a0eb14d631eac90d3ed29f75970b42cd12410225bbec8bdb7b341a8d71b941235c7da2f0d2beea3f9ba73b8eca741e4b076d316a1a152a79700db9df50450ef2386a41d4d5c58424045adfa");
+        hex_append(pkt, "5fde0151788361b4bd731fa4fdb02b9dbc44464780480a44b9c455045371fef3ca217ecfbb34556e923a3802e8c401d30cfa2037675cd5312aed712a800296c706f96aef1ffe798140e62f90a21e2518b9c1929cace63e545f9a");
+        hex_append(pkt, "ed46e50c0e795af0762ff01b9d60523a1da9bd599b69a6d13dbd970a56bc2db2d4b7a361f2fb907d66c8bb9b14d30956255f423706e8822643b5b8c8cd847be24dbdaba71555c6f1ec35c3152b03a643493193375cd07d85a996");
+        hex_append(pkt, "85489cf7b7e62a6b0d7df2e707084d066d7caefa8ec706ae57949e42d6fda36d1cddbbb0528c400a4dbdd46af64e8be73ccaaea5f0a5621cbf1c241e2466330d50aacd66c3ac391f76c749d5937bad6d87b9e0ff4d647e167de9");
+        hex_append(pkt, "5e1c56034a62ff29a9109dbbdda2c07b4b6231917307ba54322e931d5a030b148dd76b0dd079882c07662f46362ca76bca6ca07f42b1daad9a9cd5fb6f095475605dabb4fe96bdada61d22f750ff4aaf0f844d01c11ac034c09d");
+        hex_append(pkt, "254b5e67c2e30d025e1013d8cabc91ae95814b89ad7953edddeb5bee38860a57051306fbc2ecd5ed52bd37ac0ad2f3a1294c94f9a613ff079d6faf3f9a3dfd6447fb03f5cf61c459caf25cb6320ed4e55eaf4c75de1c5063d4f6");
+        hex_append(pkt, "8d8d6edb006beca60335dd4f131adb6387f43d608eae5daa8d85140f7c31dfedabf94f8acc3ff6d0e8646b617ff386558a9f3a41eeeb9cc99227c72634f11a266e7ad6640175240e9562bf7d633ee4c3dfbf977acb43a1fe5654");
+        hex_append(pkt, "c0362f6955ad62a0bede1aabd57e449ec527529c78c9452c3bbecf82812344148984c7ef8e0b2d11e0487e62cb47a2e0d777ea4658c9acd8227e06f97f65d7cee591ff652065631512d4e870d7f4e2c07a9457b676c9e94f2d5d");
+        hex_append(pkt, "e8125d7e8c0dad13698a48bf69c3189513c320b12fa3e7a12275055f6461aebf413dda3a9eccfd79027e4636a397305bec209a2f3964abec59b84200dcaf9a39fe2f266dd0dbfe672c36104d093a45ed09c7866303fd33c41efc");
+        hex_append(pkt, "608a75ecee634bd1ccee89d2c201428ab22088d6ffd4d56c5e4c7e5b1b476b8a6344f6b1a0c735d5b5db67d683b6a08a34ee1328c0b8b530ba9c58813d898fe15155e4158c4cab6aa8026342cc92c0864bfe71c33d73025210");
+        return;
+    }
+    hex_append(pkt, "120032c7033201e0400000036826002084521405650000dfdd3aed39a183e138fa53e746e2334b8a7d2d4275e0f509e787dfb17025c5a579e6eb3bdfee0381651a4820dca8193e34c31ea3c6fb61343f589fd5c7ab2176a048f8");
+    hex_append(pkt, "add02155f84c427b017e361cbbfd9fd982a77739ef930a8f9e7abc5a9aede7c5658eb571ee6d2e223ffe9a54535d14272be2cf8817b4b5693265ca7688739b3331045a187081f0714f002dcdc3eebf660e87e9e6853e03a4ce13");
+    hex_append(pkt, "13086e2859d43f327b757da13341747f00b852052c7baaf34b7113bfc18e24d59cbed7836ff946d6c994a0b2e02710799b8647250d9d30aff4651c39b90f15ca46f31e8e9cdb317e8c3e9a328aebb0f92e7f38ae52f5b97c1b19");
+    hex_append(pkt, "3ff0e3e1d09a7ccf2c3277eafcbad8320150e96eb6248838e1184bcc40305c34a7a877befd98280651ee6e98f94353a93f2590b4b4ec7835f22b34efc2f00b6206a9ac194513b8d5f893b9a62f86165fa705bcb4661e55a005f8");
+    hex_append(pkt, "11dabf213bf0e2880991d98fd17783b2700efb9e04137c36c93c7fa5f320b591939ef5eb9d1c9f7b6b1bf8051fae18ade2d8c995442be888ac4aae8777bc4f6d5e434cda98a6ff92ea39cb24883e3fe12218a7d17a61f8e8758f");
+    hex_append(pkt, "e91b883a50a4b096c454");
+}
+
+fn bench_av1_mt_decode(suite: lit::BenchSuite&) {
+    lit::bench(suite, "av1_mt_decode_4w") { b =>
+        var p0: u8[>..] = [];
+        var p1: u8[>..] = [];
+        load_av1_tile8(0, p0);
+        load_av1_tile8(1, p1);
+        kometa_video::av1_init(g_av1, g_av1_work, g_av1_rf, g_av1_wm, g_av1_lr);
+        var pool = kometa_av1_mt::Av1MtPool {};
+        kometa_av1_mt::av1_mt_init(pool, 4);
+        var checksum: i64 = 0;
+        lit::bench_set_bytes(b, p0.len + p1.len);
+        lit::bench_reset_timer(b);
+        for _ in b.n {
+            assert(kometa_video::ok(kometa_av1_mt::av1_mt_decode_packet(
+                pool, g_av1, g_av1_work, g_av1_rf, g_av1_wm, g_av1_lr, p0[..], g_frm,
+            )));
+            checksum += frame_sig(g_frm);
+            assert(kometa_video::ok(kometa_av1_mt::av1_mt_decode_packet(
+                pool, g_av1, g_av1_work, g_av1_rf, g_av1_wm, g_av1_lr, p1[..], g_frm,
+            )));
+            checksum += frame_sig(g_frm);
+        }
+        lit::bench_stop_timer(b);
+        kometa_av1_mt::av1_mt_shutdown(pool);
+        assert(checksum > 0);
+    };
+}
+
+fn bench_to_rgba8_1080p(suite: lit::BenchSuite&) {
+    lit::bench(suite, "to_rgba8_1080p") { b =>
+        let w: i64 = 1920;
+        let h: i64 = 1080;
+        assert(kometa_video::ok(kometa_video::alloc_frame(
+            g_frm, w, h, kometa_video::PixelFormat.Yuv420p,
+            kometa_video::ColorSpace.Bt709, kometa_video::ColorRange.Limited,
+        )));
+        fill_bench_yuv(g_frm);
+        g_rgba.resize(w * h * 4, 0);
+        var checksum: i64 = 0;
+        lit::bench_set_bytes(b, g_rgba.len);
+        lit::bench_reset_timer(b);
+        for _ in b.n {
+            assert(kometa_video::ok(g_frm.to_rgba8(g_rgba[..])));
+            guard g_rgba.len > 0 else { break; }
+            let r0: i64 = g_rgba[0];
+            checksum += r0 + 1;
+        }
+        lit::bench_stop_timer(b);
+        assert(checksum > 0);
+    };
+}
+
+fn bench_to_rgba8_1080p_10bit(suite: lit::BenchSuite&) {
+    lit::bench(suite, "to_rgba8_1080p_10bit") { b =>
+        let w: i64 = 1920;
+        let h: i64 = 1080;
+        assert(kometa_video::ok(kometa_video::alloc_frame(
+            g_frm, w, h, kometa_video::PixelFormat.Yuv420p10le,
+            kometa_video::ColorSpace.Bt709, kometa_video::ColorRange.Limited,
+        )));
+        for i in g_frm.y_data.len { g_frm.y_data[i] = ((i * 17) & 255) as! u8; }
+        for i in g_frm.u_data.len { g_frm.u_data[i] = ((i * 13) & 255) as! u8; }
+        for i in g_frm.v_data.len { g_frm.v_data[i] = ((i * 29) & 255) as! u8; }
+        g_rgba.resize(w * h * 4, 0);
+        var checksum: i64 = 0;
+        lit::bench_set_bytes(b, g_rgba.len);
+        lit::bench_reset_timer(b);
+        for _ in b.n {
+            assert(kometa_video::ok(g_frm.to_rgba8(g_rgba[..])));
+            guard g_rgba.len > 0 else { break; }
+            let r0: i64 = g_rgba[0];
+            checksum += r0 + 1;
+        }
+        lit::bench_stop_timer(b);
+        assert(checksum > 0);
+    };
+}
+
 fn main() {
     var suite = lit::new_bench_suite("kometa-tv Codec & YUV->RGBA8 Suite", 25);
     bench_h264_decode(suite);
@@ -284,7 +388,10 @@ fn main() {
     bench_vp9_decode(suite);
     bench_av1_decode(suite);
     bench_av1_decode_10bit(suite);
+    bench_av1_mt_decode(suite);
     bench_to_rgba8(suite);
     bench_to_rgba8_10bit(suite);
+    bench_to_rgba8_1080p(suite);
+    bench_to_rgba8_1080p_10bit(suite);
     lit::finish_bench_suite(suite);
 }
