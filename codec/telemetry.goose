@@ -8,6 +8,7 @@ const TELEM_MODE_SKIP:  u8  = 0;
 const TELEM_MODE_INTRA: u8  = 1;
 const TELEM_MODE_INTER: u8  = 2;
 const BITRATE_HIST_CAP: i32 = 64;
+const TELEM_MAX_CELLS:  i64 = 4_194_304;
 
 // Coded picture type reported by codec telemetry.
 enum CodecFrameType {
@@ -58,6 +59,13 @@ struct BitrateHistory {
     head:    i32               = 0,
 }
 
+fn telemetry_clear_grid(t: FrameTelemetry&, cell_px: i32) {
+    t.grid_cols = 0;
+    t.grid_rows = 0;
+    t.cell_px = if cell_px > 0 { cell_px } else { 16 };
+    t.cells.clear();
+}
+
 // Resizes and clears `t` for a decoded frame of `w x h` pixels with `cell_px` grid cells.
 fn telemetry_reset_frame(
     t:           FrameTelemetry&,
@@ -75,20 +83,23 @@ fn telemetry_reset_frame(
     t.intra_blocks = 0;
     t.inter_blocks = 0;
     t.skip_blocks = 0;
-    if w <= 0 || h <= 0 || cell_px <= 0 {
-        t.grid_cols = 0;
-        t.grid_rows = 0;
-        t.cell_px = if cell_px > 0 { cell_px } else { 16 };
-        t.cells.clear();
+    let w64:  i64 = w;
+    let h64:  i64 = h;
+    let cp64: i64 = cell_px;
+    if w64 <= 0 || h64 <= 0 || cp64 <= 0 || w64 > MAX_VIDEO_WIDTH || h64 > MAX_VIDEO_HEIGHT {
+        telemetry_clear_grid(t, cell_px);
         return;
     }
-    let cols = (w + cell_px - 1) / cell_px;
-    let rows = (h + cell_px - 1) / cell_px;
-    t.grid_cols = cols;
-    t.grid_rows = rows;
+    let cols64 = (w64 + cp64 - 1) / cp64;
+    let rows64 = (h64 + cp64 - 1) / cp64;
+    let total = cols64 * rows64;
+    if w64 * h64 > MAX_VIDEO_PIXELS || total <= 0 || total > TELEM_MAX_CELLS {
+        telemetry_clear_grid(t, cell_px);
+        return;
+    }
+    t.grid_cols = cols64 as! i32;
+    t.grid_rows = rows64 as! i32;
     t.cell_px = cell_px;
-    let cols64: i64 = cols;
-    let total:  i64 = cols64 * rows;
     codec_reset_buf(t.cells, total, BlockOverlayCell {});
 }
 
@@ -175,15 +186,18 @@ fn bitrate_history_kbps(h: const BitrateHistory&) -> i32 {
     var n = h.count;
     if n <= 0 { return 0; }
     if n > BITRATE_HIST_CAP { n = BITRATE_HIST_CAP; }
-    var total_bytes:  i64 = 0;
-    var total_dur_us: i64 = 0;
+    var total_bytes:  f64 = 0.0;
+    var total_dur_us: f64 = 0.0;
     for i in 0..n {
         let s = h.samples[i];
-        total_bytes += s.bytes;
-        total_dur_us += s.dur_us;
+        if s.bytes > 0 { total_bytes += s.bytes; }
+        if s.dur_us > 0 { total_dur_us += s.dur_us; }
     }
-    guard total_dur_us > 0 else { return 0; }
-    return ((total_bytes * 8000) / total_dur_us) as! i32;
+    guard total_dur_us > 0.0 else { return 0; }
+    let kbps = (total_bytes * 8000.0) / total_dur_us;
+    if kbps >= 2_147_483_647.0 { return 2_147_483_647; }
+    if kbps <= 0.0 { return 0; }
+    return kbps as! i32;
 }
 
 // Returns the moving-window average frame rate in frames per second.
