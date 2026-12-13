@@ -12,6 +12,17 @@ fn anim_probe(src: const u8[:]) -> AnimImageFormat {
     return AnimImageFormat.Unknown;
 }
 
+// Probes `src` and parses container metadata into `dec` without allocating `AnimCanvas` buffers.
+fn anim_init_meta(dec: AnimImageDecoder&, src: const u8[:]) -> AnimImageInfo, DemuxStatus {
+    let fmt = anim_probe(src);
+    if fmt == AnimImageFormat.Gif { return anim_gif_init_meta(dec, src); }
+    if fmt == AnimImageFormat.Apng { return anim_apng_init_meta(dec, src); }
+    if fmt == AnimImageFormat.Webp { return anim_webp_init_meta(dec, src); }
+    dec.format = AnimImageFormat.Unknown;
+    dec.info = AnimImageInfo {};
+    return dec.info, DemuxStatus.InvalidHeader;
+}
+
 // Probes `src`, parses container metadata, and initializes `dec` and `canvas`.
 fn anim_init(dec: AnimImageDecoder&, src: const u8[:], canvas: AnimCanvas&) -> AnimImageInfo, DemuxStatus {
     let fmt = anim_probe(src);

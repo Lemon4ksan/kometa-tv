@@ -19,6 +19,7 @@ enum PixelFormat {
     Yuv422p10le,
     Yuv444p10le,
     Gray10le,
+    Rgba8,
 }
 
 enum ColorSpace {
@@ -108,6 +109,7 @@ fn is_10bit_format(fmt: PixelFormat) -> bool {
         Yuv422p => { return false; },
         Yuv444p => { return false; },
         Gray8 => { return false; },
+        Rgba8 => { return false; },
     }
 }
 
@@ -128,6 +130,7 @@ fn is_444_format(fmt: PixelFormat) -> bool {
 
 // Returns the byte width per sample for `fmt` (`2` for `*10le`, `1` for 8-bit).
 fn pixel_bytes(fmt: PixelFormat) -> i64 {
+    if fmt == PixelFormat.Rgba8 { return 4; }
     if is_10bit_format(fmt) { return 2; }
     return 1;
 }
@@ -162,6 +165,7 @@ fn chroma_dims(fmt: PixelFormat, width: i64, height: i64) -> i64, i64 {
         Yuv444p10le => { return width, height; },
         Gray8 => { return 0, 0; },
         Gray10le => { return 0, 0; },
+        Rgba8 => { return 0, 0; },
     }
 }
 
@@ -269,7 +273,7 @@ fn alloc_frame(
         fill_plane_u16_le(f.u_data, uv_bytes, 512);
         fill_plane_u16_le(f.v_data, uv_bytes, 512);
     } else {
-        let y_black: u8 = if range == ColorRange.Limited { 16 } else { 0 };
+        let y_black: u8 = if range == ColorRange.Limited && fmt != PixelFormat.Rgba8 { 16 } else { 0 };
         fill_plane(f.y_data, y_bytes, y_black);
         fill_plane(f.u_data, uv_bytes, 128);
         fill_plane(f.v_data, uv_bytes, 128);
@@ -590,12 +594,55 @@ fn reset(f: VideoFrame&) {
     f.v_data.clear();
 }
 
+// Copies packed `RGBA8` pixel data into `out` (`PixelFormat.Rgba8`).
+fn export_rgba8_frame(
+    out:      VideoFrame&,
+    width:    i64,
+    height:   i64,
+    rgba_src: const u8[:],
+    pts_us:   i64,
+    dur_us:   i64,
+    keyframe: bool,
+) -> VideoError {
+    guard width > 0 && height > 0 && width <= MAX_VIDEO_WIDTH && height <= MAX_VIDEO_HEIGHT else {
+        return VideoError.InvalidDimensions;
+    }
+    guard width * height <= MAX_VIDEO_PIXELS else { return VideoError.InvalidDimensions; }
+    let row_bytes = width * 4;
+    let total = row_bytes * height;
+    guard rgba_src.len >= total else { return VideoError.BufferTooSmall; }
+    let err = init_frame_meta(out, width, height, PixelFormat.Rgba8, ColorSpace.Bt709, ColorRange.Full);
+    if !ok(err) { return err; }
+    out.pts_us = pts_us;
+    out.duration_us = dur_us;
+    out.keyframe = keyframe;
+    out.u_data.clear();
+    out.v_data.clear();
+    let dst_need = out.y_stride * height;
+    let _ = ensure_plane_len(out.y_data, dst_need, 0);
+    guard out.y_data.len >= dst_need else { return VideoError.BufferTooSmall; }
+    if out.y_stride == row_bytes {
+        out.y_data[0..total].move_from(rgba_src[0..total]);
+        return VideoError.Ok;
+    }
+    for r in height {
+        let doff = r * out.y_stride;
+        let dend = doff + row_bytes;
+        let soff = r * row_bytes;
+        let send = soff + row_bytes;
+        guard doff >= 0 && doff <= dend && dend <= out.y_data.len else { return VideoError.BufferTooSmall; }
+        guard soff >= 0 && soff <= send && send <= rgba_src.len else { return VideoError.BufferTooSmall; }
+        out.y_data[doff..dend].move_from(rgba_src[soff..send]);
+    }
+    return VideoError.Ok;
+}
+
 // Verifies internal plane strides and buffer lengths are consistent with dimensions.
 fn is_valid(f: const VideoFrame&) -> bool {
     let pb = pixel_bytes(f.format);
     guard f.width > 0 && f.height > 0 && f.y_stride >= f.width * pb else { return false; }
     guard f.y_data.len >= f.y_stride * f.height else { return false; }
-    if is_gray_format(f.format) { return true; }
+    if is_gray_format(f.format) || f.format == PixelFormat.Rgba8 { return true; }
     let cw, ch = chroma_dims(f.format, f.width, f.height);
     guard f.chroma_width == cw && f.chroma_height == ch && f.uv_stride >= cw * pb else { return false; }
     let uv_need = f.uv_stride * ch;

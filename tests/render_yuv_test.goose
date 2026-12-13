@@ -957,6 +957,28 @@ fn test_10bit_all_formats_odd_and_extremes() {
     );
 }
 
+fn test_rgba8_export_and_copy() {
+    var src: u8[24] = [
+        10, 20, 30, 255, 40, 50, 60, 200, 70, 80, 90, 128,
+        11, 22, 33, 255, 44, 55, 66, 100, 77, 88, 99, 0,
+    ];
+    var f = kometa_video::VideoFrame { .. };
+    let err = kometa_video::export_rgba8_frame(f, 3, 2, src[..], 12345, 50000, true);
+    assert(kometa_video::ok(err));
+    assert(f.format == kometa_video::PixelFormat.Rgba8);
+    assert(f.is_valid());
+    assert(f.y_stride == 16 && f.pts_us == 12345 && f.duration_us == 50000 && f.keyframe);
+
+    var out_rgba: u8[24] = [0; 24];
+    assert(kometa_video::ok(kometa_video::to_rgba8(f, out_rgba[..], 0, kometa_video::RgbaOrder.Rgba)));
+    for i in 24 { assert(out_rgba[i] == src[i]); }
+
+    var out_bgra: u8[32] = [0; 32];
+    assert(kometa_video::ok(kometa_video::to_rgba8(f, out_bgra[..], 16, kometa_video::RgbaOrder.Bgra)));
+    assert(out_bgra[0] == 30 && out_bgra[1] == 20 && out_bgra[2] == 10 && out_bgra[3] == 255);
+    assert(out_bgra[16] == 33 && out_bgra[17] == 22 && out_bgra[18] == 11 && out_bgra[19] == 255);
+}
+
 fn main() {
     test_frame_alloc_and_bounds();
     test_bt601_and_bt709_colors();
@@ -968,5 +990,6 @@ fn main() {
     test_10bit_export_u16_and_tail_padding();
     test_10bit_colors_and_gray10();
     test_10bit_all_formats_odd_and_extremes();
+    test_rgba8_export_and_copy();
     print("render yuv tests ok\n");
 }

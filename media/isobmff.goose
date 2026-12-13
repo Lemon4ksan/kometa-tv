@@ -176,6 +176,9 @@ fn mp4_cfg_box_for_codec(codec: VideoCodec) -> u32 {
         Vp8 => { return MP4_BOX_VPCC; },
         Vp9 => { return MP4_BOX_VPCC; },
         Av1 => { return MP4_BOX_AV1C; },
+        Gif => { return 0; },
+        Apng => { return 0; },
+        Webp => { return 0; },
         Unknown => { return 0; },
     }
 }

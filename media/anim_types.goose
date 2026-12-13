@@ -28,6 +28,7 @@ struct AnimImageInfo {
     height:      i64             = 0,
     loop_count:  i32             = 0,
     frame_count: i32             = 0,
+    duration_us: i64             = 0,
     has_alpha:   bool            = false,
 }
 
@@ -182,12 +183,15 @@ fn anim_ensure_u8_len(buf: u8[>..]&, need: i64, fill_v: u8) {
     fill(buf[..], fill_v);
 }
 
+// Validates image dimensions against software decoder safety bounds.
+fn anim_valid_dims(w: i64, h: i64) -> bool {
+    return w > 0 && h > 0 && w <= kometa_video::MAX_VIDEO_WIDTH &&
+        h <= kometa_video::MAX_VIDEO_HEIGHT && w * h <= kometa_video::MAX_VIDEO_PIXELS;
+}
+
 // Allocates or clears `canvas` pixel and previous-frame snapshot storage for `(w, h)`.
 fn anim_init_canvas(canvas: AnimCanvas&, w: i64, h: i64, bg_rgba: u32) -> DemuxStatus {
-    guard w > 0 && h > 0 && w <= kometa_video::MAX_VIDEO_WIDTH && h <= kometa_video::MAX_VIDEO_HEIGHT else {
-        return DemuxStatus.InvalidHeader;
-    }
-    guard w * h <= kometa_video::MAX_VIDEO_PIXELS else { return DemuxStatus.InvalidHeader; }
+    guard anim_valid_dims(w, h) else { return DemuxStatus.InvalidHeader; }
     let need = w * h * 4;
     canvas.width = w;
     canvas.height = h;

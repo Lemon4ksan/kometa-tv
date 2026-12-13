@@ -747,6 +747,41 @@ fn convert_yuv_frame(
     return VideoError.Ok;
 }
 
+fn copy_rgba8_row_bgra(dst: u8[:], src: const u8[:], w: i64) {
+    for x in w {
+        let p = x * 4;
+        guard p >= 0 && p + 3 < dst.len && p + 3 < src.len else { break; }
+        dst[p] = src[p + 2];
+        dst[p + 1] = src[p + 1];
+        dst[p + 2] = src[p];
+        dst[p + 3] = src[p + 3];
+    }
+}
+
+fn copy_rgba8_frame(
+    f:       const VideoFrame&,
+    out_buf: u8[:],
+    stride:  i64,
+    is_bgra: bool,
+) -> VideoError {
+    guard f.width > 0 && f.height > 0 else { return VideoError.InvalidDimensions; }
+    let row_bytes = f.width * 4;
+    for row in f.height {
+        let soff = row * f.y_stride;
+        let send = soff + row_bytes;
+        let doff = row * stride;
+        let dend = doff + row_bytes;
+        guard soff >= 0 && soff <= send && send <= f.y_data.len else { return VideoError.InvalidDimensions; }
+        guard doff >= 0 && doff <= dend && dend <= out_buf.len else { return VideoError.InvalidDimensions; }
+        if is_bgra {
+            copy_rgba8_row_bgra(out_buf[doff..dend], f.y_data[soff..send], f.width);
+        } else {
+            out_buf[doff..dend].move_from(f.y_data[soff..send]);
+        }
+    }
+    return VideoError.Ok;
+}
+
 // Converts planar `VideoFrame` pixels into packed 32-bit `RGBA8` or `BGRA8`.
 // `out_stride` must be `>= f.width * 4` (or `0` to default to `f.width * 4`).
 fn to_rgba8(
@@ -764,6 +799,7 @@ fn to_rgba8(
     let coeffs = yuv_coeffs_for_format(f.format, f.color_space, f.color_range);
     let is_bgra = order == RgbaOrder.Bgra;
     match f.format {
+        Rgba8 => { return copy_rgba8_frame(f, out_buf, stride, is_bgra); },
         Gray8 => { return convert_gray_frame(f, out_buf, stride, coeffs, false); },
         Gray10le => { return convert_gray_frame(f, out_buf, stride, coeffs, true); },
         Yuv420p => { return convert_yuv_frame(f, out_buf, stride, coeffs, true, false, false, is_bgra); },

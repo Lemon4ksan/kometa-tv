@@ -26,22 +26,37 @@ fn gif_skip_subblocks(src: const u8[:], pos: i64&) -> bool {
     return false;
 }
 
-fn gif_try_netscape_loop(src: const u8[:], p: i64&, loop_cnt: i32&) -> bool {
-    guard p >= 0 && p < src.len else { return false; }
+fn gif_try_netscape_loop(src: const u8[:], p: i64&, loop_cnt: i32&) -> bool, bool {
+    guard p >= 0 && p < src.len else { return false, false; }
     let app_len: i64 = src[p];
     p += 1;
-    guard p + app_len <= src.len else { return false; }
+    guard p + app_len <= src.len else { return false, false; }
     let is_net = app_len == 11 &&
         (src[p..p + 11] == "NETSCAPE2.0" || src[p..p + 11] == "ANIMEXTS1.0");
     p += app_len;
+    var parsed = false;
     if is_net && p + 4 <= src.len && src[p] == 3 && src[p + 1] == 1 {
         let lval, ok_l = anim_read_u16_le(src, p + 2);
-        if ok_l { loop_cnt = lval as! i32; }
+        if ok_l {
+            loop_cnt = lval as! i32;
+            parsed = true;
+        }
     }
-    return gif_skip_subblocks(src, p);
+    return gif_skip_subblocks(src, p), parsed;
 }
 
-fn gif_scan_skip_gce(src: const u8[:], p: i64&, has_alpha: bool&) -> bool {
+fn gif_frame_delay_us(has_gce: bool, delay_cs: i32) -> i64 {
+    if has_gce && delay_cs > 0 { return delay_cs * 10000; }
+    return 100000;
+}
+
+fn gif_scan_skip_gce(
+    src:       const u8[:],
+    p:         i64&,
+    has_alpha: bool&,
+    has_gce:   bool&,
+    delay_cs:  i32&,
+) -> bool {
     var sp = p;
     guard sp < src.len else { return false; }
     let blen: i64 = src[sp];
@@ -49,6 +64,9 @@ fn gif_scan_skip_gce(src: const u8[:], p: i64&, has_alpha: bool&) -> bool {
         let packed: i32 = src[sp + 1];
         let disp = (packed >> 2) & 7;
         if (packed & 1) != 0 || disp == 2 { has_alpha = true; }
+        let d_u, ok_d = anim_read_u16_le(src, sp + 2);
+        has_gce = true;
+        delay_cs = if ok_d { d_u as! i32 } else { 0 };
     }
     return gif_skip_subblocks(src, p);
 }
@@ -68,15 +86,24 @@ fn gif_scan_image_skip(src: const u8[:], p: i64&) -> bool {
     return true;
 }
 
-fn gif_scan_ext_step(src: const u8[:], p: i64&, lcnt: i32&, saw_netscape: bool&, has_alpha: bool&) -> bool {
+fn gif_scan_ext_step(
+    src:          const u8[:],
+    p:            i64&,
+    lcnt:         i32&,
+    saw_netscape: bool&,
+    has_alpha:    bool&,
+    has_gce:      bool&,
+    delay_cs:     i32&,
+) -> bool {
     guard p >= 0 && p < src.len else { return false; }
     let label = src[p];
     p += 1;
-    if label == 0xF9 { return gif_scan_skip_gce(src, p, has_alpha); }
+    if label == 0xF9 { return gif_scan_skip_gce(src, p, has_alpha, has_gce, delay_cs); }
     if label == 0xFF {
-        var tmp_loop: i32 = lcnt;
-        guard gif_try_netscape_loop(src, p, tmp_loop) else { return false; }
-        if !saw_netscape && tmp_loop != lcnt {
+        var tmp_loop: i32 = 0;
+        let ok_app, got_loop = gif_try_netscape_loop(src, p, tmp_loop);
+        guard ok_app else { return false; }
+        if !saw_netscape && got_loop {
             lcnt = tmp_loop;
             saw_netscape = true;
         }
@@ -93,42 +120,61 @@ fn gif_scan_tag_step(
     lcnt:         i32&,
     saw_netscape: bool&,
     has_alpha:    bool&,
+    has_gce:      bool&,
+    delay_cs:     i32&,
+    total_us:     i64&,
 ) -> bool {
     if tag == 0x2C {
         if !gif_scan_image_skip(src, p) { return false; }
         fcnt += 1;
+        total_us += gif_frame_delay_us(has_gce, delay_cs);
+        has_gce = false;
+        delay_cs = 0;
         return true;
     }
     if tag == 0x21 {
-        return gif_scan_ext_step(src, p, lcnt, saw_netscape, has_alpha);
+        return gif_scan_ext_step(src, p, lcnt, saw_netscape, has_alpha, has_gce, delay_cs);
     }
     return false;
 }
 
-fn gif_scan_stream(src: const u8[:], start: i64, frame_cnt: i32&, loop_cnt: i32&, has_alpha: bool&) {
+fn gif_scan_stream(
+    src:       const u8[:],
+    start:     i64,
+    frame_cnt: i32&,
+    loop_cnt:  i32&,
+    has_alpha: bool&,
+    total_us:  i64&,
+) {
     var p = start;
     var saw_netscape = false;
-    var fcnt: i32 = 0;
-    var lcnt: i32 = 0;
+    var has_gce = false;
+    var delay_cs: i32 = 0;
+    var acc_us:   i64 = 0;
+    var fcnt:     i32 = 0;
+    var lcnt:     i32 = 0;
     let n = src.len;
     while p >= 0 && p < n {
         let tag = src[p];
         p += 1;
         if tag == 0x3B { break; }
-        if !gif_scan_tag_step(src, tag, p, fcnt, lcnt, saw_netscape, has_alpha) { break; }
+        if !gif_scan_tag_step(src, tag, p, fcnt, lcnt, saw_netscape, has_alpha, has_gce, delay_cs, acc_us) {
+            break;
+        }
     }
     frame_cnt = if fcnt > 0 { fcnt } else { 1 };
     loop_cnt = if saw_netscape { lcnt } else { 1 };
+    total_us = if fcnt > 1 { acc_us } else { 0 };
 }
 
-fn anim_gif_init(dec: AnimImageDecoder&, src: const u8[:], canvas: AnimCanvas&) -> AnimImageInfo, DemuxStatus {
+fn anim_gif_init_meta(dec: AnimImageDecoder&, src: const u8[:]) -> AnimImageInfo, DemuxStatus {
     dec = AnimImageDecoder { .. };
     guard anim_gif_probe(src) && src.len >= 13 else { return AnimImageInfo {}, DemuxStatus.InvalidHeader; }
     let w_u, ok_w = anim_read_u16_le(src, 6);
     let h_u, ok_h = anim_read_u16_le(src, 8);
     let w: i64 = w_u;
     let h: i64 = h_u;
-    guard ok_w && ok_h && w > 0 && h > 0 else { return AnimImageInfo {}, DemuxStatus.InvalidHeader; }
+    guard ok_w && ok_h && anim_valid_dims(w, h) else { return AnimImageInfo {}, DemuxStatus.InvalidHeader; }
     let packed = src[10];
     let bg_idx = src[11];
     var p: i64 = 13;
@@ -142,13 +188,12 @@ fn anim_gif_init(dec: AnimImageDecoder&, src: const u8[:], canvas: AnimCanvas&) 
         dec.gif.gct[0..gct_bytes].move_from(src[p..p + gct_bytes]);
         p += gct_bytes;
     }
-    let st = anim_init_canvas(canvas, w, h, 0);
-    guard ok(st) else { return AnimImageInfo {}, st; }
 
     var fcnt: i32 = 1;
     var lcnt: i32 = 1;
     var has_alpha = false;
-    gif_scan_stream(src, p, fcnt, lcnt, has_alpha);
+    var total_us: i64 = 0;
+    gif_scan_stream(src, p, fcnt, lcnt, has_alpha, total_us);
 
     dec.format = AnimImageFormat.Gif;
     dec.data_start = p;
@@ -159,9 +204,18 @@ fn anim_gif_init(dec: AnimImageDecoder&, src: const u8[:], canvas: AnimCanvas&) 
         height:      h,
         loop_count:  lcnt,
         frame_count: fcnt,
+        duration_us: total_us,
         has_alpha:   has_alpha,
     };
     return dec.info, DemuxStatus.Ok;
+}
+
+fn anim_gif_init(dec: AnimImageDecoder&, src: const u8[:], canvas: AnimCanvas&) -> AnimImageInfo, DemuxStatus {
+    let info, st = anim_gif_init_meta(dec, src);
+    guard ok(st) else { return AnimImageInfo {}, st; }
+    let cst = anim_init_canvas(canvas, info.width, info.height, 0);
+    guard ok(cst) else { return AnimImageInfo {}, cst; }
+    return info, DemuxStatus.Ok;
 }
 
 fn anim_gif_reset(dec: AnimImageDecoder&, canvas: AnimCanvas&) {

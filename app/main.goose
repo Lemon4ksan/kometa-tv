@@ -74,6 +74,7 @@ root struct PlayerState {
     exact_seek_us:          i64                    = 0,
     stepping_frame:         bool                   = false,
     last_frame_dur_us:      i64                    = 0,
+    last_shown_end_us:      i64                    = 0,
     pending_track_switch:   bool                   = false,
     eos_handled:            bool                   = false,
     tex_id:                 u32                    = 0,
@@ -1353,17 +1354,19 @@ thread_fn video_worker(path_arr: u8[], file_size: i64) {
     var av1_rf = kometa_video::Av1RefMvFrame {};
     var av1_wm = kometa_video::Av1WedgeMaster { data: [] };
     var av1_lr = kometa_video::Av1LrScratch {};
+    var anim_canvas = kometa_tv::AnimCanvas {};
     var frm = kometa_video::VideoFrame { .. };
     var vid = kometa_tv::VideoCodecWork {
-        vp8:      vp8,
-        vp9_work: vp9_work,
-        h264:     h264,
-        h264_dpb: dpb,
-        h264_ctx: ctx,
-        av1_work: av1_work,
-        av1_rf:   av1_rf,
-        av1_wm:   av1_wm,
-        av1_lr:   av1_lr,
+        vp8:         vp8,
+        vp9_work:    vp9_work,
+        h264:        h264,
+        h264_dpb:    dpb,
+        h264_ctx:    ctx,
+        av1_work:    av1_work,
+        av1_rf:      av1_rf,
+        av1_wm:      av1_wm,
+        av1_lr:      av1_lr,
+        anim_canvas: anim_canvas,
     };
     worker_video_session_run(vid, frm, path_arr[..], file_size);
 }
@@ -1622,17 +1625,19 @@ thread_fn ckpt_worker(path_arr: u8[], file_size: i64) {
     var av1_rf = kometa_video::Av1RefMvFrame {};
     var av1_wm = kometa_video::Av1WedgeMaster { data: [] };
     var av1_lr = kometa_video::Av1LrScratch {};
+    var anim_canvas = kometa_tv::AnimCanvas {};
     var frm = kometa_video::VideoFrame { .. };
     var vid = kometa_tv::VideoCodecWork {
-        vp8:      vp8,
-        vp9_work: vp9_work,
-        h264:     h264,
-        h264_dpb: dpb,
-        h264_ctx: ctx,
-        av1_work: av1_work,
-        av1_rf:   av1_rf,
-        av1_wm:   av1_wm,
-        av1_lr:   av1_lr,
+        vp8:         vp8,
+        vp9_work:    vp9_work,
+        h264:        h264,
+        h264_dpb:    dpb,
+        h264_ctx:    ctx,
+        av1_work:    av1_work,
+        av1_rf:      av1_rf,
+        av1_wm:      av1_wm,
+        av1_lr:      av1_lr,
+        anim_canvas: anim_canvas,
     };
     ckpt_worker_session_run(vid, frm, path_arr[..], file_size);
 }
@@ -1676,6 +1681,7 @@ fn start_exact_seek(
     st.video_eos = false;
     st.has_pending_frame = false;
     st.stepping_frame = false;
+    st.last_shown_end_us = 0;
     st.eos_handled = false;
     st.hud_st.ended = false;
     st.hud_st.video_error = false;
@@ -1816,6 +1822,7 @@ fn begin_seek_drag(
     pause_media_for_seek(clk, sink, st);
     st.seeking_exact = false;
     st.has_pending_frame = false;
+    st.last_shown_end_us = 0;
     st.eos_handled = false;
     st.hud_st.ended = false;
     st.hud_st.dragging_seek = true;
@@ -1880,6 +1887,7 @@ fn finish_exact_seek_msg(
         upload_rgba_pixels(st, msg.pixels[..], msg.width, msg.height);
         st.has_pending_frame = false;
         if msg.dur_us > 0 { st.last_frame_dur_us = msg.dur_us; }
+        record_shown_frame_end(st, msg.pts_us, msg.dur_us);
     }
     finish_exact_seek(clk, sink, st);
 }
@@ -2004,9 +2012,23 @@ fn fetch_next_pending_frame(st: PlayerState&, pending_rgba: u8[>..]&) -> bool {
     return st.has_pending_frame;
 }
 
+fn record_shown_frame_end(st: PlayerState&, pts_us: i64, dur_us: i64) {
+    if dur_us > 0 {
+        let end_us = pts_us + dur_us;
+        st.last_shown_end_us = if st.info.duration_us > 0 && end_us > st.info.duration_us {
+            st.info.duration_us
+        } else {
+            end_us
+        };
+    } else {
+        st.last_shown_end_us = 0;
+    }
+}
+
 fn present_pending_frame(st: PlayerState&, pending_rgba: const u8[:], clear_pending: bool) {
     upload_rgba_pixels(st, pending_rgba, st.pending_w, st.pending_h);
     if st.pending_dur_us > 0 { st.last_frame_dur_us = st.pending_dur_us; }
+    record_shown_frame_end(st, st.pending_pts_us, st.pending_dur_us);
     if clear_pending { st.has_pending_frame = false; }
 }
 
@@ -2783,6 +2805,13 @@ fn sync_pointer_and_fallback(
     }
 }
 
+fn is_playback_finished(st: const PlayerState&) -> bool {
+    if st.hud_st.ended { return true; }
+    guard st.video_eos && st.audio_eos && !st.has_pending_frame else { return false; }
+    if st.hud_st.video_error || st.last_shown_end_us <= 0 { return true; }
+    return st.hud_st.pos_us >= st.last_shown_end_us;
+}
+
 fn clamp_display_pos_us(dur_us: i64, pos_us: i64) -> i64 {
     if dur_us > 0 && pos_us > dur_us { return dur_us; }
     return if pos_us > 0 { pos_us } else { 0 };
@@ -2817,7 +2846,7 @@ fn tick_av_playback(
         drain_step_frame_msgs(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io);
         return;
     }
-    if st.hud_st.ended || (st.video_eos && st.audio_eos) {
+    if is_playback_finished(st) {
         st.hud_st.pos_us = clamp_display_pos_us(st.info.duration_us, st.hud_st.pos_us);
         return;
     }
@@ -2842,6 +2871,7 @@ fn handle_natural_eos(
 ) {
     guard st.video_eos && st.audio_eos && !st.hud_st.dragging_seek && !st.seeking_exact else { return; }
     guard !st.hud_st.paused && !st.eos_handled else { return; }
+    guard is_playback_finished(st) else { return; }
     if st.hud_st.loop_enabled && !st.hud_st.video_error {
         st.was_paused_before_drag = false;
         start_exact_seek(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, 0, false);
@@ -3055,6 +3085,7 @@ fn init_track_state(
     st.shot_w = 0;
     st.shot_h = 0;
     st.shot_rgba.clear();
+    st.last_shown_end_us = 0;
     st.eos_handled = false;
     st.hud_st.paused = false;
     st.hud_st.ended = false;
@@ -3062,7 +3093,7 @@ fn init_track_state(
     st.hud_st.volume = prefs.volume;
     st.hud_st.muted = prefs.muted;
     st.hud_st.speed_milli = prefs.speed_milli;
-    st.hud_st.loop_enabled = prefs.loop_enabled;
+    st.hud_st.loop_enabled = prefs.loop_enabled || st.info.default_loop;
     st.hud_st.sub_enabled = prefs.sub_enabled;
     st.hud_st.show_stats = prefs.show_stats;
     st.hud_st.show_remaining = prefs.show_remaining;
@@ -3092,7 +3123,7 @@ fn save_track_prefs(prefs: PlayerPrefs&, st: const PlayerState&) {
     prefs.volume = st.hud_st.volume;
     prefs.muted = st.hud_st.muted;
     prefs.speed_milli = st.hud_st.speed_milli;
-    prefs.loop_enabled = st.hud_st.loop_enabled;
+    if !st.info.default_loop { prefs.loop_enabled = st.hud_st.loop_enabled; }
     prefs.sub_enabled = st.hud_st.sub_enabled;
     prefs.show_stats = st.hud_st.show_stats;
     prefs.show_remaining = st.hud_st.show_remaining;
@@ -3163,9 +3194,7 @@ fn play_track_session(
     open_audio_for_session(clk, sink, st, ap, pcm_buf);
 
     if fetch_next_pending_frame(st, pending_rgba) {
-        upload_rgba_pixels(st, pending_rgba[..], st.pending_w, st.pending_h);
-        if st.pending_dur_us > 0 { st.last_frame_dur_us = st.pending_dur_us; }
-        st.has_pending_frame = false;
+        present_pending_frame(st, pending_rgba[..], true);
     }
     pump_audio_ring(audio_ds, audio_dec, sink, st, ap, path, audio_io, pcm_buf[..]);
     run_frame_loop(win, clk, audio_ds, audio_dec, sink, st, ap, pl, sub_tr, path, audio_io, pending_rgba, pcm_buf[..]);

@@ -150,29 +150,68 @@ fn apng_scan_init_chunks(dec: AnimImageDecoder&, src: const u8[:]) -> DemuxStatu
     return DemuxStatus.InvalidHeader;
 }
 
-// Parses PNG/APNG headers and initializes `dec` and `canvas` for frame decoding.
-fn anim_apng_init(dec: AnimImageDecoder&, src: const u8[:], canvas: AnimCanvas&) -> AnimImageInfo, DemuxStatus {
-    dec = AnimImageDecoder {};
-    guard anim_png_probe(src) else { return dec.info, DemuxStatus.InvalidHeader; }
-    let w, h, st = apng_parse_ihdr(dec, src);
-    guard st == DemuxStatus.Ok else { return dec.info, st; }
-    let sst = apng_scan_init_chunks(dec, src);
-    guard sst == DemuxStatus.Ok else { return dec.info, sst; }
-    let cst = anim_init_canvas(canvas, w, h, 0);
-    guard cst == DemuxStatus.Ok else { return dec.info, cst; }
+fn apng_fctl_delay_us(src: const u8[:], pay_off: i64, clen: i64) -> i64 {
+    guard clen >= 26 && pay_off >= 0 && pay_off + 24 <= src.len else { return 0; }
+    let num_u, ok_n = anim_read_u16_be(src, pay_off + 20);
+    let den_u, ok_d = anim_read_u16_be(src, pay_off + 22);
+    guard ok_n && ok_d else { return 0; }
+    let den: i64 = if den_u == 0 { 100 } else { den_u };
+    let num: i64 = num_u;
+    return (num * 1000000) / den;
+}
+
+fn apng_scan_duration_us(src: const u8[:], start_pos: i64) -> i64 {
+    var total: i64 = 0;
+    var p = start_pos;
+    let src_end = src.len;
+    while p + 12 <= src_end {
+        let tag, pay_off, clen, next_pos, ok = apng_read_chunk(src, p);
+        if !ok { break; }
+        if tag == PNG_TAG_FCTL { total += apng_fctl_delay_us(src, pay_off, clen); }
+        if tag == PNG_TAG_IEND { break; }
+        p = next_pos;
+    }
+    return total;
+}
+
+fn apng_build_info(dec: const AnimImageDecoder&, src: const u8[:], w: i64, h: i64) -> AnimImageInfo {
     let has_a = dec.png.color_type == 4 || dec.png.color_type == 6
         || dec.png.trns_cnt > 0 || dec.png.trns_rgb_valid;
-    dec.format = AnimImageFormat.Apng;
-    dec.pos = dec.data_start;
-    dec.info = AnimImageInfo {
+    let fcnt = if dec.png.saw_actl { dec.png.num_frames } else { 1 };
+    let dur_us = if dec.png.saw_actl && fcnt > 1 { apng_scan_duration_us(src, dec.data_start) } else { 0 };
+    return AnimImageInfo {
         format:      AnimImageFormat.Apng,
         width:       w,
         height:      h,
         loop_count:  if dec.png.saw_actl { dec.png.num_plays } else { 1 },
-        frame_count: if dec.png.saw_actl { dec.png.num_frames } else { 1 },
+        frame_count: fcnt,
+        duration_us: dur_us,
         has_alpha:   has_a,
     };
+}
+
+// Parses PNG/APNG headers without allocating `AnimCanvas` buffers.
+fn anim_apng_init_meta(dec: AnimImageDecoder&, src: const u8[:]) -> AnimImageInfo, DemuxStatus {
+    dec = AnimImageDecoder {};
+    guard anim_png_probe(src) else { return dec.info, DemuxStatus.InvalidHeader; }
+    let w, h, st = apng_parse_ihdr(dec, src);
+    guard st == DemuxStatus.Ok else { return dec.info, st; }
+    guard anim_valid_dims(w, h) else { return dec.info, DemuxStatus.InvalidHeader; }
+    let sst = apng_scan_init_chunks(dec, src);
+    guard sst == DemuxStatus.Ok else { return dec.info, sst; }
+    dec.format = AnimImageFormat.Apng;
+    dec.pos = dec.data_start;
+    dec.info = apng_build_info(dec, src, w, h);
     return dec.info, DemuxStatus.Ok;
+}
+
+// Parses PNG/APNG headers and initializes `dec` and `canvas` for frame decoding.
+fn anim_apng_init(dec: AnimImageDecoder&, src: const u8[:], canvas: AnimCanvas&) -> AnimImageInfo, DemuxStatus {
+    let info, st = anim_apng_init_meta(dec, src);
+    guard st == DemuxStatus.Ok else { return dec.info, st; }
+    let cst = anim_init_canvas(canvas, info.width, info.height, 0);
+    guard cst == DemuxStatus.Ok else { return dec.info, cst; }
+    return info, DemuxStatus.Ok;
 }
 
 // Resets APNG decode state and canvas buffers back to frame 0.

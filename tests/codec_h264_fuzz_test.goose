@@ -11,18 +11,19 @@ import kometa_tv from "..";
 import kometa from "../vendor/kometa-fm";
 import etch from "../vendor/goose-etch";
 
-var g_vp8:       kometa_video::Vp8Decoder     = kometa_video::Vp8Decoder { .. };
-var g_vp9_work:  kometa_video::Vp9TileWork    = kometa_video::Vp9TileWork { .. };
-var g_h264:      kometa_video::H264Decoder    = kometa_video::H264Decoder { .. };
-var g_dpb:       kometa_video::H264Dpb        = kometa_video::H264Dpb {};
-var g_ctx:       kometa_video::H264FrameCtx   = kometa_video::H264FrameCtx {};
-var g_av1_work:  kometa_video::Av1TileWork    = kometa_video::Av1TileWork {};
-var g_av1_rf:    kometa_video::Av1RefMvFrame  = kometa_video::Av1RefMvFrame {};
-var g_av1_wm:    kometa_video::Av1WedgeMaster = kometa_video::Av1WedgeMaster { data: [] };
-var g_av1_lr:    kometa_video::Av1LrScratch   = kometa_video::Av1LrScratch {};
-var g_frm:       kometa_video::VideoFrame     = kometa_video::VideoFrame { .. };
-var g_audio_ds:  kometa::DeckSource           = kometa::DeckSource { .. };
-var g_audio_dec: kometa_codec::AudioDecoder   = kometa_codec::AudioDecoder { .. };
+var g_vp8:         kometa_video::Vp8Decoder     = kometa_video::Vp8Decoder { .. };
+var g_vp9_work:    kometa_video::Vp9TileWork    = kometa_video::Vp9TileWork { .. };
+var g_h264:        kometa_video::H264Decoder    = kometa_video::H264Decoder { .. };
+var g_dpb:         kometa_video::H264Dpb        = kometa_video::H264Dpb {};
+var g_ctx:         kometa_video::H264FrameCtx   = kometa_video::H264FrameCtx {};
+var g_av1_work:    kometa_video::Av1TileWork    = kometa_video::Av1TileWork {};
+var g_av1_rf:      kometa_video::Av1RefMvFrame  = kometa_video::Av1RefMvFrame {};
+var g_av1_wm:      kometa_video::Av1WedgeMaster = kometa_video::Av1WedgeMaster { data: [] };
+var g_av1_lr:      kometa_video::Av1LrScratch   = kometa_video::Av1LrScratch {};
+var g_anim_canvas: kometa_tv::AnimCanvas        = kometa_tv::AnimCanvas {};
+var g_frm:         kometa_video::VideoFrame     = kometa_video::VideoFrame { .. };
+var g_audio_ds:    kometa::DeckSource           = kometa::DeckSource { .. };
+var g_audio_dec:   kometa_codec::AudioDecoder   = kometa_codec::AudioDecoder { .. };
 
 struct Prng { state: u32 }
 
@@ -182,7 +183,7 @@ fn build_fuzz_mp4_seed(out: u8[>..]&) {
 }
 
 fn check_av_open_clean(raw: const u8[:]) {
-    var vid = kometa_tv::VideoCodecWork { vp8: g_vp8, vp9_work: g_vp9_work, h264: g_h264, h264_dpb: g_dpb, h264_ctx: g_ctx, av1_work: g_av1_work, av1_rf: g_av1_rf, av1_wm: g_av1_wm, av1_lr: g_av1_lr };
+    var vid = kometa_tv::VideoCodecWork { vp8: g_vp8, vp9_work: g_vp9_work, h264: g_h264, h264_dpb: g_dpb, h264_ctx: g_ctx, av1_work: g_av1_work, av1_rf: g_av1_rf, av1_wm: g_av1_wm, av1_lr: g_av1_lr, anim_canvas: g_anim_canvas };
     var work = kometa_av::AvWork { frame: g_frm, audio_ds: g_audio_ds, audio_dec: g_audio_dec };
     var sess = kometa_av::AvSession { .. };
     let vst = kometa_av::av_open_video_memory(sess, vid, raw);

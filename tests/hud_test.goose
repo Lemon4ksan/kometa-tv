@@ -253,6 +253,16 @@ fn test_formatting() {
     kometa_tv_ui::hud_format_status(info, false, false, 0.85, buf);
     assert(buf[..] == "VP9 640x360 | No Audio");
 
+    info.video_codec = kometa_tv::VideoCodec.Gif;
+    kometa_tv_ui::hud_format_status(info, false, false, 0.85, buf);
+    assert(buf[..] == "GIF 640x360 | No Audio");
+    info.video_codec = kometa_tv::VideoCodec.Apng;
+    kometa_tv_ui::hud_format_status(info, false, false, 0.85, buf);
+    assert(buf[..] == "APNG 640x360 | No Audio");
+    info.video_codec = kometa_tv::VideoCodec.Webp;
+    kometa_tv_ui::hud_format_status(info, false, false, 0.85, buf);
+    assert(buf[..] == "WebP 640x360 | No Audio");
+
     kometa_tv_ui::hud_format_status(info, true, false, 0.85, buf, true, kometa_video::VideoError.CorruptedBitstream);
     assert(buf[..] == "VIDEO ERR: Corrupt");
     kometa_tv_ui::hud_format_status(info, true, false, 0.85, buf, true, kometa_video::VideoError.UnsupportedFormat);

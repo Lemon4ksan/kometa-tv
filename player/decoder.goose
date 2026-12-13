@@ -6,15 +6,16 @@ namespace kometa_tv;
 
 // Caller-owned codec workspace references required because Goose forbids nested `root struct` owners.
 struct VideoCodecWork {
-    vp8:      kometa_video::Vp8Decoder&,
-    vp9_work: kometa_video::Vp9TileWork&,
-    h264:     kometa_video::H264Decoder&,
-    h264_dpb: kometa_video::H264Dpb&,
-    h264_ctx: kometa_video::H264FrameCtx&,
-    av1_work: kometa_video::Av1TileWork&,
-    av1_rf:   kometa_video::Av1RefMvFrame&,
-    av1_wm:   kometa_video::Av1WedgeMaster&,
-    av1_lr:   kometa_video::Av1LrScratch&,
+    vp8:         kometa_video::Vp8Decoder&,
+    vp9_work:    kometa_video::Vp9TileWork&,
+    h264:        kometa_video::H264Decoder&,
+    h264_dpb:    kometa_video::H264Dpb&,
+    h264_ctx:    kometa_video::H264FrameCtx&,
+    av1_work:    kometa_video::Av1TileWork&,
+    av1_rf:      kometa_video::Av1RefMvFrame&,
+    av1_wm:      kometa_video::Av1WedgeMaster&,
+    av1_lr:      kometa_video::Av1LrScratch&,
+    anim_canvas: AnimCanvas&,
 }
 
 struct VideoH264Ts {

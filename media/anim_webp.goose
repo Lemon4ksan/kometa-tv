@@ -95,6 +95,10 @@ fn webp_scan_vp8x_chunk(
         guard dec.webp.has_anim else { return DemuxStatus.Ok; }
         if dec.webp.first_chunk_off == 0 { dec.webp.first_chunk_off = off; }
         dec.info.frame_count += 1;
+        if c_sz >= 16 && c_off >= 0 && c_off + 16 <= src.len {
+            let dur, ok_d = anim_read_u24_le(src, c_off + 12);
+            if ok_d { dec.info.duration_us += (dur as! i64) * 1000; }
+        }
         return DemuxStatus.Ok;
     }
     if !dec.webp.has_anim {
@@ -108,6 +112,7 @@ fn webp_finalize_vp8x(dec: AnimImageDecoder&) -> DemuxStatus {
         guard dec.info.frame_count > 0 && dec.webp.first_chunk_off > 0 else {
             return DemuxStatus.InvalidHeader;
         }
+        if dec.info.frame_count <= 1 { dec.info.duration_us = 0; }
         dec.data_start = dec.webp.first_chunk_off;
         return DemuxStatus.Ok;
     }
@@ -163,8 +168,8 @@ fn anim_webp_probe(src: const u8[:]) -> bool {
     return ok_r && ok_w && riff == WEBP_TAG_RIFF && webp == WEBP_TAG_WEBP;
 }
 
-// Parses WebP container headers (`VP8X`, `ANIM`, `ANMF`, or static `VP8 `/`VP8L`) and initializes `canvas`.
-fn anim_webp_init(dec: AnimImageDecoder&, src: const u8[:], canvas: AnimCanvas&) -> AnimImageInfo, DemuxStatus {
+// Parses WebP container headers without allocating `AnimCanvas` buffers.
+fn anim_webp_init_meta(dec: AnimImageDecoder&, src: const u8[:]) -> AnimImageInfo, DemuxStatus {
     dec.format = AnimImageFormat.Webp;
     dec.info = AnimImageInfo { format: AnimImageFormat.Webp };
     dec.pos = 0;
@@ -216,13 +221,21 @@ fn anim_webp_init(dec: AnimImageDecoder&, src: const u8[:], canvas: AnimCanvas&)
     } else {
         return dec.info, DemuxStatus.InvalidHeader;
     }
+    guard anim_valid_dims(w, h) else { return dec.info, DemuxStatus.InvalidHeader; }
     dec.info.width = w;
     dec.info.height = h;
     dec.info.has_alpha = dec.webp.has_alpha;
-    let cst = anim_init_canvas(canvas, w, h, dec.webp.bg_rgba);
-    if !cst.ok() { return dec.info, cst; }
     dec.pos = dec.data_start;
     return dec.info, DemuxStatus.Ok;
+}
+
+// Parses WebP container headers (`VP8X`, `ANIM`, `ANMF`, or static `VP8 `/`VP8L`) and initializes `canvas`.
+fn anim_webp_init(dec: AnimImageDecoder&, src: const u8[:], canvas: AnimCanvas&) -> AnimImageInfo, DemuxStatus {
+    let info, st = anim_webp_init_meta(dec, src);
+    if !st.ok() { return dec.info, st; }
+    let cst = anim_init_canvas(canvas, info.width, info.height, dec.webp.bg_rgba);
+    if !cst.ok() { return dec.info, cst; }
+    return info, DemuxStatus.Ok;
 }
 
 fn webp_apply_alph(

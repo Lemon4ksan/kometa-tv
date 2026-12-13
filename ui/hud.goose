@@ -530,6 +530,9 @@ fn hud_codec_name(codec: kometa_tv::VideoCodec) -> const u8[:] {
         Vp8 => { return "VP8"; },
         Vp9 => { return "VP9"; },
         Av1 => { return "AV1"; },
+        Gif => { return "GIF"; },
+        Apng => { return "APNG"; },
+        Webp => { return "WebP"; },
         Unknown => { return "VIDEO"; },
     }
 }

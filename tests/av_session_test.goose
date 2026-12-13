@@ -12,31 +12,33 @@ import kometa_tv from "..";
 import kometa from "../vendor/kometa-fm";
 import etch from "../vendor/goose-etch";
 
-var g_pcm:       f32[34560]                   = [0.0; 34560];
-var g_vp8:       kometa_video::Vp8Decoder     = kometa_video::Vp8Decoder { .. };
-var g_vp9_work:  kometa_video::Vp9TileWork    = kometa_video::Vp9TileWork { .. };
-var g_h264:      kometa_video::H264Decoder    = kometa_video::H264Decoder { .. };
-var g_dpb:       kometa_video::H264Dpb        = kometa_video::H264Dpb {};
-var g_ctx:       kometa_video::H264FrameCtx   = kometa_video::H264FrameCtx {};
-var g_av1_work:  kometa_video::Av1TileWork    = kometa_video::Av1TileWork {};
-var g_av1_rf:    kometa_video::Av1RefMvFrame  = kometa_video::Av1RefMvFrame {};
-var g_av1_wm:    kometa_video::Av1WedgeMaster = kometa_video::Av1WedgeMaster { data: [] };
-var g_av1_lr:    kometa_video::Av1LrScratch   = kometa_video::Av1LrScratch {};
-var g_frm:       kometa_video::VideoFrame     = kometa_video::VideoFrame { .. };
-var g_audio_ds:  kometa::DeckSource           = kometa::DeckSource { .. };
-var g_audio_dec: kometa_codec::AudioDecoder   = kometa_codec::AudioDecoder { .. };
+var g_pcm:         f32[34560]                   = [0.0; 34560];
+var g_vp8:         kometa_video::Vp8Decoder     = kometa_video::Vp8Decoder { .. };
+var g_vp9_work:    kometa_video::Vp9TileWork    = kometa_video::Vp9TileWork { .. };
+var g_h264:        kometa_video::H264Decoder    = kometa_video::H264Decoder { .. };
+var g_dpb:         kometa_video::H264Dpb        = kometa_video::H264Dpb {};
+var g_ctx:         kometa_video::H264FrameCtx   = kometa_video::H264FrameCtx {};
+var g_av1_work:    kometa_video::Av1TileWork    = kometa_video::Av1TileWork {};
+var g_av1_rf:      kometa_video::Av1RefMvFrame  = kometa_video::Av1RefMvFrame {};
+var g_av1_wm:      kometa_video::Av1WedgeMaster = kometa_video::Av1WedgeMaster { data: [] };
+var g_av1_lr:      kometa_video::Av1LrScratch   = kometa_video::Av1LrScratch {};
+var g_anim_canvas: kometa_tv::AnimCanvas        = kometa_tv::AnimCanvas {};
+var g_frm:         kometa_video::VideoFrame     = kometa_video::VideoFrame { .. };
+var g_audio_ds:    kometa::DeckSource           = kometa::DeckSource { .. };
+var g_audio_dec:   kometa_codec::AudioDecoder   = kometa_codec::AudioDecoder { .. };
 
 fn make_video_work() -> kometa_tv::VideoCodecWork {
     return kometa_tv::VideoCodecWork {
-        vp8:      g_vp8,
-        vp9_work: g_vp9_work,
-        h264:     g_h264,
-        h264_dpb: g_dpb,
-        h264_ctx: g_ctx,
-        av1_work: g_av1_work,
-        av1_rf:   g_av1_rf,
-        av1_wm:   g_av1_wm,
-        av1_lr:   g_av1_lr,
+        vp8:         g_vp8,
+        vp9_work:    g_vp9_work,
+        h264:        g_h264,
+        h264_dpb:    g_dpb,
+        h264_ctx:    g_ctx,
+        av1_work:    g_av1_work,
+        av1_rf:      g_av1_rf,
+        av1_wm:      g_av1_wm,
+        av1_lr:      g_av1_lr,
+        anim_canvas: g_anim_canvas,
     };
 }
 
@@ -1883,6 +1885,207 @@ fn test_mkv_sync_skip_export_before_us() {
     assert(sess.dec.skip_export_before_us == -1);
 }
 
+fn push_gif_1x1_frame(out: u8[>..]&, delay_cs: u8, px_idx: u8) {
+    out.push(0x21);
+    out.push(0xF9);
+    out.push(4);
+    out.push(0x04);
+    out.push(delay_cs);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    out.push(0x2C);
+    for _ in 4 { out.push(0); }
+    out.push(1);
+    out.push(0);
+    out.push(1);
+    out.push(0);
+    out.push(0);
+    out.push(2);
+    out.push(2);
+    let b0: u8 = 4 | ((px_idx & 3) << 3) | ((5 & 3) << 6);
+    out.push(b0);
+    out.push(1);
+    out.push(0);
+}
+
+fn build_test_gif_anim(out: u8[>..]&) {
+    out.clear();
+    out.append("GIF89a");
+    out.push(1);
+    out.push(0);
+    out.push(1);
+    out.push(0);
+    out.push(0x81);
+    out.push(0);
+    out.push(0);
+    const PAL: u8[12] = [10, 20, 30, 200, 10, 20, 20, 210, 30, 30, 40, 220];
+    out.append(PAL[..]);
+    out.push(0x21);
+    out.push(0xFF);
+    out.push(11);
+    out.append("NETSCAPE2.0");
+    out.push(3);
+    out.push(1);
+    out.push(0);
+    out.push(0);
+    out.push(0);
+    push_gif_1x1_frame(out, 5, 1);
+    push_gif_1x1_frame(out, 7, 2);
+    push_gif_1x1_frame(out, 8, 3);
+    out.push(0x3B);
+}
+
+fn push_png_be32(out: u8[>..]&, v: u32) {
+    out.push(((v >> 24) & 0xFF) as! u8);
+    out.push(((v >> 16) & 0xFF) as! u8);
+    out.push(((v >> 8) & 0xFF) as! u8);
+    out.push((v & 0xFF) as! u8);
+}
+
+fn push_png_chunk_be(out: u8[>..]&, tag: const u8[:], pay: const u8[:]) {
+    push_png_be32(out, pay.len as! u32);
+    let cs = out.len;
+    out.append(tag);
+    out.append(pay);
+    var crc: u32 = 0xFFFFFFFF;
+    let chunk_s = out[cs..out.len];
+    for i in chunk_s.len {
+        let b: u32 = chunk_s[i];
+        crc ^= b;
+        for _ in 8 {
+            let m: u32 = if (crc & 1) != 0 { 0xEDB88320 } else { 0 };
+            crc = (crc >> 1) ^ m;
+        }
+    }
+    push_png_be32(out, ~crc);
+}
+
+fn append_zlib_rgb1_idat(out: u8[>..]&, is_fdat: bool, seq: u32, r: u8, g: u8, b: u8) {
+    var pay: u8[>..] = [];
+    if is_fdat { push_png_be32(pay, seq); }
+    pay.push(0x78);
+    pay.push(0x01);
+    pay.push(0x01);
+    pay.push(4);
+    pay.push(0);
+    pay.push(0xFB);
+    pay.push(0xFF);
+    var s1: u32 = 1;
+    var s2: u32 = 0;
+    const PX: u8[4] = [0, r, g, b];
+    for i in 4 {
+        let v: u32 = PX[i];
+        pay.push(PX[i]);
+        s1 = (s1 + v) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    push_png_be32(pay, (s2 << 16) | s1);
+    push_png_chunk_be(out, if is_fdat { "fdAT" } else { "IDAT" }, pay[..]);
+}
+
+fn build_test_png_solid(out: u8[>..]&, animated: bool) {
+    out.clear();
+    const PNG_SIG: u8[8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    out.append(PNG_SIG[..]);
+    var ihdr: u8[13] = [0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0];
+    push_png_chunk_be(out, "IHDR", ihdr[..]);
+    if animated {
+        const ACTL: u8[8] = [0, 0, 0, 2, 0, 0, 0, 0];
+        push_png_chunk_be(out, "acTL", ACTL[..]);
+        var fc0: u8[26] = [0; 26];
+        fc0[7] = 1;
+        fc0[11] = 1;
+        fc0[21] = 4;
+        fc0[23] = 100;
+        push_png_chunk_be(out, "fcTL", fc0[..]);
+    }
+    append_zlib_rgb1_idat(out, false, 0, 0x11, 0x22, 0x33);
+    if animated {
+        var fc1: u8[26] = [0; 26];
+        fc1[3] = 1;
+        fc1[7] = 1;
+        fc1[11] = 1;
+        fc1[21] = 6;
+        fc1[23] = 100;
+        push_png_chunk_be(out, "fcTL", fc1[..]);
+        append_zlib_rgb1_idat(out, true, 2, 0x44, 0x55, 0x66);
+    }
+    var empty: u8[0] = [];
+    push_png_chunk_be(out, "IEND", empty[..]);
+}
+
+fn check_gif_session() {
+    var vid = make_video_work();
+    var work = make_work();
+    var rgba: u8[>..] = [];
+    var gif:  u8[>..] = [];
+    build_test_gif_anim(gif);
+    var sess = kometa_av::AvSession { .. };
+    assert(kometa_av::av_open_memory(sess, vid, work, gif[..]) == kometa_av::AvStatus.Ready);
+    let info = kometa_av::av_info(sess);
+    assert(info.container == kometa_av::AvContainer.AnimImage);
+    assert(info.video_codec == kometa_tv::VideoCodec.Gif);
+    assert(info.width == 1 && info.height == 1);
+    assert(info.duration_us == 200_000 && info.seekable && info.default_loop && !info.has_audio);
+
+    assert(step_video_mem(sess, vid, work.frame, gif[..]) == kometa_av::AvStatus.VideoFrame);
+    let n0, w0, h0, ok0 = kometa_av::convert_frame_to_rgba(work.frame, rgba);
+    assert(ok0 && n0 == 4 && w0 == 1 && h0 == 1 && rgba[0] == 200 && rgba[1] == 10 && rgba[2] == 20);
+    assert(step_video_mem(sess, vid, work.frame, gif[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 50_000 && work.frame.duration_us == 70_000);
+    assert(step_video_mem(sess, vid, work.frame, gif[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 120_000 && work.frame.duration_us == 80_000);
+    assert(step_video_mem(sess, vid, work.frame, gif[..]) == kometa_av::AvStatus.Eos);
+
+    assert(kometa_av::av_seek_video_us(sess, vid, 60_000) == kometa_av::AvStatus.Ok);
+    assert(step_video_mem(sess, vid, work.frame, gif[..]) == kometa_av::AvStatus.VideoFrame);
+    let _, _, _, ok1 = kometa_av::convert_frame_to_rgba(work.frame, rgba);
+    assert(ok1 && work.frame.pts_us == 50_000 && rgba[0] == 20 && rgba[1] == 210 && rgba[2] == 30);
+
+    assert(kometa_av::av_seek_video_us(sess, vid, 500_000) == kometa_av::AvStatus.Ok);
+    assert(step_video_mem(sess, vid, work.frame, gif[..]) == kometa_av::AvStatus.VideoFrame);
+    let _, _, _, ok2 = kometa_av::convert_frame_to_rgba(work.frame, rgba);
+    assert(ok2 && work.frame.pts_us == 120_000 && rgba[0] == 30 && rgba[1] == 40 && rgba[2] == 220);
+    assert(step_video_mem(sess, vid, work.frame, gif[..]) == kometa_av::AvStatus.Eos);
+
+    let _, k_ok = kometa_av::av_seek_video_keyframe(sess, vid, 0, true);
+    assert(k_ok);
+    assert(step_video_mem(sess, vid, work.frame, gif[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 0);
+}
+
+fn test_anim_image_sessions() {
+    check_gif_session();
+    var vid = make_video_work();
+    var work = make_work();
+    var rgba: u8[>..] = [];
+
+    var png: u8[>..] = [];
+    build_test_png_solid(png, false);
+    var s_png = kometa_av::AvSession { .. };
+    assert(kometa_av::av_open_video_memory(s_png, vid, png[..]) == kometa_av::AvStatus.Ready);
+    let pi = kometa_av::av_info(s_png);
+    assert(pi.container == kometa_av::AvContainer.AnimImage && pi.video_codec == kometa_tv::VideoCodec.Apng);
+    assert(pi.duration_us == 0 && !pi.seekable && !pi.default_loop);
+    assert(step_video_mem(s_png, vid, work.frame, png[..]) == kometa_av::AvStatus.VideoFrame);
+    let _, _, _, okp = kometa_av::convert_frame_to_rgba(work.frame, rgba);
+    assert(okp && rgba[0] == 0x11 && rgba[1] == 0x22 && rgba[2] == 0x33 && rgba[3] == 255);
+    assert(step_video_mem(s_png, vid, work.frame, png[..]) == kometa_av::AvStatus.Eos);
+
+    build_test_png_solid(png, true);
+    var s_apng = kometa_av::AvSession { .. };
+    assert(kometa_av::av_open_video_memory(s_apng, vid, png[..]) == kometa_av::AvStatus.Ready);
+    let ai = kometa_av::av_info(s_apng);
+    assert(ai.container == kometa_av::AvContainer.AnimImage && ai.video_codec == kometa_tv::VideoCodec.Apng);
+    assert(ai.duration_us == 100_000 && ai.seekable && ai.default_loop);
+    assert(step_video_mem(s_apng, vid, work.frame, png[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.duration_us == 40_000);
+    assert(step_video_mem(s_apng, vid, work.frame, png[..]) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us == 40_000 && work.frame.duration_us == 60_000);
+    assert(step_video_mem(s_apng, vid, work.frame, png[..]) == kometa_av::AvStatus.Eos);
+}
+
 fn run_all_tests() {
     test_av_open_memory_errors();
     test_synthetic_ivf_and_video_only();
@@ -1898,6 +2101,7 @@ fn run_all_tests() {
     test_mkv_tail_seekhead_cues_seek();
     test_mkv_content_encodings_session();
     test_mkv_sync_skip_export_before_us();
+    test_anim_image_sessions();
     var real_cnt: i64 = 0;
     if test_real_mp4_clip("sample_av.mp4", false) { real_cnt += 1; }
     if test_real_mp4_clip("sample_moov_end.mp4", true) { real_cnt += 1; }

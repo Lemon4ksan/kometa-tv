@@ -374,6 +374,7 @@ fn test_gif_anim() {
     let info, st = kometa_tv::anim_init(dec, gif[..], canvas);
     assert(kometa_tv::ok(st));
     assert_info(info, kometa_tv::AnimImageFormat.Gif, 2, 2, 3, 2, true);
+    assert(info.duration_us == 120000);
 
     assert(kometa_tv::ok(kometa_tv::anim_next_frame(dec, gif[..], canvas, vp8, yuv, meta)));
     assert_meta(meta, 50000, 0, 0);
@@ -483,6 +484,7 @@ fn test_apng_static() {
     let i3, s3 = kometa_tv::anim_init(dec, p3[..], canvas);
     assert(kometa_tv::ok(s3));
     assert_info(i3, kometa_tv::AnimImageFormat.Apng, 2, 1, 1, 1, true);
+    assert(i3.duration_us == 0);
     assert(kometa_tv::ok(kometa_tv::anim_next_frame(dec, p3[..], canvas, vp8, yuv, meta)));
     assert_px(canvas.rgba[..], 0, 200, 10, 20, 128);
     assert_px(canvas.rgba[..], 1, 30, 150, 40, 255);
@@ -518,6 +520,7 @@ fn test_apng_anim() {
     let info, st = kometa_tv::anim_init(dec, ap[..], canvas);
     assert(kometa_tv::ok(st));
     assert_info(info, kometa_tv::AnimImageFormat.Apng, 2, 1, 2, 4, true);
+    assert(info.duration_us == 100000);
 
     assert(kometa_tv::ok(kometa_tv::anim_next_frame(dec, ap[..], canvas, vp8, yuv, meta)));
     assert_meta(meta, 30000, 0, 0);
@@ -628,6 +631,7 @@ fn test_webp_static_and_anim() {
     let i1, s1 = kometa_tv::anim_init(dec, w1[..], canvas);
     assert(kometa_tv::ok(s1));
     assert_info(i1, kometa_tv::AnimImageFormat.Webp, 1, 1, 1, 1, true);
+    assert(i1.duration_us == 0);
     assert(kometa_tv::ok(kometa_tv::anim_next_frame(dec, w1[..], canvas, vp8, yuv, meta)));
     assert_meta(meta, 0, 0, 0);
     assert_px(canvas.rgba[..], 0, 0x12, 0x34, 0x56, 0x80);
@@ -668,6 +672,7 @@ fn test_webp_static_and_anim() {
     let ia, sa = kometa_tv::anim_init(dec, wa[..], canvas);
     assert(kometa_tv::ok(sa));
     assert_info(ia, kometa_tv::AnimImageFormat.Webp, 2, 2, 5, 2, true);
+    assert(ia.duration_us == 65000);
     assert(kometa_tv::ok(kometa_tv::anim_next_frame(dec, wa[..], canvas, vp8, yuv, meta)));
     assert_meta(meta, 40000, 0, 0);
     assert_px(canvas.rgba[..], 0, 255, 0, 0, 128);

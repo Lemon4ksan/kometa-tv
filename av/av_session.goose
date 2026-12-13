@@ -12,6 +12,7 @@ const AV_VIDEO_IO_WIN:    i64 = 262144;
 const AV_VIDEO_IO_CAP:    i64 = 4194304;
 const AV_COMPACT_THRESH:  i64 = 131072;
 const AV_WEBM_MAX_UNPACK: i64 = 16777216;
+const AV_ANIM_IO_CAP:     i64 = 134217728;
 
 // Lifecycle status returned by `AvSession` probe, read, decode, and seek operations.
 enum AvStatus {
@@ -31,6 +32,7 @@ enum AvContainer {
     Webm,
     Ivf,
     AnnexBH264,
+    AnimImage,
 }
 
 enum AvPhase {
@@ -40,6 +42,7 @@ enum AvPhase {
     ProbeMp4LoadMoov,
     ProbeWebmHeader,
     ProbeWebmCues,
+    ProbeAnimLoad,
     ProbeAudio,
     Streaming,
     Error,
@@ -64,17 +67,18 @@ struct AvNeed {
 
 // Summary metadata for the opened video and optional audio tracks.
 struct AvMediaInfo {
-    container:   AvContainer               = AvContainer.Unknown,
-    video_codec: kometa_tv::VideoCodec     = kometa_tv::VideoCodec.Unknown,
-    audio_codec: kometa_codec::AudioFormat = kometa_codec::AudioFormat.Unknown,
-    width:       i64                       = 0,
-    height:      i64                       = 0,
-    duration_us: i64                       = 0,
-    has_video:   bool                      = false,
-    has_audio:   bool                      = false,
-    sample_rate: u32                       = 0,
-    channels:    u8                        = 0,
-    seekable:    bool                      = false,
+    container:    AvContainer               = AvContainer.Unknown,
+    video_codec:  kometa_tv::VideoCodec     = kometa_tv::VideoCodec.Unknown,
+    audio_codec:  kometa_codec::AudioFormat = kometa_codec::AudioFormat.Unknown,
+    width:        i64                       = 0,
+    height:       i64                       = 0,
+    duration_us:  i64                       = 0,
+    has_video:    bool                      = false,
+    has_audio:    bool                      = false,
+    sample_rate:  u32                       = 0,
+    channels:     u8                        = 0,
+    seekable:     bool                      = false,
+    default_loop: bool                      = false,
 }
 
 // Caller-owned codec, frame, and audio source workspaces passed into `AvSession` calls.
@@ -100,6 +104,9 @@ root struct AvSession {
     mp4:                    kometa_tv::Mp4VideoCursor    = kometa_tv::Mp4VideoCursor { .. },
     webm:                   kometa_tv::WebmVideoCursor   = kometa_tv::WebmVideoCursor { .. },
     ivf:                    kometa_tv::IvfCursor         = kometa_tv::IvfCursor { .. },
+    anim:                   kometa_tv::AnimImageDecoder  = kometa_tv::AnimImageDecoder {},
+    anim_last_meta:         kometa_tv::AnimFrameMeta     = kometa_tv::AnimFrameMeta {},
+    anim_canvas_ready:      bool                         = false,
     annexb_pos:             i64                          = 0,
     video_meta_buf:         u8[>..]                      = [],
     video_io_buf:           u8[>..]                      = [],
@@ -214,6 +221,9 @@ fn av_reset_video_cursors(s: AvSession&, vid: kometa_tv::VideoCodecWork&) {
     kometa_tv::mp4_reset_cursor(s.mp4);
     s.webm = kometa_tv::WebmVideoCursor { .. };
     s.ivf = kometa_tv::IvfCursor { .. };
+    s.anim = kometa_tv::AnimImageDecoder {};
+    s.anim_last_meta = kometa_tv::AnimFrameMeta {};
+    s.anim_canvas_ready = false;
     s.annexb_pos = 0;
     s.video_meta_buf.clear();
     s.video_io_buf.clear();
@@ -671,6 +681,33 @@ fn av_probe_annexb_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvSta
     return av_mark_video_only_ready(s);
 }
 
+fn av_anim_codec(fmt: kometa_tv::AnimImageFormat) -> kometa_tv::VideoCodec {
+    if fmt == kometa_tv::AnimImageFormat.Gif { return kometa_tv::VideoCodec.Gif; }
+    if fmt == kometa_tv::AnimImageFormat.Apng { return kometa_tv::VideoCodec.Apng; }
+    if fmt == kometa_tv::AnimImageFormat.Webp { return kometa_tv::VideoCodec.Webp; }
+    return kometa_tv::VideoCodec.Unknown;
+}
+
+fn av_probe_anim_load_step(s: AvSession&) -> AvStatus {
+    if s.video_io_buf.len < s.file_size {
+        return av_set_need(s, AvNeedOwner.VideoMeta, s.video_io_buf.len, 1, s.file_size - s.video_io_buf.len);
+    }
+    let ainfo, ast = kometa_tv::anim_init_meta(s.anim, s.video_io_buf[..]);
+    guard ast.ok() else { return av_fail(s); }
+    s.anim_canvas_ready = false;
+    s.info.container = AvContainer.AnimImage;
+    s.info.video_codec = av_anim_codec(ainfo.format);
+    s.info.width = ainfo.width;
+    s.info.height = ainfo.height;
+    s.info.duration_us = ainfo.duration_us;
+    s.info.has_video = true;
+    s.info.has_audio = false;
+    s.info.seekable = ainfo.frame_count > 1 && ainfo.duration_us > 0;
+    s.info.default_loop = ainfo.frame_count > 1 && ainfo.loop_count == 0;
+    s.may_have_audio = false;
+    return av_mark_video_only_ready(s);
+}
+
 fn av_probe_head_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatus {
     if kometa_tv::ivf_probe(s.video_meta_buf[..]) { return av_probe_ivf_step(s, vid); }
     if kometa_tv::webm_probe(s.video_meta_buf[..]) {
@@ -685,9 +722,18 @@ fn av_probe_head_step(s: AvSession&, vid: kometa_tv::VideoCodecWork&) -> AvStatu
         s.phase = AvPhase.ProbeMp4Scan;
         return av_probe_mp4_scan_buf(s, vid);
     }
+    if kometa_tv::anim_probe(s.video_meta_buf[..]) != kometa_tv::AnimImageFormat.Unknown {
+        guard s.file_size > 0 && s.file_size <= AV_ANIM_IO_CAP else { return av_fail(s); }
+        s.video_io_buf.clear();
+        s.video_io_buf.append(s.video_meta_buf[..]);
+        s.video_io_start = 0;
+        s.video_meta_buf.clear();
+        s.phase = AvPhase.ProbeAnimLoad;
+        return av_probe_anim_load_step(s);
+    }
     let head_len = s.video_meta_buf.len;
-    if head_len < 8 && head_len < s.file_size && !kometa_tv::looks_like_annexb(s.video_meta_buf[..]) {
-        return av_set_need(s, AvNeedOwner.VideoMeta, head_len, 8 - head_len, AV_PROBE_HEAD_WIN);
+    if head_len < 12 && head_len < s.file_size && !kometa_tv::looks_like_annexb(s.video_meta_buf[..]) {
+        return av_set_need(s, AvNeedOwner.VideoMeta, head_len, 12 - head_len, AV_PROBE_HEAD_WIN);
     }
     if kometa_tv::looks_like_annexb(s.video_meta_buf[..]) { return av_probe_annexb_step(s, vid); }
     return av_fail(s);
@@ -719,6 +765,13 @@ fn av_feed_video_meta_only(
     file_offset: i64,
     data:        const u8[:],
 ) -> AvStatus {
+    if s.phase == AvPhase.ProbeAnimLoad {
+        guard file_offset == s.video_io_buf.len && data.len <= AV_ANIM_IO_CAP - s.video_io_buf.len else {
+            return av_fail(s);
+        }
+        s.video_io_buf.append(data);
+        return av_probe_anim_load_step(s);
+    }
     if s.phase == AvPhase.ProbeMp4LoadMoov {
         return av_probe_mp4_load_moov_step(s, vid, file_offset, data);
     }
@@ -1177,6 +1230,54 @@ fn av_step_streaming_video(
     return h, dst;
 }
 
+fn av_export_anim_frame(
+    s:    AvSession&,
+    vid:  const kometa_tv::VideoCodecWork&,
+    frm:  kometa_video::VideoFrame&,
+    meta: const kometa_tv::AnimFrameMeta&,
+) -> AvStatus {
+    s.last_video_pts_us = meta.pts_us;
+    let err = kometa_video::export_rgba8_frame(
+        frm, meta.width, meta.height, vid.anim_canvas.rgba[..],
+        meta.pts_us, meta.delay_us, meta.frame_index == 0,
+    );
+    guard kometa_video::ok(err) else { return av_fail_video(s, err); }
+    return AvStatus.VideoFrame;
+}
+
+fn av_step_anim_video(
+    s:   AvSession&,
+    vid: kometa_tv::VideoCodecWork&,
+    frm: kometa_video::VideoFrame&,
+) -> bool, AvStatus {
+    if !s.anim_canvas_ready {
+        let bg: u32 = if s.anim.format == kometa_tv::AnimImageFormat.Webp { s.anim.webp.bg_rgba } else { 0 };
+        let cst = kometa_tv::anim_init_canvas(vid.anim_canvas, s.info.width, s.info.height, bg);
+        guard cst.ok() else { return true, av_fail_video(s, kometa_video::VideoError.InvalidDimensions); }
+        s.anim_canvas_ready = true;
+    }
+    var meta = kometa_tv::AnimFrameMeta {};
+    let ast = kometa_tv::anim_next_frame(s.anim, s.video_io_buf[..], vid.anim_canvas, vid.vp8, frm, meta);
+    if ast == kometa_tv::DemuxStatus.End {
+        if s.seek_preroll_us >= 0 && s.has_preroll_last {
+            s.seek_preroll_us = -1;
+            s.has_preroll_last = false;
+            return true, av_export_anim_frame(s, vid, frm, s.anim_last_meta);
+        }
+        s.video_eos = true;
+        return true, AvStatus.Eos;
+    }
+    guard ast.ok() else { return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream); }
+    if s.seek_preroll_us >= 0 && meta.pts_us + meta.delay_us <= s.seek_preroll_us {
+        s.has_preroll_last = true;
+        s.anim_last_meta = meta;
+        return false, AvStatus.Ok;
+    }
+    s.seek_preroll_us = -1;
+    s.has_preroll_last = false;
+    return true, av_export_anim_frame(s, vid, frm, meta);
+}
+
 fn av_step_video_once(
     s:   AvSession&,
     vid: kometa_tv::VideoCodecWork&,
@@ -1184,6 +1285,9 @@ fn av_step_video_once(
 ) -> bool, AvStatus {
     let handled, dst = av_drain_or_flush_step(s, vid, frm);
     if handled { return true, dst; }
+    if s.info.container == AvContainer.AnimImage {
+        return av_step_anim_video(s, vid, frm);
+    }
     if s.info.container == AvContainer.Mp4 && !s.mp4.is_fragmented {
         return av_step_mp4_nonfrag(s, vid, frm);
     }
@@ -1417,7 +1521,20 @@ fn av_seek_mp4_with_ckpt(
     return true;
 }
 
+fn av_seek_anim_video(s: AvSession&, vid: kometa_tv::VideoCodecWork&, tgt: i64) {
+    let need_reset = tgt == 0 || tgt < s.anim.pts_us || s.video_eos || s.anim.ended || s.anim.frame_idx == 0;
+    if s.anim_canvas_ready && need_reset {
+        kometa_tv::anim_reset(s.anim, vid.anim_canvas);
+    }
+    av_reset_video_decode_flags(s, vid, true);
+    s.seek_preroll_us = if tgt > 0 { tgt } else { -1 };
+}
+
 fn av_seek_video(s: AvSession&, vid: kometa_tv::VideoCodecWork&, tgt: i64) {
+    if s.info.container == AvContainer.AnimImage {
+        av_seek_anim_video(s, vid, tgt);
+        return;
+    }
     if s.info.container == AvContainer.Mp4 && !s.mp4.is_fragmented {
         let kidx = kometa_tv::mp4_find_seek_sample(s.mp4, tgt);
         if av_can_fast_fwd_mp4(s, kidx, tgt) {
@@ -1477,6 +1594,10 @@ fn av_seek_video_keyframe(
         if !force && av_can_reuse_keyframe_gop(s, kidx) { return kidx, false; }
         av_seek_mp4_to_kidx(s, vid, kidx, -1);
         return kidx, kidx >= 0;
+    }
+    if s.info.container == AvContainer.AnimImage && s.info.seekable {
+        av_seek_video(s, vid, tgt);
+        return 0, true;
     }
     if s.info.container == AvContainer.Webm && s.info.seekable {
         av_reset_video_decode_flags(s, vid, false);

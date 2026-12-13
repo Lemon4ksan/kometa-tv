@@ -9,6 +9,9 @@ enum VideoCodec {
     Vp9,
     Av1,
     H264,
+    Gif,
+    Apng,
+    Webp,
 }
 
 enum DemuxStatus {
