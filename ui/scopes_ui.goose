@@ -11,9 +11,9 @@ import raven from "../vendor/goose-raven";
 
 const SCOPES_COL_BG:        u32 = 0x131316F6;
 const SCOPES_COL_CARD:      u32 = 0x16161AF0;
-const SCOPES_COL_WELL:      u32 = 0x0A0A0DF2;
-const SCOPES_COL_BORDER:    u32 = 0x27272EFF;
-const SCOPES_COL_SUBBORDER: u32 = 0x222229FF;
+const SCOPES_COL_WELL:      u32 = 0x09090BF2;
+const SCOPES_COL_BORDER:    u32 = 0x23232AFF;
+const SCOPES_COL_SUBBORDER: u32 = 0x202028FF;
 const SCOPES_COL_CYAN:      u32 = 0x4EA8C8FF;
 const SCOPES_COL_EMERALD:   u32 = 0x2EC486FF;
 const SCOPES_COL_AMBER:     u32 = 0xE5A00DFF;
@@ -375,23 +375,23 @@ fn scopes_compute_dock_layout(win_w: f32, win_h: f32, lay: const HudLayout&, hud
     d.close_y = d.scope_y + 9.0;
 
     d.stab_x = dock_x + in_pad;
-    d.stab_y = d.scope_y + 34.0;
+    d.stab_y = d.scope_y + 30.0;
     d.stab_w = tab_w;
-    d.stab_h = 22.0;
+    d.stab_h = 20.0;
     d.mode_x = d.stab_x;
     d.mode_y = d.stab_y;
     d.mode_w = d.stab_w;
     d.mode_h = d.stab_h;
 
     d.otab_x = dock_x + in_pad;
-    d.otab_y = d.codec_y + 32.0;
+    d.otab_y = d.codec_y + 30.0;
     d.otab_w = tab_w;
-    d.otab_h = 22.0;
+    d.otab_h = 20.0;
 
     d.ctab_x = dock_x + in_pad;
-    d.ctab_y = d.codec_y + 58.0;
+    d.ctab_y = d.codec_y + 52.0;
     d.ctab_w = tab_w;
-    d.ctab_h = 22.0;
+    d.ctab_h = 20.0;
     return d;
 }
 
@@ -753,23 +753,6 @@ fn scopes_draw_bitstream_overlay(
     let _ = raven::dl_pop_clip(dl);
 }
 
-fn scopes_draw_pill(
-    dl:     raven::DisplayList&,
-    font:   u32,
-    x:      f32,
-    y:      f32,
-    text:   const u8[:],
-    fg_col: u32,
-    bg_col: u32,
-) {
-    guard text.len > 0 else { return; }
-    let tm = hud_measure_text(font, 10.0, text, false);
-    let pw = tm.width_px + 12.0;
-    let ph: f32 = 17.0;
-    let _ = raven::dl_push_rect(dl, x, y, pw, ph, 3.0, bg_col);
-    let _ = raven::dl_push_text(dl, font, 10.0, x + 6.0, y + 2.5, text, fg_col);
-}
-
 fn scopes_draw_fit_tex(
     dl:    raven::DisplayList&,
     tex:   u32,
@@ -783,7 +766,7 @@ fn scopes_draw_fit_tex(
     label: const u8[:],
 ) {
     guard bw > 8.0 && bh > 8.0 else { return; }
-    let _ = raven::dl_push_rect(dl, bx, by, bw, bh, 3.0, SCOPES_COL_WELL);
+    let _ = raven::dl_push_rect(dl, bx, by, bw, bh, 2.0, SCOPES_COL_WELL);
     if tex != 0 && tw > 0 && th > 0 {
         let tw_f: f32 = tw;
         let aspect = tw_f / th;
@@ -802,7 +785,6 @@ fn scopes_draw_fit_tex(
         let ty = by + hud_max_f32((bh - tm.height_px) * 0.5, 4.0);
         let _ = raven::dl_push_text(dl, font, 10.0, tx, ty, label, HUD_COL_TEXT_MUTED);
     }
-    let _ = raven::dl_push_rect_outline(dl, bx, by, bw, bh, 3.0, 1.0, SCOPES_COL_SUBBORDER);
 }
 
 fn scopes_draw_single_or_all_scopes(
@@ -846,25 +828,21 @@ fn scopes_draw_seg_strip(
 ) {
     let n = labels.len;
     guard n > 0 && w > 24.0 && h > 10.0 else { return; }
-    let _ = raven::dl_push_rect(dl, x, y, w, h, 4.0, SCOPES_COL_WELL);
-    let _ = raven::dl_push_rect_outline(dl, x, y, w, h, 4.0, 1.0, SCOPES_COL_SUBBORDER);
+    let _ = raven::dl_push_rect(dl, x, y + h - 1.0, w, 1.0, 0.0, SCOPES_COL_SUBBORDER);
     let nf: f32 = n;
     let cw = w / nf;
     for i in n {
         let fi: f32 = i;
         let sx = x + fi * cw;
         let is_act = (i as! i32) == active;
-        if i > 0 {
-            let _ = raven::dl_push_rect(dl, sx, y + 3.0, 1.0, h - 6.0, 0.0, SCOPES_COL_SUBBORDER);
-        }
         if is_act {
-            let _ = raven::dl_push_rect(dl, sx + 1.0, y + 1.0, cw - 2.0, h - 2.0, 3.0, 0x24242CFF);
-            let _ = raven::dl_push_rect_outline(dl, sx + 1.0, y + 1.0, cw - 2.0, h - 2.0, 3.0, 1.0, 0xE5A00D77);
+            let uw = hud_max_f32(cw - 8.0, 4.0);
+            let _ = raven::dl_push_rect(dl, sx + 4.0, y + h - 2.0, uw, 2.0, 0.0, SCOPES_COL_AMBER);
         }
-        let fg: u32 = if is_act { SCOPES_COL_AMBER } else { HUD_COL_TEXT_MUTED };
+        let fg: u32 = if is_act { SCOPES_COL_AMBER } else { 0x7E7E8AFF };
         let tm = hud_measure_text(font_ui, 10.0, labels[i], false);
         let tx = sx + hud_max_f32((cw - tm.width_px) * 0.5, 2.0);
-        let ty = y + hud_max_f32((h - tm.height_px) * 0.5, 2.0);
+        let ty = y + hud_max_f32((h - tm.height_px) * 0.5 - 1.0, 1.0);
         let _ = raven::dl_push_text(dl, font_ui, 10.0, tx, ty, labels[i], fg);
     }
 }
@@ -879,11 +857,10 @@ fn scopes_draw_video_section(
     font_mono: u32,
 ) {
     let in_pad: f32 = 12.0;
-    let hdr_y = dlay.scope_y + 11.0;
+    let hdr_y = dlay.scope_y + 10.0;
     let _ = raven::dl_push_text(dl, font_ui, 11.5, dlay.scope_x + in_pad, hdr_y, "Signal Scopes", HUD_COL_TEXT);
 
-    let _ = raven::dl_push_rect(dl, dlay.close_x, dlay.close_y, dlay.close_w, dlay.close_h, 3.0, 0xFFFFFF0E);
-    let _ = raven::dl_push_text(dl, font_mono, 10.5, dlay.close_x + 7.5, dlay.close_y + 3.0, "x", HUD_COL_TEXT_MUTED);
+    let _ = raven::dl_push_text(dl, font_mono, 11.0, dlay.close_x + 7.5, dlay.close_y + 2.0, "x", HUD_COL_TEXT_MUTED);
 
     let scope_tabs: (const u8[:])[4] = ["Wave", "Parade", "Vec", "All"];
     scopes_draw_seg_strip(
@@ -891,7 +868,7 @@ fn scopes_draw_video_section(
         scope_tabs[..], scopes_dock_to_i32(mode),
     );
 
-    let img_y = dlay.stab_y + dlay.stab_h + 8.0;
+    let img_y = dlay.stab_y + dlay.stab_h + 6.0;
     let img_h = hud_max_f32(dlay.scope_y + dlay.scope_h - 24.0 - img_y, 28.0);
     let img_w = hud_max_f32(dlay.scope_w - in_pad * 2.0, 40.0);
     scopes_draw_single_or_all_scopes(dl, mode, tex, dlay.scope_x + in_pad, img_y, img_w, img_h, font_ui);
@@ -939,8 +916,7 @@ fn scopes_draw_bitrate_sparkline(
     h:    f32,
 ) {
     guard w > 16.0 && h > 10.0 else { return; }
-    let _ = raven::dl_push_rect(dl, x, y, w, h, 3.0, SCOPES_COL_WELL);
-    let _ = raven::dl_push_rect_outline(dl, x, y, w, h, 3.0, 1.0, SCOPES_COL_SUBBORDER);
+    let _ = raven::dl_push_rect(dl, x, y, w, h, 2.0, SCOPES_COL_WELL);
     let n = if hist.count > kometa_video::BITRATE_HIST_CAP {
         kometa_video::BITRATE_HIST_CAP
     } else {
@@ -1011,9 +987,9 @@ fn scopes_draw_codec_section(
     var tag: u8[>..] = [];
     tag.append(str(hud_codec_name(codec.video_codec), " ", scopes_frame_type_name(codec.frame_type)));
     let t_tm = hud_measure_text(font_ui, 10.0, tag[..], false);
-    scopes_draw_pill(
-        dl, font_ui, dlay.codec_x + dlay.codec_w - in_pad - t_tm.width_px - 12.0, hdr_y - 1.0,
-        tag[..], HUD_COL_TEXT, 0xE5A00D26,
+    let _ = raven::dl_push_text(
+        dl, font_ui, 10.0, dlay.codec_x + dlay.codec_w - in_pad - t_tm.width_px, hdr_y + 1.0,
+        tag[..], 0xE5A00DCC,
     );
 
     let ov_tabs: (const u8[:])[4] = ["Off", "MV", "QP", "Blk"];
@@ -1027,7 +1003,7 @@ fn scopes_draw_codec_section(
     scopes_format_codec_metrics(codec, m_buf);
     var m_trunc: u8[>..] = [];
     hud_truncate_utf8(font_mono, 10.0, m_buf[..], iw, m_trunc);
-    let m_y = dlay.ctab_y + dlay.ctab_h + 7.0;
+    let m_y = dlay.ctab_y + dlay.ctab_h + 6.0;
     let _ = raven::dl_push_text(dl, font_mono, 10.0, dlay.codec_x + in_pad, m_y, m_trunc[..], HUD_COL_TEXT);
 
     let ip, pp, sp = scopes_calc_block_pcts(codec);
@@ -1060,8 +1036,7 @@ fn scopes_draw_fft_bars(
     h:     f32,
 ) {
     guard w > 32.0 && h > 14.0 else { return; }
-    let _ = raven::dl_push_rect(dl, x, y, w, h, 3.0, SCOPES_COL_WELL);
-    let _ = raven::dl_push_rect_outline(dl, x, y, w, h, 3.0, 1.0, SCOPES_COL_SUBBORDER);
+    let _ = raven::dl_push_rect(dl, x, y, w, h, 2.0, SCOPES_COL_WELL);
     let slot_w = (w - 6.0) / 32.0;
     let bar_w = hud_max_f32(slot_w - 1.2, 1.5);
     let max_bh = h - 4.0;

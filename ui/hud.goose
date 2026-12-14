@@ -9,9 +9,9 @@ import av from "../av";
 import kometa_tv from "..";
 import raven from "../vendor/goose-raven";
 
-const HUD_TOP_HEIGHT:    f32 = 38.0;
+const HUD_TOP_HEIGHT:    f32 = 32.0;
 const HUD_BAR_MARGIN:    f32 = 0.0;
-const HUD_BAR_HEIGHT:    f32 = 72.0;
+const HUD_BAR_HEIGHT:    f32 = 46.0;
 const HUD_BAR_MAX_W:     f32 = 10000.0;
 const HUD_SEEK_HIT_PAD:  f32 = 8.0;
 const HUD_HIDE_DELAY_US: i64 = 2_500_000;
@@ -19,19 +19,19 @@ const HUD_MAX_I64:       i64 = 9_223_372_036_854_775_807;
 
 const HUD_COL_BACKDROP:    u32 = 0x0B0B0DFF;
 const HUD_COL_VIDEO_FRAME: u32 = 0x27272E99;
-const HUD_COL_TOP_GLASS:   u32 = 0x131316E6;
-const HUD_COL_TOP_TINT:    u32 = 0x131316F4;
-const HUD_COL_TOP_BORDER:  u32 = 0x27272EFF;
-const HUD_COL_GLASS:       u32 = 0x131316E6;
-const HUD_COL_BAR_TINT:    u32 = 0x131316F4;
-const HUD_COL_BAR_BORDER:  u32 = 0x27272EFF;
+const HUD_COL_TOP_GLASS:   u32 = 0x121215E6;
+const HUD_COL_TOP_TINT:    u32 = 0x121215F2;
+const HUD_COL_TOP_BORDER:  u32 = 0x23232AFF;
+const HUD_COL_GLASS:       u32 = 0x121215E6;
+const HUD_COL_BAR_TINT:    u32 = 0x121215F4;
+const HUD_COL_BAR_BORDER:  u32 = 0x23232AFF;
 const HUD_COL_WELL_BG:     u32 = 0x1B1B20F2;
 const HUD_COL_TRACK_BG:    u32 = 0x2A2A32FF;
 const HUD_COL_TRACK_FILL:  u32 = 0xE5A00DFF; // Studio Amber
 const HUD_COL_TALLY_LIVE:  u32 = 0x2EC486FF; // Reference Tally Green
 const HUD_COL_KNOB:        u32 = 0xF2F2F5FF; // Neutral Ivory
 const HUD_COL_KNOB_HALO:   u32 = 0xE5A00D38;
-const HUD_COL_BTN_HOVER:   u32 = 0xFFFFFF16;
+const HUD_COL_BTN_HOVER:   u32 = 0xFFFFFF14;
 const HUD_COL_PLAY_BG:     u32 = 0x23232AFF;
 const HUD_COL_PLAY_HOVER:  u32 = 0x2E2E38FF;
 const HUD_COL_CLOSE_HOVER: u32 = 0xDC4C4CE0;
@@ -274,7 +274,7 @@ fn hud_layout_top_bar(lay: HudLayout&, w: f32, h: f32) {
     lay.top_h = hud_min_f32(HUD_TOP_HEIGHT, h * 0.4);
 
     guard lay.top_w >= 140.0 else { return; }
-    let bw: f32 = 42.0;
+    let bw: f32 = 40.0;
     let bh = lay.top_h;
     lay.close_x = lay.top_x + lay.top_w - bw;
     lay.close_y = lay.top_y;
@@ -292,126 +292,135 @@ fn hud_layout_top_bar(lay: HudLayout&, w: f32, h: f32) {
     lay.min_h = bh;
 
     if lay.top_w >= 260.0 {
-        let ow: f32 = 30.0;
-        let oh = hud_min_f32(26.0, lay.top_h - 6.0);
+        let ow: f32 = 28.0;
+        let oh = hud_min_f32(24.0, lay.top_h - 4.0);
         lay.open_w = ow;
         lay.open_h = oh;
-        lay.open_x = lay.min_x - 14.0 - ow;
+        lay.open_x = lay.min_x - 10.0 - ow;
         lay.open_y = lay.top_y + (lay.top_h - oh) * 0.5;
     }
 }
 
-fn hud_layout_controls_wide(lay: HudLayout&, row_top: f32, row_h: f32) {
+fn hud_layout_right_cluster(lay: HudLayout&, row_top: f32, row_h: f32) -> f32 {
     let cy = row_top + row_h * 0.5;
-    let cx = lay.bar_x + lay.bar_w * 0.5;
     let bh = hud_min_f32(28.0, row_h);
-
-    lay.play_w = 38.0;
-    lay.play_h = hud_min_f32(32.0, row_h);
-    lay.play_x = cx - lay.play_w * 0.5;
-    lay.play_y = cy - lay.play_h * 0.5;
-
-    lay.step_b_w = 28.0;
-    lay.step_b_h = bh;
-    lay.step_b_x = lay.play_x - 6.0 - lay.step_b_w;
-    lay.step_b_y = cy - bh * 0.5;
-
-    lay.step_f_w = 28.0;
-    lay.step_f_h = bh;
-    lay.step_f_x = lay.play_x + lay.play_w + 6.0;
-    lay.step_f_y = cy - bh * 0.5;
-
-    var cluster_left = lay.step_b_x;
-    if lay.bar_w >= 760.0 {
-        lay.prev_w = 28.0;
-        lay.prev_h = bh;
-        lay.prev_x = lay.step_b_x - 4.0 - 28.0;
-        lay.prev_y = cy - bh * 0.5;
-
-        lay.next_w = 28.0;
-        lay.next_h = bh;
-        lay.next_x = lay.step_f_x + lay.step_f_w + 4.0;
-        lay.next_y = cy - bh * 0.5;
-        cluster_left = lay.prev_x;
-    }
-
-    lay.tc_x = lay.bar_x + 16.0;
-    lay.tc_y = row_top;
-    lay.tc_w = 104.0;
-    lay.tc_h = row_h;
-
-    lay.mute_w = 28.0;
-    lay.mute_h = bh;
-    lay.mute_x = lay.tc_x + lay.tc_w + 10.0;
-    lay.mute_y = cy - bh * 0.5;
-
-    if lay.mute_x + lay.mute_w + 72.0 <= cluster_left - 8.0 {
-        lay.vol_w = 64.0;
-        lay.vol_h = hud_min_f32(24.0, row_h);
-        lay.vol_x = lay.mute_x + lay.mute_w + 6.0;
-        lay.vol_y = cy - lay.vol_h * 0.5;
-    }
+    let th = hud_min_f32(24.0, row_h);
 
     lay.fs_w = 28.0;
     lay.fs_h = bh;
-    lay.fs_x = lay.bar_x + lay.bar_w - 16.0 - lay.fs_w;
+    lay.fs_x = lay.bar_x + lay.bar_w - 10.0 - lay.fs_w;
     lay.fs_y = cy - bh * 0.5;
 
-    lay.anlz_w = 68.0;
-    lay.anlz_h = hud_min_f32(26.0, row_h);
-    lay.anlz_x = lay.fs_x - 8.0 - lay.anlz_w;
-    lay.anlz_y = cy - lay.anlz_h * 0.5;
+    lay.anlz_w = 58.0;
+    lay.anlz_h = th;
+    lay.anlz_x = lay.fs_x - 6.0 - lay.anlz_w;
+    lay.anlz_y = cy - th * 0.5;
 
-    lay.sub_w = 28.0;
+    lay.sub_w = 26.0;
     lay.sub_h = bh;
-    lay.sub_x = lay.anlz_x - 6.0 - lay.sub_w;
+    lay.sub_x = lay.anlz_x - 4.0 - lay.sub_w;
     lay.sub_y = cy - bh * 0.5;
 
-    lay.loop_w = 28.0;
+    lay.loop_w = 26.0;
     lay.loop_h = bh;
     lay.loop_x = lay.sub_x - 4.0 - lay.loop_w;
     lay.loop_y = cy - bh * 0.5;
 
-    lay.speed_w = 42.0;
-    lay.speed_h = hud_min_f32(26.0, row_h);
-    lay.speed_x = lay.loop_x - 6.0 - lay.speed_w;
-    lay.speed_y = cy - lay.speed_h * 0.5;
+    lay.speed_w = 40.0;
+    lay.speed_h = th;
+    lay.speed_x = lay.loop_x - 4.0 - lay.speed_w;
+    lay.speed_y = cy - th * 0.5;
+    return lay.speed_x;
+}
+
+fn hud_layout_controls_wide(lay: HudLayout&, row_top: f32, row_h: f32, playlist_count: i64) {
+    let right_anchor = hud_layout_right_cluster(lay, row_top, row_h);
+    let cy = row_top + row_h * 0.5;
+    let bh = hud_min_f32(28.0, row_h);
+
+    lay.play_w = 30.0;
+    lay.play_h = bh;
+    lay.play_x = lay.bar_x + 10.0;
+    lay.play_y = cy - bh * 0.5;
+    var cur_x = lay.play_x + lay.play_w + 4.0;
+
+    if playlist_count > 1 && lay.bar_w >= 680.0 {
+        lay.prev_w = 26.0;
+        lay.prev_h = bh;
+        lay.prev_x = cur_x;
+        lay.prev_y = cy - bh * 0.5;
+
+        lay.next_w = 26.0;
+        lay.next_h = bh;
+        lay.next_x = lay.prev_x + 28.0;
+        lay.next_y = cy - bh * 0.5;
+        cur_x = lay.next_x + 30.0;
+    }
+
+    lay.step_b_w = 26.0;
+    lay.step_b_h = bh;
+    lay.step_b_x = cur_x;
+    lay.step_b_y = cy - bh * 0.5;
+
+    lay.step_f_w = 26.0;
+    lay.step_f_h = bh;
+    lay.step_f_x = lay.step_b_x + 28.0;
+    lay.step_f_y = cy - bh * 0.5;
+    cur_x = lay.step_f_x + lay.step_f_w + 10.0;
+
+    lay.tc_x = cur_x;
+    lay.tc_y = row_top;
+    lay.tc_w = 102.0;
+    lay.tc_h = row_h;
+
+    lay.mute_w = 26.0;
+    lay.mute_h = bh;
+    lay.mute_x = lay.tc_x + lay.tc_w + 6.0;
+    lay.mute_y = cy - bh * 0.5;
+
+    if lay.mute_x + lay.mute_w + 104.0 <= right_anchor - 8.0 {
+        lay.vol_w = 56.0;
+        lay.vol_h = hud_min_f32(22.0, row_h);
+        lay.vol_x = lay.mute_x + lay.mute_w + 4.0;
+        lay.vol_y = cy - lay.vol_h * 0.5;
+    }
 }
 
 fn hud_layout_extra_controls(lay: HudLayout&, row_top: f32, row_h: f32) {
     guard lay.bar_w >= 340.0 && row_h >= 16.0 else { return; }
-    let btn_gap: f32 = 6.0;
+    let btn_gap: f32 = 4.0;
     let btn_h = hud_min_f32(28.0, row_h);
+    let th = hud_min_f32(24.0, row_h);
 
     var right_anchor = lay.fs_x;
-    if lay.bar_w >= 500.0 {
-        lay.anlz_w = 64.0;
-        lay.anlz_h = hud_min_f32(26.0, row_h);
-        lay.anlz_x = right_anchor - btn_gap - lay.anlz_w;
+    if lay.bar_w >= 480.0 {
+        lay.anlz_w = 58.0;
+        lay.anlz_h = th;
+        lay.anlz_x = right_anchor - 6.0 - lay.anlz_w;
         lay.anlz_y = row_top + (row_h - lay.anlz_h) * 0.5;
         right_anchor = lay.anlz_x;
     }
 
-    lay.loop_w = 28.0;
+    lay.loop_w = 26.0;
     lay.loop_h = btn_h;
     lay.loop_x = right_anchor - btn_gap - lay.loop_w;
     lay.loop_y = row_top + (row_h - lay.loop_h) * 0.5;
 
     guard lay.bar_w >= 410.0 else { return; }
-    lay.speed_w = 42.0;
-    lay.speed_h = hud_min_f32(26.0, row_h);
+    lay.speed_w = 40.0;
+    lay.speed_h = th;
     lay.speed_x = lay.loop_x - btn_gap - lay.speed_w;
     lay.speed_y = row_top + (row_h - lay.speed_h) * 0.5;
 
     guard lay.bar_w >= 470.0 else { return; }
-    lay.sub_w = 28.0;
+    lay.sub_w = 26.0;
     lay.sub_h = btn_h;
     lay.sub_x = lay.speed_x - btn_gap - lay.sub_w;
     lay.sub_y = row_top + (row_h - lay.sub_h) * 0.5;
 }
 
 fn hud_layout_timecode_hit(lay: HudLayout&) {
-    let tc_left = if lay.vol_w > 0.0 { lay.vol_x + lay.vol_w + 52.0 } else { lay.mute_x + lay.mute_w + 12.0 };
+    let tc_left = if lay.vol_w > 0.0 { lay.vol_x + lay.vol_w + 42.0 } else { lay.mute_x + lay.mute_w + 10.0 };
     var right_lim = lay.fs_x;
     if lay.sub_w > 0.0 {
         right_lim = lay.sub_x;
@@ -422,38 +431,40 @@ fn hud_layout_timecode_hit(lay: HudLayout&) {
     } else if lay.anlz_w > 0.0 {
         right_lim = lay.anlz_x;
     }
-    let avail = right_lim - 10.0 - tc_left;
-    guard avail >= 76.0 else { return; }
-    lay.tc_x = tc_left - 4.0;
+    let avail = right_lim - 8.0 - tc_left;
+    guard avail >= 74.0 else { return; }
+    lay.tc_x = tc_left - 2.0;
     lay.tc_y = lay.play_y;
-    lay.tc_w = hud_min_f32(120.0, avail + 4.0);
+    lay.tc_w = hud_min_f32(108.0, avail + 2.0);
     lay.tc_h = lay.play_h;
 }
 
 fn hud_layout_controls_compact(lay: HudLayout&, row_top: f32, row_h: f32) {
-    let gap = hud_min_f32(8.0, lay.track_w * 0.04);
-    let avail = hud_max_f32(lay.track_w - gap * 2.0, 0.0);
-    let want_btns: f32 = 94.0;
+    let margin = hud_min_f32(10.0, lay.bar_w * 0.03);
+    let inner_w = hud_max_f32(lay.bar_w - margin * 2.0, 0.0);
+    let gap = hud_min_f32(6.0, inner_w * 0.04);
+    let avail = hud_max_f32(inner_w - gap * 2.0, 0.0);
+    let want_btns: f32 = 86.0;
     let scale = if avail < want_btns { avail / want_btns } else { 1.0 };
 
-    lay.play_w = 34.0 * scale;
-    lay.play_h = hud_min_f32(30.0 * scale, row_h);
-    lay.mute_w = 28.0 * scale;
+    lay.play_w = 30.0 * scale;
+    lay.play_h = hud_min_f32(28.0 * scale, row_h);
+    lay.mute_w = 26.0 * scale;
     lay.mute_h = hud_min_f32(28.0 * scale, row_h);
     lay.fs_w = 28.0 * scale;
     lay.fs_h = hud_min_f32(28.0 * scale, row_h);
 
-    lay.play_x = lay.track_x;
+    lay.play_x = lay.bar_x + margin;
     lay.play_y = row_top + (row_h - lay.play_h) * 0.5;
     lay.mute_x = lay.play_x + lay.play_w + gap;
     lay.mute_y = row_top + (row_h - lay.mute_h) * 0.5;
-    lay.fs_x = hud_max_f32(lay.track_x + lay.track_w - lay.fs_w, lay.mute_x + lay.mute_w + gap);
+    lay.fs_x = hud_max_f32(lay.bar_x + lay.bar_w - margin - lay.fs_w, lay.mute_x + lay.mute_w + gap);
     lay.fs_y = row_top + (row_h - lay.fs_h) * 0.5;
 
-    if lay.bar_w >= 380.0 && row_h >= 16.0 {
-        lay.vol_w = 60.0;
-        lay.vol_h = hud_min_f32(24.0, row_h);
-        lay.vol_x = lay.mute_x + lay.mute_w + 6.0;
+    if lay.bar_w >= 360.0 && row_h >= 16.0 {
+        lay.vol_w = 54.0;
+        lay.vol_h = hud_min_f32(22.0, row_h);
+        lay.vol_x = lay.mute_x + lay.mute_w + 4.0;
         lay.vol_y = row_top + (row_h - lay.vol_h) * 0.5;
     }
 
@@ -461,22 +472,22 @@ fn hud_layout_controls_compact(lay: HudLayout&, row_top: f32, row_h: f32) {
     hud_layout_timecode_hit(lay);
 }
 
-fn hud_layout_controls(lay: HudLayout&) {
-    let row_gap = hud_min_f32(10.0, lay.bar_h * 0.14);
-    let bot_gap = hud_min_f32(8.0, lay.bar_h * 0.12);
+fn hud_layout_controls(lay: HudLayout&, playlist_count: i64) {
+    let row_gap = hud_min_f32(2.0, lay.bar_h * 0.05);
+    let bot_gap = hud_min_f32(2.0, lay.bar_h * 0.05);
     let row_top = lay.track_y + lay.track_h + row_gap;
     let row_h = hud_max_f32(lay.bar_y + lay.bar_h - bot_gap - row_top, 0.0);
     guard row_h > 0.0 && lay.track_w > 0.0 else { return; }
 
     if lay.bar_w >= 640.0 && row_h >= 18.0 {
-        hud_layout_controls_wide(lay, row_top, row_h);
+        hud_layout_controls_wide(lay, row_top, row_h, playlist_count);
         return;
     }
     hud_layout_controls_compact(lay, row_top, row_h);
 }
 
-// Computes letterboxed video bounds, flush top header, and studio bottom transport deck for `(win_w, win_h)`.
-fn hud_compute_layout(win_w: f32, win_h: f32, vid_w: i64, vid_h: i64) -> HudLayout {
+// Computes letterboxed video bounds, slim top bar, and desktop transport deck for `(win_w, win_h)`.
+fn hud_compute_layout(win_w: f32, win_h: f32, vid_w: i64, vid_h: i64, playlist_count: i64 = 1) -> HudLayout {
     var lay = HudLayout { .. };
     let w: f32 = if win_w > 0.0 { win_w } else { 0.0 };
     let h: f32 = if win_h > 0.0 { win_h } else { 0.0 };
@@ -490,15 +501,13 @@ fn hud_compute_layout(win_w: f32, win_h: f32, vid_w: i64, vid_h: i64) -> HudLayo
     lay.bar_x = 0.0;
     lay.bar_y = hud_max_f32(h - lay.bar_h, 0.0);
 
-    let pad_x = hud_min_f32(16.0, lay.bar_w * 0.08);
-    let pad_top = hud_min_f32(11.0, lay.bar_h * 0.16);
-    lay.track_x = lay.bar_x + pad_x;
-    lay.track_w = hud_max_f32(lay.bar_w - pad_x * 2.0, 0.0);
-    lay.track_y = lay.bar_y + pad_top;
-    let max_track_h = hud_max_f32(lay.bar_h * 0.15, 1.0);
-    lay.track_h = hud_min_f32(3.0, max_track_h);
+    lay.track_x = 0.0;
+    lay.track_w = w;
+    lay.track_y = lay.bar_y;
+    let max_track_h = hud_max_f32(lay.bar_h * 0.12, 1.0);
+    lay.track_h = hud_min_f32(2.0, max_track_h);
 
-    hud_layout_controls(lay);
+    hud_layout_controls(lay, playlist_count);
     return lay;
 }
 
@@ -545,9 +554,9 @@ fn hud_hit_top_bar(lay: const HudLayout&, px: f32, py: f32) -> HudHitAction {
 }
 
 fn hud_seek_hit_bounds(lay: const HudLayout&) -> f32, f32, f32, f32 {
-    let x0 = hud_max_f32(lay.bar_x, lay.track_x - HUD_SEEK_HIT_PAD);
-    let x1 = hud_min_f32(lay.bar_x + lay.bar_w, lay.track_x + lay.track_w + HUD_SEEK_HIT_PAD);
-    let y0 = hud_max_f32(lay.bar_y, lay.track_y - HUD_SEEK_HIT_PAD);
+    let x0 = lay.track_x;
+    let x1 = lay.track_x + lay.track_w;
+    let y0 = hud_max_f32(0.0, lay.track_y - 6.0);
     let max_y1 = if lay.play_y > lay.track_y + lay.track_h {
         lay.play_y - 0.5
     } else {
@@ -994,19 +1003,14 @@ fn hud_draw_seek_bar(
     let eff_dur = if dur_us > 0 { dur_us } else { st.duration_us };
     let ratio = hud_seek_pos_ratio(st);
     let seek_active = st.dragging_seek || (st.pointer_in && st.hover_action == HudHitAction.SeekRatio);
-    let draw_h = if seek_active { hud_max_f32(lay.track_h, 5.0) } else { lay.track_h };
+    let draw_h = if seek_active { hud_max_f32(lay.track_h, 4.0) } else { lay.track_h };
     let cy = lay.track_y + lay.track_h * 0.5;
     let draw_y = cy - draw_h * 0.5;
 
-    let _ = raven::dl_push_rect(dl, lay.track_x, draw_y, lay.track_w, draw_h, 1.5, HUD_COL_TRACK_BG);
-    for q in 1..4 {
-        let qf: f32 = q;
-        let qx = lay.track_x + lay.track_w * (qf * 0.25);
-        let _ = raven::dl_push_rect(dl, qx - 0.5, draw_y - 1.5, 1.0, draw_h + 3.0, 0.0, 0xFFFFFF1A);
-    }
+    let _ = raven::dl_push_rect(dl, lay.track_x, draw_y, lay.track_w, draw_h, 0.0, HUD_COL_TRACK_BG);
     let fill_w = lay.track_w * ratio;
     if fill_w > 0.5 {
-        let _ = raven::dl_push_rect(dl, lay.track_x, draw_y, fill_w, draw_h, 1.5, HUD_COL_TRACK_FILL);
+        let _ = raven::dl_push_rect(dl, lay.track_x, draw_y, fill_w, draw_h, 0.0, HUD_COL_TRACK_FILL);
     }
     hud_draw_ab_markers(dl, lay, st, eff_dur, draw_y, draw_h);
     let knob_x = lay.track_x + fill_w;
@@ -1014,8 +1018,8 @@ fn hud_draw_seek_bar(
         let _ = raven::dl_push_circle(dl, knob_x, cy, 6.5, HUD_COL_KNOB_HALO);
         let _ = raven::dl_push_circle(dl, knob_x, cy, 4.2, HUD_COL_KNOB);
         hud_draw_seek_tooltip(dl, lay, st, font_mono, ratio);
-    } else {
-        let _ = raven::dl_push_rect(dl, knob_x - 1.0, cy - 5.0, 2.0, 10.0, 1.0, HUD_COL_KNOB);
+    } else if fill_w > 0.5 {
+        let _ = raven::dl_push_circle(dl, knob_x, cy, 3.0, HUD_COL_KNOB);
     }
 }
 
@@ -1069,11 +1073,11 @@ fn hud_draw_top_captions(dl: raven::DisplayList&, icons: const HudIcons&, lay: c
         if hov {
             let _ = raven::dl_push_rect(dl, lay.open_x, lay.open_y, lay.open_w, lay.open_h, 4.0, HUD_COL_BTN_HOVER);
         }
-        let oisz = hud_min_f32(15.0, lay.open_h * 0.65);
+        let oisz = hud_min_f32(14.0, lay.open_h * 0.65);
         let otint: u32 = if hov { HUD_COL_TEXT } else { HUD_COL_TEXT_MUTED };
         hud_draw_icon(dl, icons, HudIconKind.Open, lay.open_x + (lay.open_w - oisz) * 0.5, lay.open_y + (lay.open_h - oisz) * 0.5, oisz, otint);
-        let sep_x = lay.min_x - 7.0;
-        let _ = raven::dl_push_rect(dl, sep_x, lay.top_y + 10.0, 1.0, hud_max_f32(lay.top_h - 20.0, 4.0), 0.0, HUD_COL_TOP_BORDER);
+        let sep_x = lay.min_x - 5.0;
+        let _ = raven::dl_push_rect(dl, sep_x, lay.top_y + 7.0, 1.0, hud_max_f32(lay.top_h - 14.0, 4.0), 0.0, HUD_COL_TOP_BORDER);
     }
     if !(lay.min_w > 0.0) { return; }
     let max_kind = if st.maximized { HudIconKind.WinRestore } else { HudIconKind.WinMax };
@@ -1102,7 +1106,7 @@ fn hud_format_transform_badge(rotation_deg: i32, zoom_mode: i32, out: u8[>..]&) 
     }
 }
 
-fn hud_draw_top_right_pill(
+fn hud_draw_top_right_tag(
     dl:        raven::DisplayList&,
     lay:       const HudLayout&,
     font_ui:   u32,
@@ -1113,19 +1117,12 @@ fn hud_draw_top_right_pill(
 ) -> f32 {
     guard text.len > 0 else { return right_lim; }
     let tm = hud_measure_text(font_ui, 11.0, text, false);
-    let pw = tm.width_px + 16.0;
-    guard right_lim - title_x >= 110.0 + pw else { return right_lim; }
-    let px = right_lim - pw;
-    let bh: f32 = 22.0;
-    let by = lay.top_y + (lay.top_h - bh) * 0.5;
-    let bg:  u32 = if accent { 0xE5A00D22 } else { 0xFFFFFF0E };
-    let bdr: u32 = if accent { 0xE5A00D66 } else { HUD_COL_TOP_BORDER };
-    let fg:  u32 = if accent { HUD_COL_TRACK_FILL } else { HUD_COL_TEXT };
-    let _ = raven::dl_push_rect(dl, px, by, pw, bh, 4.0, bg);
-    let _ = raven::dl_push_rect_outline(dl, px, by, pw, bh, 4.0, 1.0, bdr);
-    let ty = by + hud_max_f32((bh - tm.height_px) * 0.5, 2.0);
-    let _ = raven::dl_push_text(dl, font_ui, 11.0, px + 8.0, ty, text, fg);
-    return px - 8.0;
+    guard right_lim - title_x >= 110.0 + tm.width_px else { return right_lim; }
+    let px = right_lim - tm.width_px;
+    let fg: u32 = if accent { HUD_COL_TRACK_FILL } else { HUD_COL_TEXT_MUTED };
+    let ty = lay.top_y + hud_max_f32((lay.top_h - tm.height_px) * 0.5, 2.0);
+    let _ = raven::dl_push_text(dl, font_ui, 11.0, px, ty, text, fg);
+    return px - 10.0;
 }
 
 fn hud_draw_top_playlist_pill(
@@ -1146,7 +1143,7 @@ fn hud_draw_top_playlist_pill(
     };
     var pl_buf: u8[>..] = [];
     pl_buf.append(str(disp_idx, "/", st.playlist_count));
-    return hud_draw_top_right_pill(dl, lay, font_ui, pl_buf[..], false, title_x, right_lim);
+    return hud_draw_top_right_tag(dl, lay, font_ui, pl_buf[..], false, title_x, right_lim);
 }
 
 fn hud_draw_top_status_pills(
@@ -1159,23 +1156,21 @@ fn hud_draw_top_status_pills(
 ) -> f32 {
     var lim = hud_draw_top_playlist_pill(dl, lay, st, font_ui, title_x, right_lim);
     if st.topmost {
-        lim = hud_draw_top_right_pill(dl, lay, font_ui, "PIN", true, title_x, lim);
+        lim = hud_draw_top_right_tag(dl, lay, font_ui, "PIN", true, title_x, lim);
     }
     if st.rotation_deg != 0 || st.zoom_mode != 0 {
         var xf_buf: u8[>..] = [];
         hud_format_transform_badge(st.rotation_deg, st.zoom_mode, xf_buf);
-        lim = hud_draw_top_right_pill(dl, lay, font_ui, xf_buf[..], true, title_x, lim);
+        lim = hud_draw_top_right_tag(dl, lay, font_ui, xf_buf[..], true, title_x, lim);
     }
+    guard !st.analyzer_open else { return lim; }
     let ch_badge = scopes_channel_badge(st.channel_mode);
     if ch_badge.len > 0 {
-        lim = hud_draw_top_right_pill(dl, lay, font_ui, ch_badge, true, title_x, lim);
+        lim = hud_draw_top_right_tag(dl, lay, font_ui, ch_badge, true, title_x, lim);
     }
     let ov_badge = scopes_overlay_badge(st.overlay_mode);
     if ov_badge.len > 0 {
-        lim = hud_draw_top_right_pill(dl, lay, font_ui, ov_badge, true, title_x, lim);
-    }
-    if st.analyzer_open {
-        lim = hud_draw_top_right_pill(dl, lay, font_ui, "F2 ANLZ", true, title_x, lim);
+        lim = hud_draw_top_right_tag(dl, lay, font_ui, ov_badge, true, title_x, lim);
     }
     return lim;
 }
@@ -1209,7 +1204,7 @@ fn hud_draw_top_title_badge(
     let badge_tm = hud_measure_text(font_ui, spec_sz, badge[..], false);
     let badge_w = if st.video_error { badge_tm.width_px + 16.0 } else { badge_tm.width_px };
 
-    let title_x = lay.top_x + 40.0;
+    let title_x = lay.top_x + 34.0;
     let right_lim = hud_draw_top_status_pills(dl, lay, st, font_ui, title_x, hud_top_base_lim(lay));
 
     let show_badge = badge.len > 0 && right_lim - title_x >= 96.0 + badge_w + 14.0;
@@ -1218,14 +1213,14 @@ fn hud_draw_top_title_badge(
     let raw_title = if title.len > 0 { title } else { "Kometa TV" };
     let bold_f = if font_ui_bold != 0 { font_ui_bold } else { font_ui };
     var trunc_title: u8[>..] = [];
-    hud_truncate_utf8(bold_f, 13.0, raw_title, title_max_w, trunc_title);
-    let title_tm = hud_measure_text(bold_f, 13.0, trunc_title[..], false);
+    hud_truncate_utf8(bold_f, 12.5, raw_title, title_max_w, trunc_title);
+    let title_tm = hud_measure_text(bold_f, 12.5, trunc_title[..], false);
     if trunc_title.len > 0 {
         let ty = lay.top_y + hud_max_f32((lay.top_h - title_tm.height_px) * 0.5, 2.0);
-        let _ = raven::dl_push_text(dl, bold_f, 13.0, title_x, ty, trunc_title[..], HUD_COL_TEXT);
+        let _ = raven::dl_push_text(dl, bold_f, 12.5, title_x, ty, trunc_title[..], HUD_COL_TEXT);
     }
     if show_badge {
-        let badge_x = title_x + title_tm.width_px + 12.0;
+        let badge_x = title_x + title_tm.width_px + 10.0;
         hud_draw_top_spec_inline(dl, lay, st, badge[..], badge_tm, font_ui, badge_x, badge_w);
     }
 }
@@ -1244,39 +1239,18 @@ fn hud_draw_top_bar(
     let _ = raven::dl_push_rect(dl, lay.top_x, lay.top_y, lay.top_w, lay.top_h, 0.0, HUD_COL_TOP_TINT);
     let _ = raven::dl_push_rect(dl, lay.top_x, lay.top_y + lay.top_h - 1.0, lay.top_w, 1.0, 0.0, HUD_COL_TOP_BORDER);
 
-    let mark_sz: f32 = hud_min_f32(20.0, lay.top_h - 12.0);
+    let mark_sz: f32 = hud_min_f32(18.0, lay.top_h - 10.0);
     let mark_y = lay.top_y + (lay.top_h - mark_sz) * 0.5;
-    hud_draw_brand_mark(dl, icons, lay.top_x + 12.0, mark_y, mark_sz);
+    hud_draw_brand_mark(dl, icons, lay.top_x + 10.0, mark_y, mark_sz);
 
     hud_draw_top_captions(dl, icons, lay, st);
     hud_draw_top_title_badge(dl, lay, st, info, font_ui, font_ui_bold, title);
 }
 
-fn hud_draw_paused_medallion(
-    dl:    raven::DisplayList&,
-    icons: const HudIcons&,
-    lay:   const HudLayout&,
-    ended: bool,
-) {
-    guard lay.video_w >= 96.0 && lay.video_h >= 96.0 else { return; }
-    let med_x = lay.video_x + lay.video_w * 0.5 - 28.0;
-    let med_y = lay.video_y + lay.video_h * 0.5 - 28.0;
-    guard med_y >= lay.top_y + lay.top_h + 6.0 && med_y + 56.0 <= lay.bar_y - 6.0 else { return; }
-
-    let _ = raven::dl_push_shadow(dl, med_x, med_y + 4.0, 56.0, 56.0, 10.0, 16.0, 0x00000080);
-    let _ = raven::dl_push_rect(dl, med_x, med_y, 56.0, 56.0, 10.0, 0x131316CC);
-    let _ = raven::dl_push_rect_outline(dl, med_x, med_y, 56.0, 56.0, 10.0, 1.0, 0xFFFFFF22);
-    let kind = if ended { HudIconKind.Replay } else { HudIconKind.Play };
-    hud_draw_icon(dl, icons, kind, med_x + 15.0, med_y + 15.0, 26.0, HUD_COL_TEXT);
-}
-
 fn hud_right_controls_left(lay: const HudLayout&) -> f32 {
-    if lay.prev_w > 0.0 && lay.prev_x > lay.vol_x + lay.vol_w { return lay.prev_x; }
-    if lay.step_b_w > 0.0 && lay.step_b_x > lay.vol_x + lay.vol_w { return lay.step_b_x; }
-    if lay.play_x > lay.vol_x + lay.vol_w + 8.0 { return lay.play_x; }
-    if lay.sub_w > 0.0 { return lay.sub_x; }
     if lay.speed_w > 0.0 { return lay.speed_x; }
     if lay.loop_w > 0.0 { return lay.loop_x; }
+    if lay.sub_w > 0.0 { return lay.sub_x; }
     if lay.anlz_w > 0.0 { return lay.anlz_x; }
     return lay.fs_x;
 }
@@ -1317,7 +1291,7 @@ fn hud_draw_vol_track(
     active: bool,
     cy:     f32,
 ) {
-    let th: f32 = if active { 5.0 } else { 4.0 };
+    let th: f32 = if active { 4.0 } else { 3.0 };
     let ty = cy - th * 0.5;
     let tr = th * 0.5;
     let eff_vol = if !st.has_audio || st.muted { 0.0 } else { hud_clamp_f32(st.volume, 0.0, 1.0) };
@@ -1329,7 +1303,7 @@ fn hud_draw_vol_track(
     if fill_w > 0.5 {
         let _ = raven::dl_push_rect(dl, lay.vol_x, ty, fill_w, th, tr, HUD_COL_TRACK_FILL);
     }
-    let knob_r: f32 = if active { 5.0 } else { 4.0 };
+    let knob_r: f32 = if active { 4.5 } else { 3.5 };
     let _ = raven::dl_push_circle(dl, lay.vol_x + fill_w, cy, knob_r, HUD_COL_KNOB);
 }
 
@@ -1378,16 +1352,9 @@ fn hud_draw_speed_btn(
     guard lay.speed_w > 8.0 && lay.speed_h > 8.0 else { return; }
     let hov = st.pointer_in && st.hover_action == HudHitAction.CycleSpeed;
     let non_default = st.speed_milli != 1000;
-    let bg: u32 = if hov {
-        HUD_COL_BTN_HOVER
-    } else if non_default {
-        0xE5A00D24
-    } else {
-        0xFFFFFF0B
-    };
-    let bdr: u32 = if non_default { 0xE5A00D66 } else { HUD_COL_BAR_BORDER };
-    let _ = raven::dl_push_rect(dl, lay.speed_x, lay.speed_y, lay.speed_w, lay.speed_h, 4.0, bg);
-    let _ = raven::dl_push_rect_outline(dl, lay.speed_x, lay.speed_y, lay.speed_w, lay.speed_h, 4.0, 1.0, bdr);
+    if hov {
+        let _ = raven::dl_push_rect(dl, lay.speed_x, lay.speed_y, lay.speed_w, lay.speed_h, 4.0, HUD_COL_BTN_HOVER);
+    }
 
     var sp_buf: u8[>..] = [];
     hud_format_speed(st.speed_milli, sp_buf);
@@ -1414,26 +1381,22 @@ fn hud_draw_anlz_btn(
     guard lay.anlz_w > 12.0 && lay.anlz_h > 8.0 else { return; }
     let hov = st.pointer_in && st.hover_action == HudHitAction.ToggleAnalyzer;
     let act = st.analyzer_open;
-    let bg: u32 = if hov {
-        HUD_COL_BTN_HOVER
-    } else if act {
-        0xE5A00D22
-    } else {
-        0xFFFFFF0B
-    };
-    let bdr: u32 = if act { 0xE5A00D88 } else { HUD_COL_BAR_BORDER };
-    let _ = raven::dl_push_rect(dl, lay.anlz_x, lay.anlz_y, lay.anlz_w, lay.anlz_h, 4.0, bg);
-    let _ = raven::dl_push_rect_outline(dl, lay.anlz_x, lay.anlz_y, lay.anlz_w, lay.anlz_h, 4.0, 1.0, bdr);
+    if hov {
+        let _ = raven::dl_push_rect(dl, lay.anlz_x, lay.anlz_y, lay.anlz_w, lay.anlz_h, 4.0, HUD_COL_BTN_HOVER);
+    }
     let label = "Scope";
     let tm = hud_measure_text(font_mono, 10.5, label, true);
     let fg:  u32 = if act { HUD_COL_TRACK_FILL } else if hov { HUD_COL_TEXT } else { HUD_COL_TEXT_MUTED };
     let isz: f32 = 13.0;
-    let gap: f32 = 5.0;
+    let gap: f32 = 4.0;
     let content_w = isz + gap + tm.width_px;
-    let cx = lay.anlz_x + hud_max_f32((lay.anlz_w - content_w) * 0.5, 4.0);
+    let cx = lay.anlz_x + hud_max_f32((lay.anlz_w - content_w) * 0.5, 3.0);
     hud_draw_icon(dl, icons, HudIconKind.Scope, cx, lay.anlz_y + (lay.anlz_h - isz) * 0.5, isz, fg);
     let ty = lay.anlz_y + hud_max_f32((lay.anlz_h - tm.height_px) * 0.5, 2.0);
     let _ = raven::dl_push_text(dl, font_mono, 10.5, cx + isz + gap, ty, label, fg);
+    if act {
+        let _ = raven::dl_push_rect(dl, lay.anlz_x + 4.0, lay.anlz_y + lay.anlz_h - 2.0, lay.anlz_w - 8.0, 2.0, 0.0, HUD_COL_TRACK_FILL);
+    }
 }
 
 fn hud_draw_step_nav_btns(dl: raven::DisplayList&, icons: const HudIcons&, lay: const HudLayout&, st: const HudState&) {
@@ -1441,12 +1404,16 @@ fn hud_draw_step_nav_btns(dl: raven::DisplayList&, icons: const HudIcons&, lay: 
     let sf_hov = st.pointer_in && st.hover_action == HudHitAction.StepForward;
     hud_draw_icon_btn(dl, icons, HudIconKind.StepBack, lay.step_b_x, lay.step_b_y, lay.step_b_w, lay.step_b_h, sb_hov, false, if sb_hov { HUD_COL_TEXT } else { 0xC8C8D2FF });
     hud_draw_icon_btn(dl, icons, HudIconKind.StepFwd, lay.step_f_x, lay.step_f_y, lay.step_f_w, lay.step_f_h, sf_hov, false, if sf_hov { HUD_COL_TEXT } else { 0xC8C8D2FF });
-
-    let nav_col: u32 = if st.playlist_count > 1 { HUD_COL_TEXT } else { HUD_COL_TEXT_MUTED };
+    if lay.step_f_w > 0.0 && lay.tc_w > 0.0 {
+        let sep_x = lay.step_f_x + lay.step_f_w + 5.0;
+        let sep_y = lay.step_f_y + (lay.step_f_h - 14.0) * 0.5;
+        let _ = raven::dl_push_rect(dl, sep_x, sep_y, 1.0, 14.0, 0.0, 0x2A2A32FF);
+    }
+    guard st.playlist_count > 1 && lay.prev_w > 0.0 else { return; }
     let prev_hov = st.pointer_in && st.hover_action == HudHitAction.PrevTrack;
     let next_hov = st.pointer_in && st.hover_action == HudHitAction.NextTrack;
-    hud_draw_icon_btn(dl, icons, HudIconKind.Prev, lay.prev_x, lay.prev_y, lay.prev_w, lay.prev_h, prev_hov, false, nav_col);
-    hud_draw_icon_btn(dl, icons, HudIconKind.Next, lay.next_x, lay.next_y, lay.next_w, lay.next_h, next_hov, false, nav_col);
+    hud_draw_icon_btn(dl, icons, HudIconKind.Prev, lay.prev_x, lay.prev_y, lay.prev_w, lay.prev_h, prev_hov, false, HUD_COL_TEXT);
+    hud_draw_icon_btn(dl, icons, HudIconKind.Next, lay.next_x, lay.next_y, lay.next_w, lay.next_h, next_hov, false, HUD_COL_TEXT);
 }
 
 fn hud_draw_extra_btns(
@@ -1484,10 +1451,10 @@ fn hud_draw_extra_btns(
 
 fn hud_draw_transport_btns(dl: raven::DisplayList&, icons: const HudIcons&, lay: const HudLayout&, st: const HudState&) {
     let play_hov = st.pointer_in && st.hover_action == HudHitAction.TogglePlay;
-    let play_bg = if play_hov { HUD_COL_PLAY_HOVER } else { HUD_COL_PLAY_BG };
-    let _ = raven::dl_push_rect(dl, lay.play_x, lay.play_y, lay.play_w, lay.play_h, 5.0, play_bg);
-    let _ = raven::dl_push_rect_outline(dl, lay.play_x, lay.play_y, lay.play_w, lay.play_h, 5.0, 1.0, HUD_COL_BAR_BORDER);
-    let play_isz = hud_min_f32(18.0, hud_min_f32(lay.play_w, lay.play_h) * 0.56);
+    if play_hov {
+        let _ = raven::dl_push_rect(dl, lay.play_x, lay.play_y, lay.play_w, lay.play_h, 4.0, HUD_COL_BTN_HOVER);
+    }
+    let play_isz = hud_min_f32(17.0, hud_min_f32(lay.play_w, lay.play_h) * 0.6);
     let play_kind = if st.ended {
         HudIconKind.Replay
     } else if st.paused {
@@ -1500,14 +1467,14 @@ fn hud_draw_transport_btns(dl: raven::DisplayList&, icons: const HudIcons&, lay:
     if st.pointer_in && st.hover_action == HudHitAction.ToggleMute {
         let _ = raven::dl_push_rect(dl, lay.mute_x, lay.mute_y, lay.mute_w, lay.mute_h, 4.0, HUD_COL_BTN_HOVER);
     }
-    let mute_isz = hud_min_f32(17.0, hud_min_f32(lay.mute_w, lay.mute_h) * 0.6);
+    let mute_isz = hud_min_f32(16.0, hud_min_f32(lay.mute_w, lay.mute_h) * 0.6);
     let vol_kind = if st.muted || !(st.volume > 0.0) { HudIconKind.VolMute } else { HudIconKind.VolOn };
     hud_draw_icon(dl, icons, vol_kind, lay.mute_x + (lay.mute_w - mute_isz) * 0.5, lay.mute_y + (lay.mute_h - mute_isz) * 0.5, mute_isz, hud_mute_color(st));
 
     if st.pointer_in && st.hover_action == HudHitAction.ToggleFullscreen {
         let _ = raven::dl_push_rect(dl, lay.fs_x, lay.fs_y, lay.fs_w, lay.fs_h, 4.0, HUD_COL_BTN_HOVER);
     }
-    let fs_isz = hud_min_f32(17.0, hud_min_f32(lay.fs_w, lay.fs_h) * 0.58);
+    let fs_isz = hud_min_f32(16.0, hud_min_f32(lay.fs_w, lay.fs_h) * 0.58);
     let fs_kind = if st.maximized { HudIconKind.FsExit } else { HudIconKind.FsEnter };
     hud_draw_icon(dl, icons, fs_kind, lay.fs_x + (lay.fs_w - fs_isz) * 0.5, lay.fs_y + (lay.fs_h - fs_isz) * 0.5, fs_isz, HUD_COL_TEXT);
 }
@@ -1527,7 +1494,7 @@ fn hud_draw_controls_row(
 
     var tc: u8[>..] = [];
     hud_format_timecode_ex(st.pos_us, st.duration_us, st.show_remaining, tc);
-    let font_sz = hud_clamp_f32(lay.play_h * 0.36, 10.5, 12.5);
+    let font_sz = hud_clamp_f32(lay.play_h * 0.41, 10.5, 11.5);
     let tc_tm = hud_measure_text(font_mono, font_sz, tc[..], true);
     let cy = lay.tc_y + lay.tc_h * 0.5;
     let tc_hov = st.pointer_in && st.hover_action == HudHitAction.ToggleTimeMode;
@@ -1892,23 +1859,6 @@ fn hud_draw_drop_overlay(dl: raven::DisplayList&, win_w: f32, win_h: f32, active
     let _ = raven::dl_push_rect_outline(dl, inset, inset, rw, rh, r, 2.5, HUD_COL_DROP_BORDER);
 }
 
-fn hud_draw_empty_card_chrome(
-    dl:          raven::DisplayList&,
-    card_x:      f32,
-    card_y:      f32,
-    card_w:      f32,
-    card_h:      f32,
-    drop_active: bool,
-) {
-    let rad = hud_min_f32(8.0, card_h * 0.15);
-    let tint:  u32 = if drop_active { 0x191610F0 } else { 0x101014EE };
-    let bdr:   u32 = if drop_active { HUD_COL_DROP_BORDER } else { 0x222229FF };
-    let bdr_w: f32 = if drop_active { 2.0 } else { 1.0 };
-    let _ = raven::dl_push_shadow(dl, card_x, card_y + 6.0, card_w, card_h, rad, 22.0, 0x00000070);
-    let _ = raven::dl_push_rect(dl, card_x, card_y, card_w, card_h, rad, tint);
-    let _ = raven::dl_push_rect_outline(dl, card_x, card_y, card_w, card_h, rad, bdr_w, bdr);
-}
-
 fn hud_draw_centered_card_line(
     dl:      raven::DisplayList&,
     font_id: u32,
@@ -1926,11 +1876,11 @@ fn hud_draw_centered_card_line(
 }
 
 fn hud_draw_safe_reticles(dl: raven::DisplayList&, w: f32, h: f32, active: bool) {
-    guard w >= 360.0 && h >= 220.0 else { return; }
+    guard active && w >= 360.0 && h >= 220.0 else { return; }
     let mx:      f32 = 24.0;
     let arm:     f32 = 14.0;
-    let top_off: f32 = 58.0;
-    let col:     u32 = if active { 0xE5A00D66 } else { 0xFFFFFF10 };
+    let top_off: f32 = 52.0;
+    let col:     u32 = 0xE5A00D88;
     let x0 = mx;
     let x1 = w - mx;
     let y0 = top_off;
@@ -1945,29 +1895,29 @@ fn hud_draw_safe_reticles(dl: raven::DisplayList&, w: f32, h: f32, active: bool)
     let _ = raven::dl_push_line(dl, x1, y1 - arm, x1, y1, 1.0, col);
 }
 
-// Computes geometry for the Studio D65 Standby plaque and its clickable action buttons.
+// Computes geometry for the cardless Standby empty canvas and its clickable text links.
 fn hud_compute_empty_layout(win_w: f32, win_h: f32) -> EmptyLayout {
     var el = EmptyLayout { .. };
     guard win_w >= 180.0 && win_h >= 120.0 else { return el; }
     let max_w = hud_max_f32(win_w - 48.0, 140.0);
-    let card_w = hud_min_f32(436.0, max_w);
-    let card_h = hud_min_f32(236.0, hud_max_f32(win_h - 108.0, 110.0));
+    let card_w = hud_min_f32(420.0, max_w);
+    let card_h = hud_min_f32(190.0, hud_max_f32(win_h - 96.0, 110.0));
     let card_x = (win_w - card_w) * 0.5;
-    let card_y = hud_max_f32((win_h - card_h) * 0.5 + 8.0, 56.0);
+    let card_y = hud_max_f32((win_h - card_h) * 0.5 + 4.0, 48.0);
     el.card_x = card_x;
     el.card_y = card_y;
     el.card_w = card_w;
     el.card_h = card_h;
 
-    let btn_y = card_y + card_h - 56.0;
-    guard btn_y >= card_y + 112.0 && card_w >= 260.0 else { return el; }
-    let btn_h: f32 = 34.0;
-    let gap:   f32 = 8.0;
-    let open_w = hud_min_f32(150.0, (card_w - 48.0) * 0.42);
-    let paste_w = hud_min_f32(118.0, (card_w - 48.0) * 0.32);
-    let help_w = hud_min_f32(102.0, (card_w - 48.0) * 0.26);
+    let btn_y = card_y + card_h - 32.0;
+    guard btn_y >= card_y + 104.0 && card_w >= 260.0 else { return el; }
+    let btn_h: f32 = 26.0;
+    let gap:   f32 = 16.0;
+    let open_w = hud_min_f32(138.0, (card_w - 36.0) * 0.42);
+    let paste_w = hud_min_f32(102.0, (card_w - 36.0) * 0.30);
+    let help_w = hud_min_f32(104.0, (card_w - 36.0) * 0.28);
     let row_w = open_w + gap + paste_w + gap + help_w;
-    let row_x = card_x + hud_max_f32((card_w - row_w) * 0.5, 16.0);
+    let row_x = card_x + hud_max_f32((card_w - row_w) * 0.5, 4.0);
 
     el.open_x = row_x;
     el.open_y = btn_y;
@@ -1998,19 +1948,7 @@ fn hud_empty_hit_test(el: const EmptyLayout&, px: f32, py: f32) -> EmptyHitActio
     return EmptyHitAction.None;
 }
 
-fn hud_standby_btn_palette(primary: bool, hovered: bool) -> u32, u32, u32 {
-    if primary {
-        let bg:  u32 = if hovered { 0x2A2A34FF } else { 0x1F1F26FF };
-        let bdr: u32 = if hovered { 0xE5A00DFF } else { 0xE5A00D77 };
-        return bg, bdr, HUD_COL_TEXT;
-    }
-    let bg:  u32 = if hovered { 0x222229FF } else { 0x151519FF };
-    let bdr: u32 = if hovered { 0x3C3C48FF } else { 0x26262EFF };
-    let fg:  u32 = if hovered { HUD_COL_TEXT } else { 0xC4C4CEFF };
-    return bg, bdr, fg;
-}
-
-fn hud_draw_standby_btn(
+fn hud_draw_standby_link(
     dl:      raven::DisplayList&,
     font_ui: u32,
     x:       f32,
@@ -2022,27 +1960,34 @@ fn hud_draw_standby_btn(
     hovered: bool,
 ) {
     guard w > 20.0 && h > 16.0 else { return; }
-    let bg, bdr, fg = hud_standby_btn_palette(primary, hovered);
-    let _ = raven::dl_push_rect(dl, x, y, w, h, 5.0, bg);
-    let _ = raven::dl_push_rect_outline(dl, x, y, w, h, 5.0, 1.0, bdr);
+    if hovered {
+        let _ = raven::dl_push_rect(dl, x, y, w, h, 4.0, HUD_COL_BTN_HOVER);
+    }
+    let fg: u32 = if hovered {
+        HUD_COL_TRACK_FILL
+    } else if primary {
+        HUD_COL_TEXT
+    } else {
+        HUD_COL_TEXT_MUTED
+    };
     let tm = hud_measure_text(font_ui, 11.5, label, false);
-    let tx = x + hud_max_f32((w - tm.width_px) * 0.5, 6.0);
-    let ty = y + hud_max_f32((h - tm.height_px) * 0.5, 4.0);
+    let tx = x + hud_max_f32((w - tm.width_px) * 0.5, 2.0);
+    let ty = y + hud_max_f32((h - tm.height_px) * 0.5, 2.0);
     let _ = raven::dl_push_text(dl, font_ui, 11.5, tx, ty, label, fg);
 }
 
 fn hud_draw_empty_footer(dl: raven::DisplayList&, w: f32, h: f32, font_mono: u32, card_bot: f32) {
-    guard h >= 320.0 else { return; }
+    guard h >= 300.0 else { return; }
     let fmt = "MP4 · MKV · WEBM · H.264 · VP8 · VP9 · AV1 · GIF · APNG · WEBP";
     var fmt_buf: u8[>..] = [];
     hud_truncate_utf8(font_mono, 10.0, fmt, hud_max_f32(w - 64.0, 60.0), fmt_buf);
     let f_tm = hud_measure_text(font_mono, 10.0, fmt_buf[..], true);
-    let fy = h - 28.0;
+    let fy = h - 26.0;
     guard fy > card_bot + 12.0 else { return; }
-    hud_draw_centered_card_line(dl, font_mono, 10.0, 0.0, w, fy, fmt_buf[..], f_tm, 0x5C5C66FF);
+    hud_draw_centered_card_line(dl, font_mono, 10.0, 0.0, w, fy, fmt_buf[..], f_tm, 0x565660FF);
 }
 
-// Draws the quiet Studio D65 Standby screen when launched with no active media file.
+// Draws the cardless Studio D65 Standby canvas when launched with no active media file.
 fn hud_draw_empty_state(
     dl:           raven::DisplayList&,
     icons:        const HudIcons&,
@@ -2063,11 +2008,9 @@ fn hud_draw_empty_state(
     let el = hud_compute_empty_layout(w, h);
     guard el.card_w > 0.0 else { return; }
 
-    hud_draw_empty_card_chrome(dl, el.card_x, el.card_y, el.card_w, el.card_h, drop_active);
-
-    let mark_sz: f32 = 56.0;
+    let mark_sz: f32 = 52.0;
     let mark_x = el.card_x + (el.card_w - mark_sz) * 0.5;
-    let mark_y = el.card_y + 24.0;
+    let mark_y = el.card_y + 10.0;
     hud_draw_brand_mark(dl, icons, mark_x, mark_y, mark_sz);
 
     let bold_f = if font_ui_bold != 0 { font_ui_bold } else { font_ui };
@@ -2077,13 +2020,19 @@ fn hud_draw_empty_state(
     let sub = if drop_active { "Release to open media stream" } else { "Drop video or animation to play" };
     let s_col: u32 = if drop_active { HUD_COL_TRACK_FILL } else { HUD_COL_TEXT_MUTED };
     var sub_buf: u8[>..] = [];
-    hud_truncate_utf8(font_ui, 12.5, sub, hud_max_f32(el.card_w - 40.0, 60.0), sub_buf);
-    let s_tm = hud_measure_text(font_ui, 12.5, sub_buf[..], false);
-    hud_draw_centered_card_line(dl, font_ui, 12.5, el.card_x, el.card_w, mark_y + mark_sz + 44.0, sub_buf[..], s_tm, s_col);
+    hud_truncate_utf8(font_ui, 12.0, sub, hud_max_f32(el.card_w - 24.0, 60.0), sub_buf);
+    let s_tm = hud_measure_text(font_ui, 12.0, sub_buf[..], false);
+    hud_draw_centered_card_line(dl, font_ui, 12.0, el.card_x, el.card_w, mark_y + mark_sz + 44.0, sub_buf[..], s_tm, s_col);
 
-    hud_draw_standby_btn(dl, bold_f, el.open_x, el.open_y, el.open_w, el.open_h, "Open File  Ctrl+O", true, hover_act == EmptyHitAction.OpenFile);
-    hud_draw_standby_btn(dl, font_ui, el.paste_x, el.paste_y, el.paste_w, el.paste_h, "Paste  Ctrl+V", false, hover_act == EmptyHitAction.PasteClipboard);
-    hud_draw_standby_btn(dl, font_ui, el.help_x, el.help_y, el.help_w, el.help_h, "Shortcuts  F1", false, hover_act == EmptyHitAction.ToggleHelp);
+    hud_draw_standby_link(dl, bold_f, el.open_x, el.open_y, el.open_w, el.open_h, "Open File (Ctrl+O)", true, hover_act == EmptyHitAction.OpenFile);
+    hud_draw_standby_link(dl, font_ui, el.paste_x, el.paste_y, el.paste_w, el.paste_h, "Paste (Ctrl+V)", false, hover_act == EmptyHitAction.PasteClipboard);
+    hud_draw_standby_link(dl, font_ui, el.help_x, el.help_y, el.help_w, el.help_h, "Shortcuts (F1)", false, hover_act == EmptyHitAction.ToggleHelp);
+
+    if el.open_w > 0.0 && el.paste_w > 0.0 {
+        let dot_y = el.open_y + 4.0;
+        let _ = raven::dl_push_text(dl, font_ui, 11.5, el.open_x + el.open_w + 5.0, dot_y, "·", 0x4E4E58FF);
+        let _ = raven::dl_push_text(dl, font_ui, 11.5, el.paste_x + el.paste_w + 5.0, dot_y, "·", 0x4E4E58FF);
+    }
 
     hud_draw_empty_footer(dl, w, h, font_mono, el.card_y + el.card_h);
     hud_draw_drop_overlay(dl, w, h, drop_active);
@@ -2181,9 +2130,6 @@ fn hud_draw_visible_chrome(
     title:        const u8[:],
 ) {
     hud_draw_scrims(dl, win_w, win_h);
-    if (st.paused || st.ended) && !st.video_error {
-        hud_draw_paused_medallion(dl, icons, lay, st.ended);
-    }
     hud_draw_top_bar(dl, icons, lay, st, info, font_ui, font_ui_bold, title);
     hud_draw_bar_chrome(dl, lay);
     hud_draw_seek_bar(dl, lay, st, font_mono, info.duration_us);

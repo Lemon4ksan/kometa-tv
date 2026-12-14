@@ -337,93 +337,88 @@ fn sdf_icon_eval(kind: HudIconKind, px: f32, py: f32) -> f32 {
     }
 }
 
-fn brand_over(
-    dr: f32&,
-    dg: f32&,
-    db: f32&,
-    da: f32&,
+fn brand_over_pm(
+    pr: f32&,
+    pg: f32&,
+    pb: f32&,
+    ca: f32&,
     sr: f32,
     sg: f32,
     sb: f32,
     sa: f32,
 ) {
     let inv = 1.0 - sa;
-    dr = sr * sa + dr * inv;
-    dg = sg * sa + dg * inv;
-    db = sb * sa + db * inv;
-    da = sa + da * inv;
+    pr = sr * sa + pr * inv;
+    pg = sg * sa + pg * inv;
+    pb = sb * sa + pb * inv;
+    ca = sa + ca * inv;
 }
 
 fn brand_orbit_arc_alpha(px: f32, py: f32) -> f32, f32 {
-    let dx = px - 31.5;
+    let dx = px - 31.0;
     let dy = py - 32.5;
     let r_len = sdf_sqrt(dx * dx + dy * dy);
-    let d_ring = sdf_abs(r_len - 21.2) - 1.55;
+    let d_ring = sdf_abs(r_len - 23.5) - 2.0;
     let ring_cov = sdf_clamp(0.75 - d_ring, 0.0, 1.0);
     guard ring_cov > 0.0 else { return 0.0, 0.0; }
-    // Upper-left orbital arc sweeping from bottom-left to comet nucleus at (46.5, 17.5).
+    // Open upper-left orbital sweep rising to comet nucleus at (47.5, 16.0).
     let half_plane = -(dx + dy) * 0.7071;
-    let sector_cov = sdf_clamp((half_plane + 4.5) * 0.25, 0.0, 1.0);
-    let t = sdf_clamp(((dx - dy) * 0.7071 + 21.2) / 42.4, 0.0, 1.0);
-    return ring_cov * sector_cov * (0.18 + 0.82 * t * t), t;
+    let sector_cov = sdf_clamp((half_plane + 4.0) * 0.25, 0.0, 1.0);
+    let t = sdf_clamp(((dx - dy) * 0.7071 + 23.5) / 47.0, 0.0, 1.0);
+    return ring_cov * sector_cov * (0.20 + 0.80 * t * t), t;
 }
 
 fn brand_lower_arc_alpha(px: f32, py: f32) -> f32 {
-    let dx = px - 31.5;
+    let dx = px - 31.0;
     let dy = py - 32.5;
     let r_len = sdf_sqrt(dx * dx + dy * dy);
-    let d_ring = sdf_abs(r_len - 17.2) - 1.05;
+    let d_ring = sdf_abs(r_len - 18.2) - 1.2;
     let ring_cov = sdf_clamp(0.75 - d_ring, 0.0, 1.0);
     let bot_cov = sdf_clamp((dy - dx * 0.25 - 6.0) * 0.25, 0.0, 1.0);
-    let r_clip = sdf_clamp((13.0 - dx) * 0.35, 0.0, 1.0);
-    return ring_cov * bot_cov * r_clip * 0.52;
+    let r_clip = sdf_clamp((14.0 - dx) * 0.35, 0.0, 1.0);
+    return ring_cov * bot_cov * r_clip * 0.55;
 }
 
-// Evaluates one subpixel sample of the 64x64 Comet-Play Aperture icon in normalized RGB+A.
+// Evaluates one subpixel sample of the 64x64 open frameless Comet-Play Aperture glyph.
 fn eval_brand_mark_sample(px: f32, py: f32) -> f32, f32, f32, f32 {
-    let d_box = sdf_round_box(px, py, 32.0, 32.0, 29.0, 29.0, 14.0);
-    let base_a = sdf_clamp(0.65 - d_box, 0.0, 1.0);
-    guard base_a > 0.0 else { return 0.0, 0.0, 0.0, 0.0; }
+    let d_play = sdf_triangle(px, py, 45.5, 32.5, 23.5, 19.2, 23.5, 45.8) - 1.8;
+    let gap_mask = sdf_clamp((d_play - 0.6) * 0.8, 0.0, 1.0);
 
-    let vy = sdf_clamp((py - 3.0) / 58.0, 0.0, 1.0);
-    var cr: f32 = 0.135 - 0.068 * vy;
-    var cg: f32 = 0.135 - 0.068 * vy;
-    var cb: f32 = 0.160 - 0.075 * vy;
-    var ca: f32 = base_a;
+    var pr: f32 = 0.0;
+    var pg: f32 = 0.0;
+    var pb: f32 = 0.0;
+    var ca: f32 = 0.0;
 
-    // Subtle crisp Studio border rim around the squircle chassis.
-    let rim = sdf_clamp(0.75 - sdf_abs(d_box + 0.8), 0.0, 1.0) * (0.85 - 0.35 * vy);
-    brand_over(cr, cg, cb, ca, 0.28, 0.29, 0.34, rim * base_a);
-
-    let arc_a, arc_t = brand_orbit_arc_alpha(px, py);
+    let arc_raw, arc_t = brand_orbit_arc_alpha(px, py);
+    let arc_a = arc_raw * gap_mask;
     if arc_a > 0.0 {
-        let ar = 0.86 + 0.12 * arc_t;
-        let ag = 0.56 + 0.22 * arc_t;
-        let ab = 0.05 + 0.18 * arc_t;
-        brand_over(cr, cg, cb, ca, ar, ag, ab, arc_a * base_a);
+        brand_over_pm(pr, pg, pb, ca, 0.88 + 0.10 * arc_t, 0.58 + 0.22 * arc_t, 0.05 + 0.18 * arc_t, arc_a);
     }
-    let low_a = brand_lower_arc_alpha(px, py);
+    let low_a = brand_lower_arc_alpha(px, py) * gap_mask;
     if low_a > 0.0 {
-        brand_over(cr, cg, cb, ca, 0.90, 0.64, 0.14, low_a * base_a);
+        brand_over_pm(pr, pg, pb, ca, 0.92, 0.68, 0.16, low_a);
     }
 
-    // Play chevron with subtle dark isolation rim so it reads sharply over arcs at 16px+.
-    let d_play = sdf_triangle(px, py, 44.5, 32.5, 25.0, 20.8, 25.0, 44.2) - 2.1;
-    let halo_a = sdf_clamp(1.75 - d_play, 0.0, 1.0) * 0.72;
-    brand_over(cr, cg, cb, ca, 0.08, 0.08, 0.10, halo_a * base_a);
     let play_a = sdf_clamp(0.65 - d_play, 0.0, 1.0);
-    let tip_t = sdf_clamp((px - 25.0) / 21.0, 0.0, 1.0);
-    brand_over(cr, cg, cb, ca, 0.96, 0.95 - 0.06 * tip_t, 0.94 - 0.24 * tip_t, play_a * base_a);
+    if play_a > 0.0 {
+        let tip_t = sdf_clamp((px - 23.5) / 22.0, 0.0, 1.0);
+        brand_over_pm(pr, pg, pb, ca, 0.96, 0.95 - 0.05 * tip_t, 0.96 - 0.18 * tip_t, play_a);
+    }
 
-    // Upper-right bright comet nucleus at (46.5, 17.5).
-    let nx = px - 46.5;
-    let ny = py - 17.5;
+    let nx = px - 47.5;
+    let ny = py - 16.0;
     let nr = sdf_sqrt(nx * nx + ny * ny);
-    let nuc_a = sdf_clamp(3.3 - nr, 0.0, 1.0);
-    let core_a = sdf_clamp(1.6 - nr, 0.0, 1.0);
-    brand_over(cr, cg, cb, ca, 0.95, 0.68, 0.12, nuc_a * base_a);
-    brand_over(cr, cg, cb, ca, 1.0, 0.96, 0.86, core_a * base_a);
-    return cr, cg, cb, base_a;
+    let nuc_a = sdf_clamp(4.0 - nr, 0.0, 1.0);
+    if nuc_a > 0.0 {
+        brand_over_pm(pr, pg, pb, ca, 0.95, 0.68, 0.12, nuc_a);
+    }
+    let core_a = sdf_clamp(1.8 - nr, 0.0, 1.0);
+    if core_a > 0.0 {
+        brand_over_pm(pr, pg, pb, ca, 1.0, 0.96, 0.86, core_a);
+    }
+
+    guard ca > 0.001 else { return 0.0, 0.0, 0.0, 0.0; }
+    return pr / ca, pg / ca, pb / ca, ca;
 }
 
 fn bake_brand_mark_texture() -> u32 {
@@ -460,19 +455,16 @@ fn bake_brand_mark_texture() -> u32 {
     return raven::texture_create_rgba(rgba[..], 64, 64);
 }
 
-// Draws the Comet-Play Aperture mark at `(x, y, sz, sz)` or a geometric fallback when headless.
+// Draws the open frameless Comet-Play Aperture glyph at `(x, y, sz, sz)` or geometric fallback when headless.
 fn hud_draw_brand_mark(dl: raven::DisplayList&, icons: const HudIcons&, x: f32, y: f32, sz: f32) {
     guard sz > 1.0 else { return; }
     if icons.brand_mark != 0 {
         let _ = raven::dl_push_image(dl, icons.brand_mark, x, y, sz, sz, 0xFFFFFFFF);
         return;
     }
-    let rad = sz * 0.22;
-    let _ = raven::dl_push_rect(dl, x, y, sz, sz, rad, 0x18181EFF);
-    let _ = raven::dl_push_rect_outline(dl, x, y, sz, sz, rad, 1.0, 0x3A3A46FF);
-    let _ = raven::dl_push_line(dl, x + sz * 0.22, y + sz * 0.72, x + sz * 0.72, y + sz * 0.28, sdf_clamp(sz * 0.06, 1.0, 2.5), 0xE5A00DFF);
-    draw_fallback_play(dl, x + sz * 0.12, y + sz * 0.12, sz * 0.76, 0xF5F4F0FF);
-    let _ = raven::dl_push_circle(dl, x + sz * 0.73, y + sz * 0.27, sdf_clamp(sz * 0.07, 1.5, 3.5), 0xF2AE1CFF);
+    let _ = raven::dl_push_line(dl, x + sz * 0.20, y + sz * 0.74, x + sz * 0.74, y + sz * 0.26, sdf_clamp(sz * 0.06, 1.0, 2.5), 0xE5A00DFF);
+    draw_fallback_play(dl, x + sz * 0.10, y + sz * 0.10, sz * 0.80, 0xF2F2F5FF);
+    let _ = raven::dl_push_circle(dl, x + sz * 0.74, y + sz * 0.25, sdf_clamp(sz * 0.07, 1.5, 3.5), 0xF2AE1CFF);
 }
 
 fn bake_icon_pixel(kind: HudIconKind, ix: i64, iy: i64) -> u8 {

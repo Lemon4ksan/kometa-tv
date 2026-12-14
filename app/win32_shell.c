@@ -193,16 +193,6 @@ static float ktv_clampf(float v, float lo, float hi) {
     return v;
 }
 
-static float ktv_sdf_round_box(float px, float py, float cx, float cy, float hx, float hy, float r) {
-    float qx = fabsf(px - cx) - (hx - r);
-    float qy = fabsf(py - cy) - (hy - r);
-    float ox = qx > 0.0f ? qx : 0.0f;
-    float oy = qy > 0.0f ? qy : 0.0f;
-    float inside = qx > qy ? qx : qy;
-    if (inside > 0.0f) { inside = 0.0f; }
-    return sqrtf(ox * ox + oy * oy) + inside - r;
-}
-
 static void ktv_tri_edge(float px, float py, float ax, float ay, float bx, float by, float s, float *out_d2, float *out_o) {
     float ex = bx - ax, ey = by - ay;
     float vx = px - ax, vy = py - ay;
@@ -228,57 +218,51 @@ static float ktv_sdf_triangle(float px, float py, float ax, float ay, float bx, 
     return mo > 0.0f ? -mag : mag;
 }
 
-static void ktv_over(float *dr, float *dg, float *db, float sr, float sg, float sb, float sa) {
+static void ktv_over_pm(float *pr, float *pg, float *pb, float *ca, float sr, float sg, float sb, float sa) {
     float inv = 1.0f - sa;
-    *dr = sr * sa + (*dr) * inv;
-    *dg = sg * sa + (*dg) * inv;
-    *db = sb * sa + (*db) * inv;
+    *pr = sr * sa + (*pr) * inv;
+    *pg = sg * sa + (*pg) * inv;
+    *pb = sb * sa + (*pb) * inv;
+    *ca = sa + (*ca) * inv;
 }
 
 static void ktv_eval_comet_sample(float px, float py, float *or_r, float *or_g, float *or_b, float *or_a) {
-    float d_box = ktv_sdf_round_box(px, py, 32.0f, 32.0f, 29.0f, 29.0f, 14.0f);
-    float base_a = ktv_clampf(0.65f - d_box, 0.0f, 1.0f);
-    if (base_a <= 0.0f) { *or_r = *or_g = *or_b = *or_a = 0.0f; return; }
+    float d_play = ktv_sdf_triangle(px, py, 45.5f, 32.5f, 23.5f, 19.2f, 23.5f, 45.8f) - 1.8f;
+    float gap_mask = ktv_clampf((d_play - 0.6f) * 0.8f, 0.0f, 1.0f);
 
-    float vy = ktv_clampf((py - 3.0f) / 58.0f, 0.0f, 1.0f);
-    float cr = 0.135f - 0.068f * vy;
-    float cg = 0.135f - 0.068f * vy;
-    float cb = 0.160f - 0.075f * vy;
-
-    float rim = ktv_clampf(0.75f - fabsf(d_box + 0.8f), 0.0f, 1.0f) * (0.85f - 0.35f * vy);
-    ktv_over(&cr, &cg, &cb, 0.28f, 0.29f, 0.34f, rim * base_a);
-
-    float dx = px - 31.5f, dy = py - 32.5f;
+    float pr = 0.0f, pg = 0.0f, pb = 0.0f, ca = 0.0f;
+    float dx = px - 31.0f, dy = py - 32.5f;
     float rlen = sqrtf(dx * dx + dy * dy);
-    float d_arc1 = fabsf(rlen - 21.2f) - 1.55f;
-    float ring1 = ktv_clampf(0.75f - d_arc1, 0.0f, 1.0f);
-    if (ring1 > 0.0f) {
-        float sect = ktv_clampf((-(dx + dy) * 0.7071f + 4.5f) * 0.25f, 0.0f, 1.0f);
-        float t = ktv_clampf(((dx - dy) * 0.7071f + 21.2f) / 42.4f, 0.0f, 1.0f);
-        float a1 = ring1 * sect * (0.18f + 0.82f * t * t);
-        ktv_over(&cr, &cg, &cb, 0.86f + 0.12f * t, 0.56f + 0.22f * t, 0.05f + 0.18f * t, a1 * base_a);
+    float ring1 = ktv_clampf(0.75f - (fabsf(rlen - 23.5f) - 2.0f), 0.0f, 1.0f);
+    if (ring1 > 0.0f && gap_mask > 0.0f) {
+        float sect = ktv_clampf((-(dx + dy) * 0.7071f + 4.0f) * 0.25f, 0.0f, 1.0f);
+        float t = ktv_clampf(((dx - dy) * 0.7071f + 23.5f) / 47.0f, 0.0f, 1.0f);
+        float a1 = ring1 * sect * (0.20f + 0.80f * t * t) * gap_mask;
+        ktv_over_pm(&pr, &pg, &pb, &ca, 0.88f + 0.10f * t, 0.58f + 0.22f * t, 0.05f + 0.18f * t, a1);
     }
 
-    float d_arc2 = fabsf(rlen - 17.2f) - 1.05f;
-    float ring2 = ktv_clampf(0.75f - d_arc2, 0.0f, 1.0f);
-    if (ring2 > 0.0f) {
+    float ring2 = ktv_clampf(0.75f - (fabsf(rlen - 18.2f) - 1.2f), 0.0f, 1.0f);
+    if (ring2 > 0.0f && gap_mask > 0.0f) {
         float bot = ktv_clampf((dy - dx * 0.25f - 6.0f) * 0.25f, 0.0f, 1.0f);
-        float rclip = ktv_clampf((13.0f - dx) * 0.35f, 0.0f, 1.0f);
-        ktv_over(&cr, &cg, &cb, 0.90f, 0.64f, 0.14f, ring2 * bot * rclip * 0.52f * base_a);
+        float rclip = ktv_clampf((14.0f - dx) * 0.35f, 0.0f, 1.0f);
+        ktv_over_pm(&pr, &pg, &pb, &ca, 0.92f, 0.68f, 0.16f, ring2 * bot * rclip * 0.55f * gap_mask);
     }
 
-    float d_play = ktv_sdf_triangle(px, py, 44.5f, 32.5f, 25.0f, 20.8f, 25.0f, 44.2f) - 2.1f;
-    ktv_over(&cr, &cg, &cb, 0.08f, 0.08f, 0.10f, ktv_clampf(1.75f - d_play, 0.0f, 1.0f) * 0.72f * base_a);
     float play_a = ktv_clampf(0.65f - d_play, 0.0f, 1.0f);
-    float tip_t = ktv_clampf((px - 25.0f) / 21.0f, 0.0f, 1.0f);
-    ktv_over(&cr, &cg, &cb, 0.96f, 0.95f - 0.06f * tip_t, 0.94f - 0.24f * tip_t, play_a * base_a);
+    if (play_a > 0.0f) {
+        float tip_t = ktv_clampf((px - 23.5f) / 22.0f, 0.0f, 1.0f);
+        ktv_over_pm(&pr, &pg, &pb, &ca, 0.96f, 0.95f - 0.05f * tip_t, 0.96f - 0.18f * tip_t, play_a);
+    }
 
-    float nx = px - 46.5f, ny = py - 17.5f;
+    float nx = px - 47.5f, ny = py - 16.0f;
     float nr = sqrtf(nx * nx + ny * ny);
-    ktv_over(&cr, &cg, &cb, 0.95f, 0.68f, 0.12f, ktv_clampf(3.3f - nr, 0.0f, 1.0f) * base_a);
-    ktv_over(&cr, &cg, &cb, 1.0f, 0.96f, 0.86f, ktv_clampf(1.6f - nr, 0.0f, 1.0f) * base_a);
+    float nuc_a = ktv_clampf(4.0f - nr, 0.0f, 1.0f);
+    if (nuc_a > 0.0f) { ktv_over_pm(&pr, &pg, &pb, &ca, 0.95f, 0.68f, 0.12f, nuc_a); }
+    float core_a = ktv_clampf(1.8f - nr, 0.0f, 1.0f);
+    if (core_a > 0.0f) { ktv_over_pm(&pr, &pg, &pb, &ca, 1.0f, 0.96f, 0.86f, core_a); }
 
-    *or_r = cr; *or_g = cg; *or_b = cb; *or_a = base_a;
+    if (ca <= 0.001f) { *or_r = *or_g = *or_b = *or_a = 0.0f; return; }
+    *or_r = pr / ca; *or_g = pg / ca; *or_b = pb / ca; *or_a = ca;
 }
 
 static HICON ktv_bake_comet_icon(int sz) {

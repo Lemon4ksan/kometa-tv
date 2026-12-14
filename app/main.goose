@@ -4036,7 +4036,7 @@ fn compute_video_stage_box(st: const PlayerState&, lay: const kometa_tv_ui::HudL
 
 fn compute_video_layout(st: const PlayerState&) -> kometa_tv_ui::HudLayout {
     let eff_w, eff_h = kometa_av::view_eff_dims(st.info.width, st.info.height, st.view_tf.rotation_deg);
-    var lay = kometa_tv_ui::hud_compute_layout(st.hud_st.win_w, st.hud_st.win_h, eff_w, eff_h);
+    var lay = kometa_tv_ui::hud_compute_layout(st.hud_st.win_w, st.hud_st.win_h, eff_w, eff_h, st.hud_st.playlist_count);
     guard st.info.width > 0 && st.info.height > 0 else { return lay; }
     let fit_w, fit_h, off_y = compute_video_stage_box(st, lay);
     let vx, vy, vw, vh = kometa_av::view_fit_dest_rect(st.view_tf, fit_w, fit_h, st.info.width, st.info.height);
