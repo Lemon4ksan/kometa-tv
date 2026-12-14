@@ -353,7 +353,75 @@ fn pl_trim_ws_span(raw: const u8[:], start: i64, end: i64) -> i64, i64 {
     return lo, hi;
 }
 
-// Normalizes a clipboard path by trimming ASCII whitespace/newlines and surrounding `"` / `'`.
+fn pl_hex_nibble(b: u8) -> i32 {
+    if b >= '0' && b <= '9' { return b - '0'; }
+    let lo = pl_ascii_lower(b);
+    if lo >= 'a' && lo <= 'f' { return lo - 'a' + 10; }
+    return -1;
+}
+
+fn pl_is_ascii_alpha(b: u8) -> bool {
+    let lo = pl_ascii_lower(b);
+    return lo >= 'a' && lo <= 'z';
+}
+
+fn pl_starts_with_ci(s: const u8[:], pat: const u8[:]) -> bool {
+    guard s.len >= pat.len else { return false; }
+    for i in pat.len {
+        if pl_ascii_lower(s[i]) != pl_ascii_lower(pat[i]) { return false; }
+    }
+    return true;
+}
+
+fn pl_decode_pct_byte(s: const u8[:], i: i64) -> u8, bool {
+    guard i >= 0 && i + 2 < s.len && s[i] == '%' else { return 0, false; }
+    let hi_n = pl_hex_nibble(s[i + 1]);
+    let lo_n = pl_hex_nibble(s[i + 2]);
+    guard hi_n >= 0 && lo_n >= 0 else { return 0, false; }
+    return (hi_n * 16 + lo_n) as! u8, true;
+}
+
+fn pl_uri_body_offset(s: const u8[:]) -> i64 {
+    var off: i64 = 7;
+    if s.len >= 16 && pl_starts_with_ci(s[7..], "localhost/") {
+        off = 16;
+    }
+    if off + 3 < s.len && s[off] == '/' && pl_is_ascii_alpha(s[off + 1]) && s[off + 2] == ':' {
+        off += 1;
+    }
+    return off;
+}
+
+fn pl_append_uri_path(tmp: const u8[:], out: u8[>..]&) {
+    let win_drive = tmp.len >= 2 && pl_is_ascii_alpha(tmp[0]) && tmp[1] == ':';
+    for b in tmp {
+        out.push(if win_drive && b == '/' { '\\' } else { b });
+    }
+}
+
+fn pl_decode_file_uri(s: const u8[:], out: u8[>..]&) -> bool {
+    guard pl_starts_with_ci(s, "file://") else { return false; }
+    let off = pl_uri_body_offset(s);
+    guard off >= 7 && off < s.len else { return false; }
+
+    var tmp:        u8[>..] = [];
+    var skip_until: i64     = off;
+    for i in off..s.len {
+        if i < skip_until { continue; }
+        let dec, ok = pl_decode_pct_byte(s, i);
+        if ok {
+            tmp.push(dec);
+            skip_until = i + 3;
+        } else {
+            tmp.push(s[i]);
+        }
+    }
+    guard tmp.len > 0 else { return false; }
+    pl_append_uri_path(tmp[..], out);
+    return out.len > 0;
+}
+
+// Normalizes a clipboard path or `file://` URI by trimming ASCII whitespace/newlines and surrounding `"` / `'`.
 // Returns false and clears `out` when the normalized path is empty.
 fn playlist_normalize_clipboard_path(raw: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
@@ -370,6 +438,38 @@ fn playlist_normalize_clipboard_path(raw: const u8[:], out: u8[>..]&) -> bool {
         hi -= 1;
     }
     guard lo >= 0 && hi <= raw.len && lo < hi else { return false; }
-    out.append(raw[lo..hi]);
+    let slice = raw[lo..hi];
+    if pl_decode_file_uri(slice, out) {
+        return true;
+    }
+    out.append(slice);
     return true;
+}
+
+fn pl_find_line_end(raw: const u8[:], start: i64) -> i64 {
+    for idx in start..raw.len {
+        if raw[idx] == '\n' || raw[idx] == '\r' { return idx; }
+    }
+    return raw.len;
+}
+
+// Extracts the next non-empty line from `raw` starting at `pos`, advancing `pos` past line break.
+fn playlist_extract_next_path_line(raw: const u8[:], pos: i64&, out: u8[>..]&) -> bool {
+    out.clear();
+    for _ in raw.len {
+        guard pos >= 0 && pos < raw.len else { return false; }
+        if raw[pos] == '\n' || raw[pos] == '\r' {
+            pos += 1;
+            continue;
+        }
+        let start = pos;
+        let stop = pl_find_line_end(raw, start);
+        pos = stop;
+        let lo, hi = pl_trim_ws_span(raw, start, stop);
+        if lo < hi {
+            out.append(raw[lo..hi]);
+            return true;
+        }
+    }
+    return false;
 }

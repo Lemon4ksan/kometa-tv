@@ -1522,11 +1522,11 @@ fn test_mkv_unsupported_audio_fallback() {
     var work = make_work();
     var sess = kometa_av::AvSession { .. };
     var mkv: u8[>..] = [];
-    const AAC_CFG: u8[2] = [0x11, 0x90];
+    const DTS_CFG: u8[2] = [0x11, 0x90];
     var r1: u32 = 0;
     var r2: u32 = 0;
-    build_mkv_unsup_audio_pass(mkv, "matroska", "A_AAC", AAC_CFG[..], 0, 0, r1, r2);
-    build_mkv_unsup_audio_pass(mkv, "matroska", "A_AAC", AAC_CFG[..], r1, r2, r1, r2);
+    build_mkv_unsup_audio_pass(mkv, "matroska", "A_DTS", DTS_CFG[..], 0, 0, r1, r2);
+    build_mkv_unsup_audio_pass(mkv, "matroska", "A_DTS", DTS_CFG[..], r1, r2, r1, r2);
 
     assert(kometa_av::av_open_memory(sess, vid, work, mkv[..]) == kometa_av::AvStatus.Ready);
     let info = kometa_av::av_info(sess);

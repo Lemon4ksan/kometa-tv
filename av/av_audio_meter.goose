@@ -210,7 +210,7 @@ fn meter_feed_lufs_chunk(a: AudioAnalyzer&, stereo: const f32[:], chunk_frames: 
         let reading = a.lufs.feed_stereo(stereo[s_lo..s_hi]);
         a.momentary_lufs = reading.momentary_lufs;
         a.short_term_lufs = reading.short_term_lufs;
-        a.true_peak_db = reading.peak_dbfs;
+        a.true_peak_db = max(a.true_peak_db, reading.peak_dbfs);
 
         if a.lufs.ring_pos != prev_pos || a.lufs.blocks_filled != prev_filled {
             meter_record_lufs_block(a);
@@ -395,7 +395,6 @@ fn audio_analyzer_decay(a: AudioAnalyzer&, dt_us: i64) {
     let db_drop = (dt_ms as f32) * METER_DB_DEC_PER_MS;
     a.peak_l_db = max(METER_DB_FLOOR, a.peak_l_db - db_drop);
     a.peak_r_db = max(METER_DB_FLOOR, a.peak_r_db - db_drop);
-    a.true_peak_db = max(-120.0, a.true_peak_db - db_drop);
 
     let corr_decay = meter_exp_decay(dt_ms, METER_CORR_DEC_MS);
     a.corr_l_sq *= corr_decay;

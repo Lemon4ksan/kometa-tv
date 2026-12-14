@@ -2,5 +2,8 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // kometa-tv desktop player binary build sidecar.
+c_sources_windows = ["win32_shell.c"];
+c_sources_linux = ["win32_shell.c"];
+c_sources_macos = ["win32_shell.c"];
 c_flags_cc = ["-std=c11", "-Wall", "-Wextra", "-mstackrealign"];
 c_flags_cc_windows = ["-std=c11", "-Wall", "-Wextra", "-mstackrealign", "-Wl,--stack,33554432"];

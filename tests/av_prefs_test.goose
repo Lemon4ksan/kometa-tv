@@ -218,10 +218,42 @@ fn test_resume_store_upsert_evict_and_roundtrip() {
     assert(ok_m && pos_m == 9_000_000);
 }
 
+fn test_clipboard_path_normalization_and_lines() {
+    var norm: u8[>..] = [];
+    assert(kometa_av::playlist_normalize_clipboard_path(
+        "  \"C:\\Users\\senya\\Desktop\\! @dvachannel !.mp4\" \r\n", norm,
+    ));
+    assert(norm[..] == "C:\\Users\\senya\\Desktop\\! @dvachannel !.mp4");
+
+    assert(kometa_av::playlist_normalize_clipboard_path(
+        "file:///C:/Users/senya/my%20clip%21.mp4", norm,
+    ));
+    assert(norm[..] == "C:\\Users\\senya\\my clip!.mp4");
+
+    assert(kometa_av::playlist_normalize_clipboard_path(
+        "file://localhost/C:/vid/test%202.mkv", norm,
+    ));
+    assert(norm[..] == "C:\\vid\\test 2.mkv");
+
+    assert(!kometa_av::playlist_normalize_clipboard_path("   \"\"  ", norm));
+
+    let multi = "\r\n  C:\\a\\first.mp4  \r\n\r\n\"C:\\b\\second file.mkv\"\n";
+    var pos:  i64     = 0;
+    var line: u8[>..] = [];
+    assert(kometa_av::playlist_extract_next_path_line(multi, pos, line));
+    assert(kometa_av::playlist_normalize_clipboard_path(line[..], norm));
+    assert(norm[..] == "C:\\a\\first.mp4");
+    assert(kometa_av::playlist_extract_next_path_line(multi, pos, line));
+    assert(kometa_av::playlist_normalize_clipboard_path(line[..], norm));
+    assert(norm[..] == "C:\\b\\second file.mkv");
+    assert(!kometa_av::playlist_extract_next_path_line(multi, pos, line));
+}
+
 fn main() {
     test_ab_loop();
     test_view_transform_cycles_and_dims();
     test_view_fit_dest_rect();
     test_resume_store_upsert_evict_and_roundtrip();
+    test_clipboard_path_normalization_and_lines();
     print("av prefs tests ok\n");
 }

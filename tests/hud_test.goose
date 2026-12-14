@@ -39,6 +39,7 @@ fn assert_layout_non_negative(lay: const kometa_tv_ui::HudLayout&) {
     assert_rect_non_neg(lay.speed_x, lay.speed_y, lay.speed_w, lay.speed_h);
     assert_rect_non_neg(lay.loop_x, lay.loop_y, lay.loop_w, lay.loop_h);
     assert_rect_non_neg(lay.sub_x, lay.sub_y, lay.sub_w, lay.sub_h);
+    assert_rect_non_neg(lay.anlz_x, lay.anlz_y, lay.anlz_w, lay.anlz_h);
     assert_rect_non_neg(lay.fs_x, lay.fs_y, lay.fs_w, lay.fs_h);
 }
 
@@ -49,16 +50,16 @@ fn test_layout_aspect_and_bounds() {
     assert(near_f32(hd.video_w, 1280.0) && near_f32(hd.video_h, 720.0));
     assert(near_f32(hd.top_x, 12.0) && near_f32(hd.top_y, 10.0) && near_f32(hd.top_w, 1256.0) && near_f32(hd.top_h, 40.0));
     assert(hd.min_x + hd.min_w < hd.max_x && hd.max_x + hd.max_w < hd.close_x);
-    assert(near_f32(hd.bar_x, 230.0) && near_f32(hd.bar_w, 820.0) && near_f32(hd.bar_h, 74.0));
+    assert(near_f32(hd.bar_x, 220.0) && near_f32(hd.bar_w, 840.0) && near_f32(hd.bar_h, 74.0));
     assert(near_f32(hd.bar_y, 630.0));
     assert(hd.track_x >= hd.bar_x && hd.track_x + hd.track_w <= hd.bar_x + hd.bar_w);
     assert(hd.play_y >= hd.track_y + hd.track_h);
     assert(hd.play_x + hd.play_w < hd.mute_x && hd.mute_x + hd.mute_w < hd.vol_x);
     assert(near_f32(hd.vol_w, 64.0) && hd.vol_x + hd.vol_w < hd.fs_x);
-    assert(hd.prev_w > 0.0 && hd.next_w > 0.0 && hd.speed_w > 0.0 && hd.loop_w > 0.0 && hd.sub_w > 0.0);
+    assert(hd.prev_w > 0.0 && hd.next_w > 0.0 && hd.speed_w > 0.0 && hd.loop_w > 0.0 && hd.sub_w > 0.0 && hd.anlz_w > 0.0);
     assert(hd.vol_x + hd.vol_w < hd.prev_x && hd.prev_x + hd.prev_w < hd.next_x);
     assert(hd.next_x + hd.next_w < hd.sub_x && hd.sub_x + hd.sub_w < hd.speed_x);
-    assert(hd.speed_x + hd.speed_w < hd.loop_x && hd.loop_x + hd.loop_w < hd.fs_x);
+    assert(hd.speed_x + hd.speed_w < hd.loop_x && hd.loop_x + hd.loop_w < hd.anlz_x && hd.anlz_x + hd.anlz_w < hd.fs_x);
 
     // Wide and tall viewport letterbox/pillarbox assertions live in test_layout_letterbox_bounds.
 }
@@ -204,6 +205,9 @@ fn test_hit_testing() {
 
     let act_sub, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.sub_x + 8.0, lay.sub_y + 8.0);
     assert(act_sub == kometa_tv_ui::HudHitAction.ToggleSubs);
+
+    let act_anlz, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.anlz_x + 8.0, lay.anlz_y + 8.0);
+    assert(act_anlz == kometa_tv_ui::HudHitAction.ToggleAnalyzer);
 
     assert(lay.tc_w > 0.0);
     let act_tc, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.tc_x + 8.0, lay.tc_y + 8.0);
@@ -363,12 +367,12 @@ fn test_render_display_list() {
     info.has_audio = true;
 
     kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 1, "sample_av.mp4");
-    assert(dl.cmds.len > 15 && dl.cmds.len < 96);
+    assert(dl.cmds.len > 15 && dl.cmds.len < 110);
     assert(dl.cmds[0].kind == raven::CMD_RECT && dl.cmds[0].rgba == kometa_tv_ui::HUD_COL_BACKDROP);
     assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 1);
     assert(count_cmd_kind(dl, raven::CMD_SHADOW) == 2);
     assert(count_cmd_kind(dl, raven::CMD_GLASS) == 2);
-    assert(count_cmd_kind(dl, raven::CMD_CIRCLE) == 4);
+    assert(count_cmd_kind(dl, raven::CMD_CIRCLE) == 2); // emblem core + volume knob
     assert(has_text_slice(dl, "sample_av.mp4"));
     assert(has_text_slice(dl, "H.264 640x360 | 48kHz"));
     assert(has_text_slice(dl, "85%"));
@@ -383,7 +387,7 @@ fn test_render_display_list() {
     kometa_tv_ui::hud_render(dl, 7, icons, p_lay, st, info, 0, 0, 1, "clip.mp4");
     assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_VIDEO_FRAME, 900.0));
     assert(count_cmd_kind(dl, raven::CMD_GLASS) == 3);
-    assert(has_outline_rgba(dl, 0xFFFFFF35, 64.0));
+    assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_BAR_BORDER, 64.0));
     assert(has_text_slice(dl, "01:00"));
 
     // Hidden HUD skips bar, glass, circle, and text commands.
@@ -423,7 +427,7 @@ fn test_render_display_list() {
     st.now_us = 6_300_001;
     st.show_help = true;
     kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 1, "sample_av.mp4", "");
-    assert(has_text_slice(dl, "Shortcuts (H / F1)"));
+    assert(has_text_slice(dl, "Monitor Shortcuts (F1 / H)"));
     assert(count_cmd_kind(dl, raven::CMD_GLASS) == 1);
 
     // Subtitles disabled and expired OSD are omitted while HUD remains hidden.
@@ -665,9 +669,28 @@ fn test_empty_state_and_drop_overlay() {
     assert(dl.cmds[0].kind == raven::CMD_RECT && dl.cmds[0].rgba == kometa_tv_ui::HUD_COL_BACKDROP);
     assert(count_cmd_kind(dl, raven::CMD_GLASS) == 1);
     assert(has_text_slice(dl, "Kometa TV"));
-    assert(has_text_slice(dl, "Drop video, GIF, APNG or WebP here | Ctrl+O Open | Ctrl+V Paste"));
+    assert(has_text_slice(dl, "Open File (Ctrl+O)"));
+    assert(has_text_slice(dl, "Paste (Ctrl+V)"));
+    assert(has_text_slice(dl, "Keys (F1)"));
     assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_BAR_BORDER, 300.0));
     assert(!has_outline_rgba(dl, kometa_tv_ui::HUD_COL_DROP_BORDER, 100.0));
+
+    let el = kometa_tv_ui::hud_compute_empty_layout(1280.0, 720.0);
+    assert(kometa_tv_ui::hud_empty_hit_test(el, el.open_x + 8.0, el.open_y + 8.0) == kometa_tv_ui::EmptyHitAction.OpenFile);
+    assert(kometa_tv_ui::hud_empty_hit_test(el, el.paste_x + 8.0, el.paste_y + 8.0) == kometa_tv_ui::EmptyHitAction.PasteClipboard);
+    assert(kometa_tv_ui::hud_empty_hit_test(el, el.help_x + 8.0, el.help_y + 8.0) == kometa_tv_ui::EmptyHitAction.ToggleHelp);
+    assert(kometa_tv_ui::hud_empty_hit_test(el, 5.0, 5.0) == kometa_tv_ui::EmptyHitAction.None);
+
+    // Standby top bar reports STANDBY | NO SIGNAL rather than VIDEO | No Audio.
+    var empty_info = kometa_av::AvMediaInfo { .. };
+    var est = kometa_tv_ui::HudState { .. };
+    est.win_w = 1280.0;
+    est.win_h = 720.0;
+    let elay = kometa_tv_ui::hud_compute_layout(1280.0, 720.0, 0, 0);
+    let eicons = kometa_tv_ui::HudIcons { .. };
+    kometa_tv_ui::hud_draw_top_bar(dl, eicons, elay, est, empty_info, 0, 0, "Kometa TV");
+    assert(has_text_slice(dl, "STANDBY | NO SIGNAL"));
+    assert(!has_text_slice(dl, "VIDEO | No Audio"));
 
     kometa_tv_ui::hud_draw_empty_state(dl, 1280.0, 720.0, 0, 0, 0, true);
     assert(has_text_slice(dl, "Kometa TV"));
@@ -761,20 +784,20 @@ fn test_ab_loop_and_top_badges_and_help() {
     assert(count_rect_rgba(dl, kometa_tv_ui::HUD_COL_AB_SEG) == 0);
     assert(count_rect_rgba(dl, kometa_tv_ui::HUD_COL_AB_MARK) == 0);
 
-    // Help overlay includes new shortcut lines.
+    // Help overlay includes grouped shortcut sections and clickable close button.
     st.paused = false;
     st.now_us = 10_000_000;
     st.show_help = true;
     kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 0, "ab_clip.mp4");
-    assert(has_text_slice(dl, "Shortcuts (H / F1)"));
-    assert(has_text_slice(dl, "R / Shift+L   Loop / A-B loop"));
-    assert(has_text_slice(dl, "M / V / C     Mute / Subtitles / Subtitles track"));
-    assert(has_text_slice(dl, "Alt+R / Z / T Rotate 90 / Zoom / Topmost"));
-    assert(has_text_slice(dl, "Ctrl+O / V    Open file / Paste path"));
-    assert(has_text_slice(dl, "F2            Signal & Codec Analyzer dock"));
-    assert(has_text_slice(dl, "F3            Cycle MV / QP / Block overlay"));
-    assert(has_text_slice(dl, "F4            Cycle Y / Cb / Cr / FalseColor / Alpha"));
-    assert(has_text_slice(dl, "F5            Cycle Scope (Wave / Parade / Vec / All)"));
+    assert(has_text_slice(dl, "Monitor Shortcuts (F1 / H)"));
+    assert(has_text_slice(dl, "PLAYBACK"));
+    assert(has_text_slice(dl, "MEDIA & WINDOW"));
+    assert(has_text_slice(dl, "SIGNAL ANALYZER"));
+    assert(has_text_slice(dl, "Ctrl+O / Ctrl+V Open / Paste path"));
+    assert(has_text_slice(dl, "F2 / F5         Dock / Scope mode"));
+    let hcx, hcy, _, _ = kometa_tv_ui::hud_help_close_rect(st);
+    assert(kometa_tv_ui::hud_help_close_hit(st, hcx + 4.0, hcy + 4.0));
+    assert(!kometa_tv_ui::hud_help_close_hit(st, 10.0, 10.0));
 }
 
 fn test_scopes_ui_modes_and_layout() {
@@ -826,6 +849,9 @@ fn test_scopes_ui_modes_and_layout() {
     assert(dlay.dock_y >= lay.top_y + lay.top_h && dlay.dock_y + dlay.dock_h <= lay.bar_y);
     assert(dlay.scope_y + dlay.scope_h < dlay.codec_y);
     assert(dlay.codec_y + dlay.codec_h < dlay.audio_y);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.close_x + 4.0, dlay.close_y + 4.0) == kometa_tv_ui::ScopeHitAction.CloseDock);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.mode_x + 8.0, dlay.mode_y + 4.0) == kometa_tv_ui::ScopeHitAction.CycleScopeMode);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, 10.0, 10.0) == kometa_tv_ui::ScopeHitAction.None);
 
     let tiny_d = kometa_tv_ui::scopes_compute_dock_layout(300.0, 220.0, lay, false);
     assert(!tiny_d.visible);
@@ -906,7 +932,7 @@ fn test_scopes_ui_dock_and_overlay_render() {
     assert(has_text_slice(dl, "F3 MV"));
     assert(has_text_slice(dl, "F4 FC"));
     assert(has_text_slice(dl, "Signal Scopes"));
-    assert(has_text_slice(dl, "All 3"));
+    assert(has_text_slice(dl, "All 3 >"));
     assert(has_text_slice(dl, "Codec Probe"));
     assert(has_text_slice(dl, "Audio DSP"));
     assert(count_cmd_kind(dl, raven::CMD_PUSH_CLIP) == 1);
@@ -922,7 +948,7 @@ fn test_scopes_ui_dock_and_overlay_render() {
         cells[..], 32, 32, dtex, luma, codec_snap, audio_snap,
     );
     assert(has_text_slice(dl, "F3 QP"));
-    assert(has_text_slice(dl, "Waveform"));
+    assert(has_text_slice(dl, "Waveform >"));
     assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 2); // 1 video quad + 1 waveform texture
     assert(count_cmd_kind(dl, raven::CMD_LINE) >= 2);
 

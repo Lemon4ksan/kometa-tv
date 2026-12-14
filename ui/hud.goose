@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Pure DisplayList HUD layout, hit-testing, formatting, and rendering for kometa-tv.
+// Broadcast monitor DisplayList HUD layout, hit-testing, formatting, and rendering for kometa-tv.
 namespace kometa_tv_ui;
 
 import std;
@@ -12,36 +12,38 @@ import raven from "../vendor/goose-raven";
 const HUD_TOP_HEIGHT:    f32 = 40.0;
 const HUD_BAR_MARGIN:    f32 = 16.0;
 const HUD_BAR_HEIGHT:    f32 = 74.0;
-const HUD_BAR_MAX_W:     f32 = 820.0;
+const HUD_BAR_MAX_W:     f32 = 840.0;
 const HUD_SEEK_HIT_PAD:  f32 = 8.0;
 const HUD_HIDE_DELAY_US: i64 = 2_500_000;
 const HUD_MAX_I64:       i64 = 9_223_372_036_854_775_807;
 
-const HUD_COL_BACKDROP:    u32 = 0x090B10FF;
-const HUD_COL_VIDEO_FRAME: u32 = 0xFFFFFF12;
-const HUD_COL_TOP_GLASS:   u32 = 0x161B2690;
-const HUD_COL_TOP_TINT:    u32 = 0x12152099;
-const HUD_COL_TOP_BORDER:  u32 = 0xFFFFFF1A;
-const HUD_COL_GLASS:       u32 = 0x161926A0;
-const HUD_COL_BAR_TINT:    u32 = 0x12152088;
-const HUD_COL_BAR_BORDER:  u32 = 0xFFFFFF20;
-const HUD_COL_TRACK_BG:    u32 = 0xFFFFFF2E;
-const HUD_COL_TRACK_FILL:  u32 = 0x60A5FAFF;
-const HUD_COL_KNOB:        u32 = 0xF8FAFCFF;
-const HUD_COL_KNOB_HALO:   u32 = 0x60A5FA44;
-const HUD_COL_BTN_HOVER:   u32 = 0xFFFFFF1A;
-const HUD_COL_PLAY_BG:     u32 = 0xFFFFFF18;
-const HUD_COL_PLAY_HOVER:  u32 = 0x60A5FA3A;
-const HUD_COL_CLOSE_HOVER: u32 = 0xEF444455;
-const HUD_COL_TEXT:        u32 = 0xF8FAFCFF;
-const HUD_COL_TEXT_MUTED:  u32 = 0x94A3B8FF;
-const HUD_COL_MUTE_ACCENT: u32 = 0xF38BA8FF;
-const HUD_COL_ERR_PILL_BG: u32 = 0x1A1320D8;
-const HUD_COL_AB_SEG:      u32 = 0xF59E0B78;
-const HUD_COL_AB_MARK:     u32 = 0xFBBF24FF;
-const HUD_COL_DROP_TINT:   u32 = 0x60A5FA14;
-const HUD_COL_DROP_BORDER: u32 = 0x60A5FAEE;
-const HUD_COL_DROP_GLOW:   u32 = 0x60A5FA55;
+const HUD_COL_BACKDROP:    u32 = 0x0B0A09FF;
+const HUD_COL_VIDEO_FRAME: u32 = 0x3B342B88;
+const HUD_COL_TOP_GLASS:   u32 = 0x161411D8;
+const HUD_COL_TOP_TINT:    u32 = 0x141210EB;
+const HUD_COL_TOP_BORDER:  u32 = 0x3B342BFF;
+const HUD_COL_GLASS:       u32 = 0x161411DC;
+const HUD_COL_BAR_TINT:    u32 = 0x141210EB;
+const HUD_COL_BAR_BORDER:  u32 = 0x3E372EFF;
+const HUD_COL_WELL_BG:     u32 = 0x0E0C0AE6;
+const HUD_COL_TRACK_BG:    u32 = 0xFFFFFF20;
+const HUD_COL_TRACK_FILL:  u32 = 0xF0A500FF; // Broadcast Phosphor Amber
+const HUD_COL_TALLY_LIVE:  u32 = 0x3DD68CFF; // P31 Phosphor Green
+const HUD_COL_KNOB:        u32 = 0xF2EDE4FF; // Warm Ivory
+const HUD_COL_KNOB_HALO:   u32 = 0xF0A50038;
+const HUD_COL_BTN_HOVER:   u32 = 0xF0A50022;
+const HUD_COL_PLAY_BG:     u32 = 0x241F1AE8;
+const HUD_COL_PLAY_HOVER:  u32 = 0xF0A50044;
+const HUD_COL_CLOSE_HOVER: u32 = 0xE5484D66;
+const HUD_COL_TEXT:        u32 = 0xF2EDE4FF; // Warm Ivory
+const HUD_COL_TEXT_MUTED:  u32 = 0x9E9588FF; // Warm Ash
+const HUD_COL_MUTE_ACCENT: u32 = 0xE5484DFF; // Tally Vermilion
+const HUD_COL_ERR_PILL_BG: u32 = 0x1C1211E0;
+const HUD_COL_AB_SEG:      u32 = 0xE5484D70;
+const HUD_COL_AB_MARK:     u32 = 0xFF5A5FFF;
+const HUD_COL_DROP_TINT:   u32 = 0xF0A50016;
+const HUD_COL_DROP_BORDER: u32 = 0xFFB627EE;
+const HUD_COL_DROP_GLOW:   u32 = 0xF0A50044;
 
 enum HudHitAction {
     None,
@@ -55,12 +57,40 @@ enum HudHitAction {
     CycleSpeed,
     ToggleLoop,
     ToggleSubs,
+    ToggleAnalyzer,
     ToggleFullscreen,
     DragWindow,
     WinMinimize,
     WinMaximize,
     WinClose,
     CanvasBlank,
+}
+
+// Clickable targets inside the Standby empty screen.
+enum EmptyHitAction {
+    None,
+    OpenFile,
+    PasteClipboard,
+    ToggleHelp,
+}
+
+struct EmptyLayout {
+    card_x:  f32 = 0.0,
+    card_y:  f32 = 0.0,
+    card_w:  f32 = 0.0,
+    card_h:  f32 = 0.0,
+    open_x:  f32 = 0.0,
+    open_y:  f32 = 0.0,
+    open_w:  f32 = 0.0,
+    open_h:  f32 = 0.0,
+    paste_x: f32 = 0.0,
+    paste_y: f32 = 0.0,
+    paste_w: f32 = 0.0,
+    paste_h: f32 = 0.0,
+    help_x:  f32 = 0.0,
+    help_y:  f32 = 0.0,
+    help_w:  f32 = 0.0,
+    help_h:  f32 = 0.0,
 }
 
 struct HudState {
@@ -169,6 +199,10 @@ struct HudLayout {
     sub_y:   f32 = 0.0,
     sub_w:   f32 = 0.0,
     sub_h:   f32 = 0.0,
+    anlz_x:  f32 = 0.0,
+    anlz_y:  f32 = 0.0,
+    anlz_w:  f32 = 0.0,
+    anlz_h:  f32 = 0.0,
     fs_x:    f32 = 0.0,
     fs_y:    f32 = 0.0,
     fs_w:    f32 = 0.0,
@@ -253,9 +287,18 @@ fn hud_layout_extra_controls(lay: HudLayout&, row_top: f32, row_h: f32) {
     let btn_gap: f32 = 6.0;
     let btn_h = hud_min_f32(28.0, row_h);
 
+    var right_anchor = lay.fs_x;
+    if lay.bar_w >= 520.0 {
+        lay.anlz_w = 48.0;
+        lay.anlz_h = hud_min_f32(26.0, row_h);
+        lay.anlz_x = right_anchor - btn_gap - lay.anlz_w;
+        lay.anlz_y = row_top + (row_h - lay.anlz_h) * 0.5;
+        right_anchor = lay.anlz_x;
+    }
+
     lay.loop_w = 30.0;
     lay.loop_h = btn_h;
-    lay.loop_x = lay.fs_x - btn_gap - lay.loop_w;
+    lay.loop_x = right_anchor - btn_gap - lay.loop_w;
     lay.loop_y = row_top + (row_h - lay.loop_h) * 0.5;
 
     guard lay.bar_w >= 410.0 else { return; }
@@ -270,7 +313,7 @@ fn hud_layout_extra_controls(lay: HudLayout&, row_top: f32, row_h: f32) {
     lay.sub_x = lay.speed_x - btn_gap - lay.sub_w;
     lay.sub_y = row_top + (row_h - lay.sub_h) * 0.5;
 
-    guard lay.bar_w >= 560.0 else { return; }
+    guard lay.bar_w >= 610.0 else { return; }
     lay.next_w = 28.0;
     lay.next_h = btn_h;
     lay.next_x = lay.sub_x - btn_gap - lay.next_w;
@@ -295,6 +338,8 @@ fn hud_layout_timecode_hit(lay: HudLayout&) {
         right_lim = lay.speed_x;
     } else if lay.loop_w > 0.0 {
         right_lim = lay.loop_x;
+    } else if lay.anlz_w > 0.0 {
+        right_lim = lay.anlz_x;
     }
     let avail = right_lim - 10.0 - tc_left;
     guard avail >= 76.0 else { return; }
@@ -438,6 +483,9 @@ fn hud_hit_extra_btns(lay: const HudLayout&, px: f32, py: f32) -> HudHitAction {
     }
     if hud_point_in_rect(px, py, lay.sub_x, lay.sub_y, lay.sub_w, lay.sub_h) {
         return HudHitAction.ToggleSubs;
+    }
+    if hud_point_in_rect(px, py, lay.anlz_x, lay.anlz_y, lay.anlz_w, lay.anlz_h) {
+        return HudHitAction.ToggleAnalyzer;
     }
     return HudHitAction.None;
 }
@@ -764,8 +812,8 @@ fn hud_draw_scrims(dl: raven::DisplayList&, win_w: f32, win_h: f32) {
 }
 
 fn hud_draw_bar_chrome(dl: raven::DisplayList&, lay: const HudLayout&) {
-    let radius = hud_min_f32(14.0, hud_min_f32(lay.bar_w, lay.bar_h) * 0.25);
-    let _ = raven::dl_push_shadow(dl, lay.bar_x, lay.bar_y + 4.0, lay.bar_w, lay.bar_h, radius, 22.0, 0x00000080);
+    let radius = hud_min_f32(6.0, hud_min_f32(lay.bar_w, lay.bar_h) * 0.2);
+    let _ = raven::dl_push_shadow(dl, lay.bar_x, lay.bar_y + 4.0, lay.bar_w, lay.bar_h, radius, 18.0, 0x00000080);
     let _ = raven::dl_push_glass(dl, lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h, radius, HUD_COL_GLASS);
     let _ = raven::dl_push_rect(dl, lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h, radius, HUD_COL_BAR_TINT);
     let _ = raven::dl_push_rect_outline(dl, lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h, radius, 1.0, HUD_COL_BAR_BORDER);
@@ -812,9 +860,9 @@ fn hud_draw_seek_tooltip(
     let max_x = hud_max_f32(lay.bar_x + lay.bar_w - tip_w - 8.0, lay.bar_x + 8.0);
     let tip_x = hud_clamp_f32(raw_cx - tip_w * 0.5, lay.bar_x + 8.0, max_x);
     let tip_y = hud_max_f32(lay.bar_y - tip_h - 8.0, 2.0);
-    let _ = raven::dl_push_shadow(dl, tip_x, tip_y + 2.0, tip_w, tip_h, 6.0, 10.0, 0x00000088);
-    let _ = raven::dl_push_rect(dl, tip_x, tip_y, tip_w, tip_h, 6.0, 0x10141EE8);
-    let _ = raven::dl_push_rect_outline(dl, tip_x, tip_y, tip_w, tip_h, 6.0, 1.0, 0xFFFFFF24);
+    let _ = raven::dl_push_shadow(dl, tip_x, tip_y + 2.0, tip_w, tip_h, 4.0, 10.0, 0x00000088);
+    let _ = raven::dl_push_rect(dl, tip_x, tip_y, tip_w, tip_h, 4.0, HUD_COL_WELL_BG);
+    let _ = raven::dl_push_rect_outline(dl, tip_x, tip_y, tip_w, tip_h, 4.0, 1.0, HUD_COL_BAR_BORDER);
     let tx = tip_x + hud_max_f32((tip_w - tm.width_px) * 0.5, 4.0);
     let ty = tip_y + hud_max_f32((tip_h - tm.height_px) * 0.5, 2.0);
     let _ = raven::dl_push_text(dl, font_mono, font_sz, tx, ty, tip[..], HUD_COL_TEXT);
@@ -859,19 +907,25 @@ fn hud_draw_seek_bar(
     let draw_y = cy - draw_h * 0.5;
     let tr = draw_h * 0.5;
 
-    let _ = raven::dl_push_rect(dl, lay.track_x, draw_y, lay.track_w, draw_h, tr, HUD_COL_TRACK_BG);
+    let _ = raven::dl_push_rect(dl, lay.track_x, draw_y, lay.track_w, draw_h, 1.5, HUD_COL_TRACK_BG);
+    for q in 1..4 {
+        let qf: f32 = q;
+        let qx = lay.track_x + lay.track_w * (qf * 0.25);
+        let _ = raven::dl_push_rect(dl, qx - 0.5, draw_y - 1.5, 1.0, draw_h + 3.0, 0.0, 0xFFFFFF2A);
+    }
     let fill_w = lay.track_w * ratio;
     if fill_w > 0.5 {
-        let _ = raven::dl_push_rect(dl, lay.track_x, draw_y, fill_w, draw_h, tr, HUD_COL_TRACK_FILL);
+        let _ = raven::dl_push_rect(dl, lay.track_x, draw_y, fill_w, draw_h, 1.5, HUD_COL_TRACK_FILL);
     }
     hud_draw_ab_markers(dl, lay, st, eff_dur, draw_y, draw_h);
     let knob_x = lay.track_x + fill_w;
-    let knob_r = hud_clamp_f32(if seek_active { 7.0 } else { 5.0 }, 3.0, 8.0);
+    let needle_h: f32 = if seek_active { 14.0 } else { 11.0 };
+    let needle_w: f32 = if seek_active { 3.5 } else { 2.5 };
     if seek_active {
-        let _ = raven::dl_push_circle(dl, knob_x, cy, knob_r + 4.5, HUD_COL_KNOB_HALO);
+        let _ = raven::dl_push_rect(dl, knob_x - 3.5, cy - needle_h * 0.5 - 2.0, 7.0, needle_h + 4.0, 2.0, HUD_COL_KNOB_HALO);
         hud_draw_seek_tooltip(dl, lay, st, font_mono, ratio);
     }
-    let _ = raven::dl_push_circle(dl, knob_x, cy, knob_r, HUD_COL_KNOB);
+    let _ = raven::dl_push_rect(dl, knob_x - needle_w * 0.5, cy - needle_h * 0.5, needle_w, needle_h, 1.0, HUD_COL_KNOB);
 }
 
 fn hud_draw_caption_btn(
@@ -907,14 +961,20 @@ fn hud_draw_top_badge(
 ) {
     let bh: f32 = 22.0;
     let by = lay.top_y + (lay.top_h - bh) * 0.5;
-    let bg:  u32 = if st.video_error { 0xF38BA81E } else { 0xFFFFFF12 };
-    let bdr: u32 = if st.video_error { 0xF38BA855 } else { 0xFFFFFF1E };
-    let fg:  u32 = if st.video_error { HUD_COL_MUTE_ACCENT } else { 0xCBD5E1FF };
-    let _ = raven::dl_push_rect(dl, badge_x, by, badge_w, bh, 11.0, bg);
-    let _ = raven::dl_push_rect_outline(dl, badge_x, by, badge_w, bh, 11.0, 1.0, bdr);
+    let bg:  u32 = if st.video_error { 0xE5484D24 } else { 0xFFFFFF0D };
+    let bdr: u32 = if st.video_error { 0xE5484D66 } else { 0x3B342BFF };
+    let fg:  u32 = if st.video_error { HUD_COL_MUTE_ACCENT } else { HUD_COL_TEXT_MUTED };
+    let _ = raven::dl_push_rect(dl, badge_x, by, badge_w, bh, 4.0, bg);
+    let _ = raven::dl_push_rect_outline(dl, badge_x, by, badge_w, bh, 4.0, 1.0, bdr);
     let tx = badge_x + 9.0;
     let ty = by + hud_max_f32((bh - badge_tm.height_px) * 0.5, 2.0);
     let _ = raven::dl_push_text(dl, font_ui, 11.0, tx, ty, badge, fg);
+}
+
+fn hud_draw_kometa_emblem(dl: raven::DisplayList&, cx: f32, cy: f32, col_core: u32) {
+    let _ = raven::dl_push_rect_outline(dl, cx - 7.0, cy - 7.0, 14.0, 14.0, 3.0, 1.2, 0xFFFFFF36);
+    let _ = raven::dl_push_line(dl, cx - 8.5, cy + 5.0, cx - 2.0, cy - 1.5, 1.6, 0xF0A500AA);
+    let _ = raven::dl_push_circle(dl, cx + 1.5, cy - 1.5, 3.0, col_core);
 }
 
 fn hud_draw_top_captions(dl: raven::DisplayList&, icons: const HudIcons&, lay: const HudLayout&, st: const HudState&) {
@@ -961,11 +1021,11 @@ fn hud_draw_top_right_pill(
     let px = right_lim - pw;
     let bh: f32 = 22.0;
     let by = lay.top_y + (lay.top_h - bh) * 0.5;
-    let bg:  u32 = if accent { 0x60A5FA24 } else { 0xFFFFFF12 };
-    let bdr: u32 = if accent { 0x60A5FA66 } else { 0xFFFFFF1E };
-    let fg:  u32 = if accent { HUD_COL_TRACK_FILL } else { 0xCBD5E1FF };
-    let _ = raven::dl_push_rect(dl, px, by, pw, bh, 11.0, bg);
-    let _ = raven::dl_push_rect_outline(dl, px, by, pw, bh, 11.0, 1.0, bdr);
+    let bg:  u32 = if accent { 0xF0A50022 } else { 0xFFFFFF0E };
+    let bdr: u32 = if accent { 0xF0A50066 } else { 0x3B342BFF };
+    let fg:  u32 = if accent { HUD_COL_TRACK_FILL } else { HUD_COL_TEXT };
+    let _ = raven::dl_push_rect(dl, px, by, pw, bh, 4.0, bg);
+    let _ = raven::dl_push_rect_outline(dl, px, by, pw, bh, 4.0, 1.0, bdr);
     let ty = by + hud_max_f32((bh - tm.height_px) * 0.5, 2.0);
     let _ = raven::dl_push_text(dl, font_ui, 11.0, px + 8.0, ty, text, fg);
     return px - 8.0;
@@ -1033,7 +1093,11 @@ fn hud_draw_top_title_badge(
     title:        const u8[:],
 ) {
     var badge: u8[>..] = [];
-    hud_format_status(info, st.has_audio, st.muted, st.volume, badge, st.video_error, st.video_err);
+    if !info.has_video && !info.has_audio && !st.video_error {
+        badge.append("STANDBY | NO SIGNAL");
+    } else {
+        hud_format_status(info, st.has_audio, st.muted, st.volume, badge, st.video_error, st.video_err);
+    }
     let badge_tm = hud_measure_text(font_ui, 11.0, badge[..], false);
     let badge_w = badge_tm.width_px + 18.0;
 
@@ -1070,16 +1134,20 @@ fn hud_draw_top_bar(
     title:        const u8[:],
 ) {
     if !(lay.top_w > 0.0 && lay.top_h > 0.0) { return; }
-    let r = hud_min_f32(12.0, lay.top_h * 0.3);
-    let _ = raven::dl_push_shadow(dl, lay.top_x, lay.top_y + 2.0, lay.top_w, lay.top_h, r, 16.0, 0x00000060);
+    let r = hud_min_f32(6.0, lay.top_h * 0.25);
+    let _ = raven::dl_push_shadow(dl, lay.top_x, lay.top_y + 2.0, lay.top_w, lay.top_h, r, 14.0, 0x00000060);
     let _ = raven::dl_push_glass(dl, lay.top_x, lay.top_y, lay.top_w, lay.top_h, r, HUD_COL_TOP_GLASS);
     let _ = raven::dl_push_rect(dl, lay.top_x, lay.top_y, lay.top_w, lay.top_h, r, HUD_COL_TOP_TINT);
     let _ = raven::dl_push_rect_outline(dl, lay.top_x, lay.top_y, lay.top_w, lay.top_h, r, 1.0, HUD_COL_TOP_BORDER);
 
     let dot_x = lay.top_x + 18.0;
     let dot_y = lay.top_y + lay.top_h * 0.5;
-    let _ = raven::dl_push_circle(dl, dot_x, dot_y, 6.5, 0x60A5FA30);
-    let _ = raven::dl_push_circle(dl, dot_x, dot_y, 3.2, HUD_COL_TRACK_FILL);
+    let live_col: u32 = if info.has_video || info.has_audio {
+        if st.paused || st.ended { HUD_COL_TRACK_FILL } else { HUD_COL_TALLY_LIVE }
+    } else {
+        HUD_COL_TRACK_FILL
+    };
+    hud_draw_kometa_emblem(dl, dot_x, dot_y, live_col);
 
     hud_draw_top_captions(dl, icons, lay, st);
     hud_draw_top_title_badge(dl, lay, st, info, font_ui, font_ui_bold, title);
@@ -1096,13 +1164,12 @@ fn hud_draw_paused_medallion(
     let med_y = lay.video_y + lay.video_h * 0.5 - 32.0;
     guard med_y >= lay.top_y + lay.top_h + 6.0 && med_y + 64.0 <= lay.bar_y - 6.0 else { return; }
 
-    let _ = raven::dl_push_shadow(dl, med_x, med_y + 6.0, 64.0, 64.0, 32.0, 20.0, 0x00000088);
-    let _ = raven::dl_push_glass(dl, med_x, med_y, 64.0, 64.0, 32.0, 0x161B2699);
-    let _ = raven::dl_push_rect(dl, med_x, med_y, 64.0, 64.0, 32.0, 0x12162270);
-    let _ = raven::dl_push_rect_outline(dl, med_x, med_y, 64.0, 64.0, 32.0, 1.5, 0xFFFFFF35);
+    let _ = raven::dl_push_shadow(dl, med_x, med_y + 6.0, 64.0, 64.0, 12.0, 18.0, 0x00000088);
+    let _ = raven::dl_push_glass(dl, med_x, med_y, 64.0, 64.0, 12.0, HUD_COL_GLASS);
+    let _ = raven::dl_push_rect(dl, med_x, med_y, 64.0, 64.0, 12.0, 0x18151290);
+    let _ = raven::dl_push_rect_outline(dl, med_x, med_y, 64.0, 64.0, 12.0, 1.5, HUD_COL_BAR_BORDER);
     let kind = if ended { HudIconKind.Replay } else { HudIconKind.Play };
-    let ox: f32 = if ended { 18.0 } else { 18.0 };
-    hud_draw_icon(dl, icons, kind, med_x + ox, med_y + 18.0, 28.0, HUD_COL_TEXT);
+    hud_draw_icon(dl, icons, kind, med_x + 18.0, med_y + 18.0, 28.0, HUD_COL_TEXT);
 }
 
 fn hud_right_controls_left(lay: const HudLayout&) -> f32 {
@@ -1111,11 +1178,12 @@ fn hud_right_controls_left(lay: const HudLayout&) -> f32 {
     if lay.sub_w > 0.0 { return lay.sub_x; }
     if lay.speed_w > 0.0 { return lay.speed_x; }
     if lay.loop_w > 0.0 { return lay.loop_x; }
+    if lay.anlz_w > 0.0 { return lay.anlz_x; }
     return lay.fs_x;
 }
 
 fn hud_vol_pct_color(st: const HudState&) -> u32 {
-    if !st.has_audio { return 0x64748BFF; }
+    if !st.has_audio { return 0x6A6258FF; }
     if st.muted { return HUD_COL_MUTE_ACCENT; }
     return HUD_COL_TEXT_MUTED;
 }
@@ -1153,17 +1221,17 @@ fn hud_draw_vol_track(
     let th: f32 = if active { 5.0 } else { 4.0 };
     let ty = cy - th * 0.5;
     let tr = th * 0.5;
-    let eff_vol = if st.muted { 0.0 } else { hud_clamp_f32(st.volume, 0.0, 1.0) };
-    let fill_col: u32 = if st.has_audio { HUD_COL_TRACK_FILL } else { 0x64748B88 };
-    let knob_col: u32 = if st.has_audio { HUD_COL_KNOB } else { HUD_COL_TEXT_MUTED };
+    let eff_vol = if !st.has_audio || st.muted { 0.0 } else { hud_clamp_f32(st.volume, 0.0, 1.0) };
+    let track_bg: u32 = if st.has_audio { HUD_COL_TRACK_BG } else { 0xFFFFFF12 };
+    let _ = raven::dl_push_rect(dl, lay.vol_x, ty, lay.vol_w, th, tr, track_bg);
+    guard st.has_audio else { return; }
 
-    let _ = raven::dl_push_rect(dl, lay.vol_x, ty, lay.vol_w, th, tr, HUD_COL_TRACK_BG);
     let fill_w = lay.vol_w * eff_vol;
     if fill_w > 0.5 {
-        let _ = raven::dl_push_rect(dl, lay.vol_x, ty, fill_w, th, tr, fill_col);
+        let _ = raven::dl_push_rect(dl, lay.vol_x, ty, fill_w, th, tr, HUD_COL_TRACK_FILL);
     }
-    let knob_r: f32 = if active { 5.5 } else { 4.5 };
-    let _ = raven::dl_push_circle(dl, lay.vol_x + fill_w, cy, knob_r, knob_col);
+    let knob_r: f32 = if active { 5.0 } else { 4.0 };
+    let _ = raven::dl_push_circle(dl, lay.vol_x + fill_w, cy, knob_r, HUD_COL_KNOB);
 }
 
 fn hud_draw_vol_slider(
@@ -1194,9 +1262,9 @@ fn hud_draw_icon_btn(
 ) {
     guard w > 4.0 && h > 4.0 else { return; }
     if hovered {
-        let _ = raven::dl_push_rect(dl, x, y, w, h, 8.0, 0xFFFFFF18);
+        let _ = raven::dl_push_rect(dl, x, y, w, h, 4.0, HUD_COL_BTN_HOVER);
     } else if active {
-        let _ = raven::dl_push_rect(dl, x, y, w, h, 8.0, 0x60A5FA24);
+        let _ = raven::dl_push_rect(dl, x, y, w, h, 4.0, 0xF0A50026);
     }
     let isz = hud_min_f32(17.0, hud_min_f32(w, h) * 0.60);
     hud_draw_icon(dl, icons, kind, x + (w - isz) * 0.5, y + (h - isz) * 0.5, isz, tint);
@@ -1214,13 +1282,13 @@ fn hud_draw_speed_btn(
     let bg: u32 = if hov {
         HUD_COL_BTN_HOVER
     } else if non_default {
-        0x60A5FA24
+        0xF0A50024
     } else {
-        0xFFFFFF10
+        0xFFFFFF0D
     };
-    let bdr: u32 = if non_default { 0x60A5FA66 } else { 0xFFFFFF1E };
-    let _ = raven::dl_push_rect(dl, lay.speed_x, lay.speed_y, lay.speed_w, lay.speed_h, 7.0, bg);
-    let _ = raven::dl_push_rect_outline(dl, lay.speed_x, lay.speed_y, lay.speed_w, lay.speed_h, 7.0, 1.0, bdr);
+    let bdr: u32 = if non_default { 0xF0A50066 } else { HUD_COL_BAR_BORDER };
+    let _ = raven::dl_push_rect(dl, lay.speed_x, lay.speed_y, lay.speed_w, lay.speed_h, 4.0, bg);
+    let _ = raven::dl_push_rect_outline(dl, lay.speed_x, lay.speed_y, lay.speed_w, lay.speed_h, 4.0, 1.0, bdr);
 
     var sp_buf: u8[>..] = [];
     hud_format_speed(st.speed_milli, sp_buf);
@@ -1232,9 +1300,36 @@ fn hud_draw_speed_btn(
     } else if hov {
         HUD_COL_TEXT
     } else {
-        0xCBD5E1FF
+        HUD_COL_TEXT_MUTED
     };
     let _ = raven::dl_push_text(dl, font_mono, 11.0, tx, ty, sp_buf[..], fg);
+}
+
+fn hud_draw_anlz_btn(
+    dl:        raven::DisplayList&,
+    lay:       const HudLayout&,
+    st:        const HudState&,
+    font_mono: u32,
+) {
+    guard lay.anlz_w > 12.0 && lay.anlz_h > 8.0 else { return; }
+    let hov = st.pointer_in && st.hover_action == HudHitAction.ToggleAnalyzer;
+    let act = st.analyzer_open;
+    let bg: u32 = if hov {
+        HUD_COL_BTN_HOVER
+    } else if act {
+        0xF0A50028
+    } else {
+        0xFFFFFF0D
+    };
+    let bdr: u32 = if act { 0xF0A50077 } else { HUD_COL_BAR_BORDER };
+    let _ = raven::dl_push_rect(dl, lay.anlz_x, lay.anlz_y, lay.anlz_w, lay.anlz_h, 4.0, bg);
+    let _ = raven::dl_push_rect_outline(dl, lay.anlz_x, lay.anlz_y, lay.anlz_w, lay.anlz_h, 4.0, 1.0, bdr);
+    let label = "Scope";
+    let tm = hud_measure_text(font_mono, 10.5, label, true);
+    let tx = lay.anlz_x + hud_max_f32((lay.anlz_w - tm.width_px) * 0.5, 3.0);
+    let ty = lay.anlz_y + hud_max_f32((lay.anlz_h - tm.height_px) * 0.5, 2.0);
+    let fg: u32 = if act { HUD_COL_TRACK_FILL } else if hov { HUD_COL_TEXT } else { HUD_COL_TEXT_MUTED };
+    let _ = raven::dl_push_text(dl, font_mono, 10.5, tx, ty, label, fg);
 }
 
 fn hud_draw_extra_btns(
@@ -1262,6 +1357,7 @@ fn hud_draw_extra_btns(
         HUD_COL_TEXT_MUTED
     };
     hud_draw_icon_btn(dl, icons, HudIconKind.Loop, lay.loop_x, lay.loop_y, lay.loop_w, lay.loop_h, loop_hov, st.loop_enabled, loop_col);
+    hud_draw_anlz_btn(dl, lay, st, font_mono);
 
     let sub_hov = st.pointer_in && st.hover_action == HudHitAction.ToggleSubs;
     let sub_active = st.sub_enabled && st.sub_loaded;
@@ -1278,8 +1374,8 @@ fn hud_draw_extra_btns(
 fn hud_draw_transport_btns(dl: raven::DisplayList&, icons: const HudIcons&, lay: const HudLayout&, st: const HudState&) {
     let play_hov = st.pointer_in && st.hover_action == HudHitAction.TogglePlay;
     let play_bg = if play_hov { HUD_COL_PLAY_HOVER } else { HUD_COL_PLAY_BG };
-    let play_r = hud_min_f32(lay.play_w, lay.play_h) * 0.5;
-    let _ = raven::dl_push_rect(dl, lay.play_x, lay.play_y, lay.play_w, lay.play_h, play_r, play_bg);
+    let _ = raven::dl_push_rect(dl, lay.play_x, lay.play_y, lay.play_w, lay.play_h, 5.0, play_bg);
+    let _ = raven::dl_push_rect_outline(dl, lay.play_x, lay.play_y, lay.play_w, lay.play_h, 5.0, 1.0, HUD_COL_BAR_BORDER);
     let play_isz = hud_min_f32(18.0, hud_min_f32(lay.play_w, lay.play_h) * 0.55);
     let play_kind = if st.ended {
         HudIconKind.Replay
@@ -1563,10 +1659,10 @@ fn hud_draw_osd_toast(
     let pill_x = (st.win_w - pill_w) * 0.5;
     let pill_y = if hud_vis && lay.top_h > 0.0 { lay.top_y + lay.top_h + 12.0 } else { 18.0 };
 
-    let _ = raven::dl_push_shadow(dl, pill_x, pill_y + 2.0, pill_w, pill_h, 16.0, 14.0, 0x00000080);
-    let _ = raven::dl_push_glass(dl, pill_x, pill_y, pill_w, pill_h, 16.0, HUD_COL_GLASS);
-    let _ = raven::dl_push_rect(dl, pill_x, pill_y, pill_w, pill_h, 16.0, 0x10141EC8);
-    let _ = raven::dl_push_rect_outline(dl, pill_x, pill_y, pill_w, pill_h, 16.0, 1.0, 0xFFFFFF26);
+    let _ = raven::dl_push_shadow(dl, pill_x, pill_y + 2.0, pill_w, pill_h, 5.0, 12.0, 0x00000080);
+    let _ = raven::dl_push_glass(dl, pill_x, pill_y, pill_w, pill_h, 5.0, HUD_COL_GLASS);
+    let _ = raven::dl_push_rect(dl, pill_x, pill_y, pill_w, pill_h, 5.0, HUD_COL_WELL_BG);
+    let _ = raven::dl_push_rect_outline(dl, pill_x, pill_y, pill_w, pill_h, 5.0, 1.0, HUD_COL_BAR_BORDER);
 
     let tx = pill_x + hud_max_f32((pill_w - tm.width_px) * 0.5, 10.0);
     let ty = pill_y + hud_max_f32((pill_h - tm.height_px) * 0.5, 2.0);
@@ -1662,10 +1758,10 @@ fn hud_draw_stats_overlay(
     let card_x: f32 = 16.0;
     let card_y = if hud_vis && lay.top_h > 0.0 { lay.top_y + lay.top_h + 12.0 } else { 16.0 };
 
-    let _ = raven::dl_push_shadow(dl, card_x, card_y + 3.0, card_w, card_h, 10.0, 16.0, 0x00000080);
-    let _ = raven::dl_push_glass(dl, card_x, card_y, card_w, card_h, 10.0, HUD_COL_GLASS);
-    let _ = raven::dl_push_rect(dl, card_x, card_y, card_w, card_h, 10.0, 0x0D111AD8);
-    let _ = raven::dl_push_rect_outline(dl, card_x, card_y, card_w, card_h, 10.0, 1.0, 0xFFFFFF24);
+    let _ = raven::dl_push_shadow(dl, card_x, card_y + 3.0, card_w, card_h, 6.0, 14.0, 0x00000080);
+    let _ = raven::dl_push_glass(dl, card_x, card_y, card_w, card_h, 6.0, HUD_COL_GLASS);
+    let _ = raven::dl_push_rect(dl, card_x, card_y, card_w, card_h, 6.0, HUD_COL_BAR_TINT);
+    let _ = raven::dl_push_rect_outline(dl, card_x, card_y, card_w, card_h, 6.0, 1.0, HUD_COL_BAR_BORDER);
 
     let tx = card_x + 14.0;
     let _ = raven::dl_push_text(dl, font_ui, 12.5, tx, card_y + 10.0, hdr, HUD_COL_TRACK_FILL);
@@ -1680,7 +1776,7 @@ fn hud_draw_drop_overlay(dl: raven::DisplayList&, win_w: f32, win_h: f32, active
     let inset: f32 = 8.0;
     let rw = win_w - inset * 2.0;
     let rh = win_h - inset * 2.0;
-    let r = hud_min_f32(14.0, hud_min_f32(rw, rh) * 0.2);
+    let r = hud_min_f32(6.0, hud_min_f32(rw, rh) * 0.2);
     let _ = raven::dl_push_rect(dl, inset, inset, rw, rh, r, HUD_COL_DROP_TINT);
     let _ = raven::dl_push_rect_outline(dl, inset - 2.0, inset - 2.0, rw + 4.0, rh + 4.0, r + 2.0, 1.0, HUD_COL_DROP_GLOW);
     let _ = raven::dl_push_rect_outline(dl, inset, inset, rw, rh, r, 2.5, HUD_COL_DROP_BORDER);
@@ -1694,14 +1790,25 @@ fn hud_draw_empty_card_chrome(
     card_h:      f32,
     drop_active: bool,
 ) {
-    let rad = hud_min_f32(16.0, card_h * 0.25);
-    let tint:  u32 = if drop_active { 0x131D30D8 } else { HUD_COL_BAR_TINT };
+    let rad = hud_min_f32(6.0, card_h * 0.15);
+    let tint:  u32 = if drop_active { 0x1D1912E8 } else { HUD_COL_BAR_TINT };
     let bdr:   u32 = if drop_active { HUD_COL_DROP_BORDER } else { HUD_COL_BAR_BORDER };
     let bdr_w: f32 = if drop_active { 2.0 } else { 1.0 };
-    let _ = raven::dl_push_shadow(dl, card_x, card_y + 6.0, card_w, card_h, rad, 24.0, 0x00000090);
+    let _ = raven::dl_push_shadow(dl, card_x, card_y + 6.0, card_w, card_h, rad, 20.0, 0x00000090);
     let _ = raven::dl_push_glass(dl, card_x, card_y, card_w, card_h, rad, HUD_COL_GLASS);
     let _ = raven::dl_push_rect(dl, card_x, card_y, card_w, card_h, rad, tint);
     let _ = raven::dl_push_rect_outline(dl, card_x, card_y, card_w, card_h, rad, bdr_w, bdr);
+
+    // 7-bar SMPTE color calibration header strip along the top edge of the monitor bezel.
+    let smpte: u32[7] = [
+        0xE8E2D6EE, 0xE6A100EE, 0x46B8C2EE, 0x36BA78EE, 0xB8529EEE, 0xD64246EE, 0x3A6EA5EE,
+    ];
+    let inner_w = hud_max_f32(card_w - 2.0, 0.0);
+    let bar_w = inner_w / 7.0;
+    for i in 7 {
+        let fi: f32 = i;
+        let _ = raven::dl_push_rect(dl, card_x + 1.0 + fi * bar_w, card_y + 1.0, bar_w + 0.5, 3.0, 0.0, smpte[i]);
+    }
 }
 
 fn hud_draw_centered_card_line(
@@ -1720,7 +1827,109 @@ fn hud_draw_centered_card_line(
     let _ = raven::dl_push_text(dl, font_id, size_px, tx, y, text, rgba);
 }
 
-// Draws the centered landing screen shown when launched with no active media file.
+fn hud_draw_safe_reticles(dl: raven::DisplayList&, w: f32, h: f32, active: bool) {
+    guard w >= 360.0 && h >= 220.0 else { return; }
+    let mx:      f32 = 24.0;
+    let arm:     f32 = 16.0;
+    let top_off: f32 = 60.0;
+    let col:     u32 = if active { 0xF0A50066 } else { 0xFFFFFF18 };
+    let x0 = mx;
+    let x1 = w - mx;
+    let y0 = top_off;
+    let y1 = h - mx;
+    let _ = raven::dl_push_line(dl, x0, y0, x0 + arm, y0, 1.0, col);
+    let _ = raven::dl_push_line(dl, x0, y0, x0, y0 + arm, 1.0, col);
+    let _ = raven::dl_push_line(dl, x1 - arm, y0, x1, y0, 1.0, col);
+    let _ = raven::dl_push_line(dl, x1, y0, x1, y0 + arm, 1.0, col);
+    let _ = raven::dl_push_line(dl, x0, y1, x0 + arm, y1, 1.0, col);
+    let _ = raven::dl_push_line(dl, x0, y1 - arm, x0, y1, 1.0, col);
+    let _ = raven::dl_push_line(dl, x1 - arm, y1, x1, y1, 1.0, col);
+    let _ = raven::dl_push_line(dl, x1, y1 - arm, x1, y1, 1.0, col);
+}
+
+// Computes geometry for the Broadcast Standby plaque and its clickable action buttons.
+fn hud_compute_empty_layout(win_w: f32, win_h: f32) -> EmptyLayout {
+    var el = EmptyLayout { .. };
+    guard win_w >= 180.0 && win_h >= 120.0 else { return el; }
+    let max_w = hud_max_f32(win_w - 48.0, 140.0);
+    let card_w = hud_min_f32(472.0, max_w);
+    let card_h = hud_min_f32(228.0, hud_max_f32(win_h - 96.0, 110.0));
+    let card_x = (win_w - card_w) * 0.5;
+    let card_y = hud_max_f32((win_h - card_h) * 0.5 + 12.0, 58.0);
+    el.card_x = card_x;
+    el.card_y = card_y;
+    el.card_w = card_w;
+    el.card_h = card_h;
+
+    let btn_y = card_y + 110.0;
+    guard btn_y + 34.0 <= card_y + card_h - 14.0 && card_w >= 260.0 else { return el; }
+    let btn_h: f32 = 34.0;
+    let gap:   f32 = 10.0;
+    let open_w = hud_min_f32(158.0, (card_w - 56.0) * 0.44);
+    let paste_w = hud_min_f32(128.0, (card_w - 56.0) * 0.34);
+    let help_w = hud_min_f32(98.0, (card_w - 56.0) * 0.24);
+    let row_w = open_w + gap + paste_w + gap + help_w;
+    let row_x = card_x + hud_max_f32((card_w - row_w) * 0.5, 16.0);
+
+    el.open_x = row_x;
+    el.open_y = btn_y;
+    el.open_w = open_w;
+    el.open_h = btn_h;
+    el.paste_x = row_x + open_w + gap;
+    el.paste_y = btn_y;
+    el.paste_w = paste_w;
+    el.paste_h = btn_h;
+    el.help_x = el.paste_x + paste_w + gap;
+    el.help_y = btn_y;
+    el.help_w = help_w;
+    el.help_h = btn_h;
+    return el;
+}
+
+// Hit-tests pointer coordinates against clickable standby actions.
+fn hud_empty_hit_test(el: const EmptyLayout&, px: f32, py: f32) -> EmptyHitAction {
+    if hud_point_in_rect(px, py, el.open_x, el.open_y, el.open_w, el.open_h) {
+        return EmptyHitAction.OpenFile;
+    }
+    if hud_point_in_rect(px, py, el.paste_x, el.paste_y, el.paste_w, el.paste_h) {
+        return EmptyHitAction.PasteClipboard;
+    }
+    if hud_point_in_rect(px, py, el.help_x, el.help_y, el.help_w, el.help_h) {
+        return EmptyHitAction.ToggleHelp;
+    }
+    return EmptyHitAction.None;
+}
+
+fn hud_draw_standby_btn(
+    dl:      raven::DisplayList&,
+    font_ui: u32,
+    x:       f32,
+    y:       f32,
+    w:       f32,
+    h:       f32,
+    label:   const u8[:],
+    primary: bool,
+    hovered: bool,
+) {
+    guard w > 20.0 && h > 16.0 else { return; }
+    let bg: u32 = if primary {
+        if hovered { 0xFFB627FF } else { HUD_COL_TRACK_FILL }
+    } else if hovered {
+        0x2B251EFF
+    } else {
+        0x1D1A16FF
+    };
+    let bdr: u32 = if primary { 0xFFD060FF } else if hovered { 0xF0A50088 } else { HUD_COL_BAR_BORDER };
+    let fg:  u32 = if primary { 0x110E0AFF } else { HUD_COL_TEXT };
+    let _ = raven::dl_push_rect(dl, x, y, w, h, 4.0, bg);
+    let _ = raven::dl_push_rect_outline(dl, x, y, w, h, 4.0, 1.0, bdr);
+    let tm = hud_measure_text(font_ui, 12.0, label, false);
+    let tx = x + hud_max_f32((w - tm.width_px) * 0.5, 6.0);
+    let ty = y + hud_max_f32((h - tm.height_px) * 0.5, 4.0);
+    let _ = raven::dl_push_text(dl, font_ui, 12.0, tx, ty, label, fg);
+}
+
+// Draws the centered Broadcast Standby plaque when launched with no active media file.
 fn hud_draw_empty_state(
     dl:           raven::DisplayList&,
     win_w:        f32,
@@ -1729,54 +1938,50 @@ fn hud_draw_empty_state(
     font_ui_bold: u32,
     font_mono:    u32,
     drop_active:  bool,
+    hover_act:    EmptyHitAction = EmptyHitAction.None,
 ) {
     raven::dl_clear(dl);
     let w: f32 = if win_w > 0.0 { win_w } else { 0.0 };
     let h: f32 = if win_h > 0.0 { win_h } else { 0.0 };
     guard w > 0.0 && h > 0.0 else { return; }
     let _ = raven::dl_push_rect(dl, 0.0, 0.0, w, h, 0.0, HUD_COL_BACKDROP);
-    guard w >= 180.0 && h >= 100.0 else { return; }
+    hud_draw_safe_reticles(dl, w, h, drop_active);
+    let el = hud_compute_empty_layout(w, h);
+    guard el.card_w > 0.0 else { return; }
 
+    hud_draw_empty_card_chrome(dl, el.card_x, el.card_y, el.card_w, el.card_h, drop_active);
     let title = "Kometa TV";
-    let raw_sub = "Drop video, GIF, APNG or WebP here | Ctrl+O Open | Ctrl+V Paste";
-    let hint = "H / F1  Shortcuts   |   Esc / Q  Quit";
     let bold_f = if font_ui_bold != 0 { font_ui_bold } else { font_ui };
-    let t_sz = hud_clamp_f32(h * 0.042, 20.0, 28.0);
-    let s_sz = hud_clamp_f32(h * 0.022, 12.0, 14.0);
-    let h_sz: f32 = 11.5;
-
-    let max_card_w = hud_max_f32(w - 48.0, 140.0);
-    let max_text_w = hud_max_f32(max_card_w - 56.0, 60.0);
-    var sub_buf: u8[>..] = [];
-    hud_truncate_utf8(font_ui, s_sz, raw_sub, max_text_w, sub_buf);
-    var hint_buf: u8[>..] = [];
-    hud_truncate_utf8(font_mono, h_sz, hint, max_text_w, hint_buf);
-
-    let t_tm = hud_measure_text(bold_f, t_sz, title, false);
-    let s_tm = hud_measure_text(font_ui, s_sz, sub_buf[..], false);
-    let h_tm = hud_measure_text(font_mono, h_sz, hint_buf[..], true);
-    let inner_w = hud_max_f32(t_tm.width_px, hud_max_f32(s_tm.width_px, h_tm.width_px));
-    let card_w = hud_min_f32(hud_max_f32(inner_w + 56.0, 320.0), max_card_w);
-    let card_h = hud_min_f32(156.0, hud_max_f32(h - 48.0, 96.0));
-    let card_x = (w - card_w) * 0.5;
-    let card_y = (h - card_h) * 0.5;
-
-    hud_draw_empty_card_chrome(dl, card_x, card_y, card_w, card_h, drop_active);
-
-    let tx = card_x + hud_max_f32((card_w - t_tm.width_px) * 0.5, 16.0);
-    let ty = card_y + 26.0;
-    if tx - card_x >= 24.0 {
-        let dot_y = ty + t_tm.height_px * 0.5;
-        let _ = raven::dl_push_circle(dl, tx - 14.0, dot_y, 6.5, 0x60A5FA30);
-        let _ = raven::dl_push_circle(dl, tx - 14.0, dot_y, 3.2, HUD_COL_TRACK_FILL);
+    let t_tm = hud_measure_text(bold_f, 22.0, title, false);
+    let tx = el.card_x + hud_max_f32((el.card_w - t_tm.width_px) * 0.5 + 10.0, 28.0);
+    let ty = el.card_y + 24.0;
+    if tx - el.card_x >= 26.0 {
+        hud_draw_kometa_emblem(dl, tx - 16.0, ty + t_tm.height_px * 0.5, HUD_COL_TRACK_FILL);
     }
-    let _ = raven::dl_push_text(dl, bold_f, t_sz, tx, ty, title, HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, bold_f, 22.0, tx, ty, title, HUD_COL_TEXT);
 
-    let sy = ty + t_tm.height_px + 14.0;
-    hud_draw_centered_card_line(dl, font_ui, s_sz, card_x, card_w, sy, sub_buf[..], s_tm, 0xCBD5E1FF);
-    let hy = sy + s_tm.height_px + 16.0;
-    if hy + h_tm.height_px <= card_y + card_h - 12.0 {
-        hud_draw_centered_card_line(dl, font_mono, h_sz, card_x, card_w, hy, hint_buf[..], h_tm, HUD_COL_TEXT_MUTED);
+    let sub = if drop_active {
+        "Release file anywhere to load media stream"
+    } else {
+        "Drop a video or animation file anywhere on this monitor"
+    };
+    let s_col: u32 = if drop_active { HUD_COL_TRACK_FILL } else { HUD_COL_TEXT_MUTED };
+    var sub_buf: u8[>..] = [];
+    hud_truncate_utf8(font_ui, 12.5, sub, hud_max_f32(el.card_w - 40.0, 60.0), sub_buf);
+    let s_tm = hud_measure_text(font_ui, 12.5, sub_buf[..], false);
+    hud_draw_centered_card_line(dl, font_ui, 12.5, el.card_x, el.card_w, ty + t_tm.height_px + 10.0, sub_buf[..], s_tm, s_col);
+
+    hud_draw_standby_btn(dl, bold_f, el.open_x, el.open_y, el.open_w, el.open_h, "Open File (Ctrl+O)", true, hover_act == EmptyHitAction.OpenFile);
+    hud_draw_standby_btn(dl, font_ui, el.paste_x, el.paste_y, el.paste_w, el.paste_h, "Paste (Ctrl+V)", false, hover_act == EmptyHitAction.PasteClipboard);
+    hud_draw_standby_btn(dl, font_ui, el.help_x, el.help_y, el.help_w, el.help_h, "Keys (F1)", false, hover_act == EmptyHitAction.ToggleHelp);
+
+    let fmt = "MP4  MKV  WEBM  H.264  VP8/9  AV1  GIF  APNG  WEBP";
+    var fmt_buf: u8[>..] = [];
+    hud_truncate_utf8(font_mono, 10.0, fmt, hud_max_f32(el.card_w - 36.0, 60.0), fmt_buf);
+    let f_tm = hud_measure_text(font_mono, 10.0, fmt_buf[..], true);
+    let fy = el.card_y + el.card_h - 28.0;
+    if fy > el.open_y + el.open_h + 10.0 {
+        hud_draw_centered_card_line(dl, font_mono, 10.0, el.card_x, el.card_w, fy, fmt_buf[..], f_tm, HUD_COL_TEXT_MUTED);
     }
     hud_draw_drop_overlay(dl, w, h, drop_active);
 }
@@ -1791,7 +1996,22 @@ fn hud_draw_help_line(
     col:       u32,
 ) {
     guard y + 14.0 <= max_y else { return; }
-    let _ = raven::dl_push_text(dl, font_mono, 11.5, tx, y, text, col);
+    let _ = raven::dl_push_text(dl, font_mono, 11.0, tx, y, text, col);
+}
+
+fn hud_help_close_rect(st: const HudState&) -> f32, f32, f32, f32 {
+    guard st.show_help && st.win_w >= 260.0 && st.win_h >= 200.0 else { return 0.0, 0.0, 0.0, 0.0; }
+    let card_w = hud_min_f32(620.0, hud_max_f32(st.win_w - 32.0, 220.0));
+    let card_h = hud_min_f32(280.0, hud_max_f32(st.win_h - 32.0, 140.0));
+    let card_x = (st.win_w - card_w) * 0.5;
+    let card_y = (st.win_h - card_h) * 0.5;
+    return card_x + card_w - 34.0, card_y + 10.0, 24.0, 22.0;
+}
+
+// Returns true when `(px, py)` hits the close `[x]` button inside the active Shortcuts sheet.
+fn hud_help_close_hit(st: const HudState&, px: f32, py: f32) -> bool {
+    let cx, cy, cw, ch = hud_help_close_rect(st);
+    return hud_point_in_rect(px, py, cx, cy, cw, ch);
 }
 
 fn hud_draw_help_overlay(
@@ -1802,35 +2022,46 @@ fn hud_draw_help_overlay(
 ) {
     guard st.show_help else { return; }
     guard st.win_w >= 260.0 && st.win_h >= 200.0 else { return; }
-    let card_w = hud_min_f32(470.0, hud_max_f32(st.win_w - 32.0, 220.0));
-    let card_h = hud_min_f32(334.0, hud_max_f32(st.win_h - 32.0, 140.0));
+    let card_w = hud_min_f32(620.0, hud_max_f32(st.win_w - 32.0, 220.0));
+    let card_h = hud_min_f32(280.0, hud_max_f32(st.win_h - 32.0, 140.0));
     let card_x = (st.win_w - card_w) * 0.5;
     let card_y = (st.win_h - card_h) * 0.5;
 
-    let _ = raven::dl_push_shadow(dl, card_x, card_y + 4.0, card_w, card_h, 12.0, 20.0, 0x00000090);
-    let _ = raven::dl_push_glass(dl, card_x, card_y, card_w, card_h, 12.0, 0x161B26CC);
-    let _ = raven::dl_push_rect(dl, card_x, card_y, card_w, card_h, 12.0, 0x0D111AE0);
-    let _ = raven::dl_push_rect_outline(dl, card_x, card_y, card_w, card_h, 12.0, 1.0, 0xFFFFFF2A);
+    let _ = raven::dl_push_shadow(dl, card_x, card_y + 4.0, card_w, card_h, 6.0, 20.0, 0x00000099);
+    let _ = raven::dl_push_glass(dl, card_x, card_y, card_w, card_h, 6.0, HUD_COL_GLASS);
+    let _ = raven::dl_push_rect(dl, card_x, card_y, card_w, card_h, 6.0, 0x12100EEF);
+    let _ = raven::dl_push_rect_outline(dl, card_x, card_y, card_w, card_h, 6.0, 1.0, HUD_COL_BAR_BORDER);
 
-    let tx = card_x + 16.0;
-    let max_y = card_y + card_h - 6.0;
-    let _ = raven::dl_push_text(dl, font_ui, 13.0, tx, card_y + 12.0, "Shortcuts (H / F1)", HUD_COL_TRACK_FILL);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 36.0, max_y, "Space / K     Play, Pause, or Replay", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 54.0, max_y, "Left / Right  Seek -/+5s (Shift 1s, Ctrl 30s)", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 72.0, max_y, "J / L / 0-9   Seek -/+10s or jump 0..90%", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 90.0, max_y, "[ / ] / Bksp  Speed down/up or reset 1.0x", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 108.0, max_y, ". / ,         Step forward / back 1 frame", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 126.0, max_y, "R / Shift+L   Loop / A-B loop", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 144.0, max_y, "M / V / C     Mute / Subtitles / Subtitles track", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 162.0, max_y, "Alt+R / Z / T Rotate 90 / Zoom / Topmost", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 180.0, max_y, "Ctrl+O / V    Open file / Paste path", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 198.0, max_y, "N / P         Next / Previous track", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 216.0, max_y, "I / Shift+S   Stats / Save BMP screenshot", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 234.0, max_y, "F2            Signal & Codec Analyzer dock", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 252.0, max_y, "F3            Cycle MV / QP / Block overlay", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 270.0, max_y, "F4            Cycle Y / Cb / Cr / FalseColor / Alpha", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 288.0, max_y, "F5            Cycle Scope (Wave / Parade / Vec / All)", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 306.0, max_y, "F / DblClick  Fullscreen | Esc / Q Quit", HUD_COL_TEXT_MUTED);
+    let tx = card_x + 18.0;
+    let max_y = card_y + card_h - 10.0;
+    let _ = raven::dl_push_text(dl, font_ui, 13.0, tx, card_y + 12.0, "Monitor Shortcuts (F1 / H)", HUD_COL_TRACK_FILL);
+    let cx, cy, cw, ch = hud_help_close_rect(st);
+    let _ = raven::dl_push_rect(dl, cx, cy, cw, ch, 3.0, 0xFFFFFF12);
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, cx + 8.0, cy + 4.0, "x", HUD_COL_TEXT);
+
+    let col2 = card_x + hud_max_f32(card_w * 0.52, 220.0);
+    let _ = raven::dl_push_text(dl, font_ui, 10.5, tx, card_y + 38.0, "PLAYBACK", HUD_COL_TEXT_MUTED);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 56.0, max_y, "Space / K       Play, Pause, Replay", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 74.0, max_y, "Left / Right    Seek -/+5s (Shift 1s)", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 92.0, max_y, "J / L / 0-9     Seek -/+10s / 0..90%", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 110.0, max_y, "[ / ] / Bksp    Speed -/+ or 1.0x", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 128.0, max_y, ". / ,           Step frame +/-", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 146.0, max_y, "R / Shift+L     Loop / A-B loop", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 164.0, max_y, "M / V / C       Mute / Subs / Track", HUD_COL_TEXT);
+
+    let _ = raven::dl_push_text(dl, font_ui, 10.5, col2, card_y + 38.0, "MEDIA & WINDOW", HUD_COL_TEXT_MUTED);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 56.0, max_y, "Ctrl+O / Ctrl+V Open / Paste path", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 74.0, max_y, "N / P           Next / Prev track", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 92.0, max_y, "Alt+R / Z / T   Rotate / Zoom / Pin", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 110.0, max_y, "F / DblClick    Fullscreen", HUD_COL_TEXT);
+
+    let _ = raven::dl_push_text(dl, font_ui, 10.5, col2, card_y + 136.0, "SIGNAL ANALYZER", HUD_COL_TRACK_FILL);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 154.0, max_y, "F2 / F5         Dock / Scope mode", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 172.0, max_y, "F3              MV / QP / Block grid", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 190.0, max_y, "F4              Y / Cb / Cr / FC / A", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 208.0, max_y, "I / Shift+S     Stats / Save BMP", HUD_COL_TEXT);
+
+    hud_draw_help_line(dl, font_mono, tx, card_y + card_h - 26.0, card_y + card_h, "Esc / F1 / H  Close help   |   Q  Quit app", HUD_COL_TEXT_MUTED);
 }
 
 fn hud_draw_visible_chrome(
