@@ -17,8 +17,12 @@ enum HudIconKind {
     Replay,
     Prev,
     Next,
+    StepBack,
+    StepFwd,
     Loop,
     Subs,
+    Scope,
+    Open,
     VolOn,
     VolMute,
     FsEnter,
@@ -35,8 +39,12 @@ struct HudIcons {
     replay:      u32 = 0,
     prev:        u32 = 0,
     next:        u32 = 0,
+    step_back:   u32 = 0,
+    step_fwd:    u32 = 0,
     loop_icon:   u32 = 0,
     subs:        u32 = 0,
+    scope:       u32 = 0,
+    open:        u32 = 0,
     vol_on:      u32 = 0,
     vol_mute:    u32 = 0,
     fs_enter:    u32 = 0,
@@ -45,6 +53,7 @@ struct HudIcons {
     win_max:     u32 = 0,
     win_restore: u32 = 0,
     win_close:   u32 = 0,
+    brand_mark:  u32 = 0,
 }
 
 fn sdf_abs(v: f32) -> f32 {
@@ -275,6 +284,35 @@ fn sdf_icon_win_close(px: f32, py: f32) -> f32 {
     return sdf_segment(qx, qy, 0.0, 0.0, 7.8, 7.8, 1.45);
 }
 
+fn sdf_icon_step_back(px: f32, py: f32) -> f32 {
+    let d_bar = sdf_round_box(px, py, 13.0, 20.0, 1.15, 7.2, 0.9);
+    let d_tri = sdf_triangle(px, py, 17.6, 20.0, 27.6, 13.0, 27.6, 27.0) - 1.1;
+    return sdf_min(d_bar, d_tri);
+}
+
+fn sdf_icon_step_fwd(px: f32, py: f32) -> f32 {
+    let d_tri = sdf_triangle(px, py, 22.4, 20.0, 12.4, 13.0, 12.4, 27.0) - 1.1;
+    let d_bar = sdf_round_box(px, py, 27.0, 20.0, 1.15, 7.2, 0.9);
+    return sdf_min(d_tri, d_bar);
+}
+
+fn sdf_icon_scope(px: f32, py: f32) -> f32 {
+    let d_box = sdf_round_box_outline(px, py, 20.0, 20.0, 11.2, 8.6, 2.4, 1.25);
+    let d1 = sdf_segment(px, py, 11.5, 21.5, 15.8, 21.5, 1.1);
+    let d2 = sdf_segment(px, py, 15.8, 21.5, 18.6, 15.0, 1.1);
+    let d3 = sdf_segment(px, py, 18.6, 15.0, 21.5, 25.0, 1.1);
+    let d4 = sdf_segment(px, py, 21.5, 25.0, 24.4, 18.4, 1.1);
+    let d5 = sdf_segment(px, py, 24.4, 18.4, 28.5, 18.4, 1.1);
+    let d_wave = sdf_min(sdf_min(d1, d2), sdf_min(d3, sdf_min(d4, d5)));
+    return sdf_min(d_box, d_wave);
+}
+
+fn sdf_icon_open(px: f32, py: f32) -> f32 {
+    let d_tri = sdf_triangle(px, py, 20.0, 11.4, 12.0, 21.8, 28.0, 21.8) - 1.1;
+    let d_bar = sdf_round_box(px, py, 20.0, 26.6, 8.6, 1.45, 1.1);
+    return sdf_min(d_tri, d_bar);
+}
+
 fn sdf_icon_eval(kind: HudIconKind, px: f32, py: f32) -> f32 {
     match kind {
         Play => { return sdf_icon_play(px, py); },
@@ -282,8 +320,12 @@ fn sdf_icon_eval(kind: HudIconKind, px: f32, py: f32) -> f32 {
         Replay => { return sdf_icon_replay(px, py); },
         Prev => { return sdf_icon_prev(px, py); },
         Next => { return sdf_icon_next(px, py); },
+        StepBack => { return sdf_icon_step_back(px, py); },
+        StepFwd => { return sdf_icon_step_fwd(px, py); },
         Loop => { return sdf_icon_loop(px, py); },
         Subs => { return sdf_icon_subs(px, py); },
+        Scope => { return sdf_icon_scope(px, py); },
+        Open => { return sdf_icon_open(px, py); },
         VolOn => { return sdf_icon_vol_on(px, py); },
         VolMute => { return sdf_icon_vol_mute(px, py); },
         FsEnter => { return sdf_icon_fs_enter(px, py); },
@@ -293,6 +335,144 @@ fn sdf_icon_eval(kind: HudIconKind, px: f32, py: f32) -> f32 {
         WinRestore => { return sdf_icon_win_restore(px, py); },
         WinClose => { return sdf_icon_win_close(px, py); },
     }
+}
+
+fn brand_over(
+    dr: f32&,
+    dg: f32&,
+    db: f32&,
+    da: f32&,
+    sr: f32,
+    sg: f32,
+    sb: f32,
+    sa: f32,
+) {
+    let inv = 1.0 - sa;
+    dr = sr * sa + dr * inv;
+    dg = sg * sa + dg * inv;
+    db = sb * sa + db * inv;
+    da = sa + da * inv;
+}
+
+fn brand_orbit_arc_alpha(px: f32, py: f32) -> f32, f32 {
+    let dx = px - 31.5;
+    let dy = py - 32.5;
+    let r_len = sdf_sqrt(dx * dx + dy * dy);
+    let d_ring = sdf_abs(r_len - 21.2) - 1.55;
+    let ring_cov = sdf_clamp(0.75 - d_ring, 0.0, 1.0);
+    guard ring_cov > 0.0 else { return 0.0, 0.0; }
+    // Upper-left orbital arc sweeping from bottom-left to comet nucleus at (46.5, 17.5).
+    let half_plane = -(dx + dy) * 0.7071;
+    let sector_cov = sdf_clamp((half_plane + 4.5) * 0.25, 0.0, 1.0);
+    let t = sdf_clamp(((dx - dy) * 0.7071 + 21.2) / 42.4, 0.0, 1.0);
+    return ring_cov * sector_cov * (0.18 + 0.82 * t * t), t;
+}
+
+fn brand_lower_arc_alpha(px: f32, py: f32) -> f32 {
+    let dx = px - 31.5;
+    let dy = py - 32.5;
+    let r_len = sdf_sqrt(dx * dx + dy * dy);
+    let d_ring = sdf_abs(r_len - 17.2) - 1.05;
+    let ring_cov = sdf_clamp(0.75 - d_ring, 0.0, 1.0);
+    let bot_cov = sdf_clamp((dy - dx * 0.25 - 6.0) * 0.25, 0.0, 1.0);
+    let r_clip = sdf_clamp((13.0 - dx) * 0.35, 0.0, 1.0);
+    return ring_cov * bot_cov * r_clip * 0.52;
+}
+
+// Evaluates one subpixel sample of the 64x64 Comet-Play Aperture icon in normalized RGB+A.
+fn eval_brand_mark_sample(px: f32, py: f32) -> f32, f32, f32, f32 {
+    let d_box = sdf_round_box(px, py, 32.0, 32.0, 29.0, 29.0, 14.0);
+    let base_a = sdf_clamp(0.65 - d_box, 0.0, 1.0);
+    guard base_a > 0.0 else { return 0.0, 0.0, 0.0, 0.0; }
+
+    let vy = sdf_clamp((py - 3.0) / 58.0, 0.0, 1.0);
+    var cr: f32 = 0.135 - 0.068 * vy;
+    var cg: f32 = 0.135 - 0.068 * vy;
+    var cb: f32 = 0.160 - 0.075 * vy;
+    var ca: f32 = base_a;
+
+    // Subtle crisp Studio border rim around the squircle chassis.
+    let rim = sdf_clamp(0.75 - sdf_abs(d_box + 0.8), 0.0, 1.0) * (0.85 - 0.35 * vy);
+    brand_over(cr, cg, cb, ca, 0.28, 0.29, 0.34, rim * base_a);
+
+    let arc_a, arc_t = brand_orbit_arc_alpha(px, py);
+    if arc_a > 0.0 {
+        let ar = 0.86 + 0.12 * arc_t;
+        let ag = 0.56 + 0.22 * arc_t;
+        let ab = 0.05 + 0.18 * arc_t;
+        brand_over(cr, cg, cb, ca, ar, ag, ab, arc_a * base_a);
+    }
+    let low_a = brand_lower_arc_alpha(px, py);
+    if low_a > 0.0 {
+        brand_over(cr, cg, cb, ca, 0.90, 0.64, 0.14, low_a * base_a);
+    }
+
+    // Play chevron with subtle dark isolation rim so it reads sharply over arcs at 16px+.
+    let d_play = sdf_triangle(px, py, 44.5, 32.5, 25.0, 20.8, 25.0, 44.2) - 2.1;
+    let halo_a = sdf_clamp(1.75 - d_play, 0.0, 1.0) * 0.72;
+    brand_over(cr, cg, cb, ca, 0.08, 0.08, 0.10, halo_a * base_a);
+    let play_a = sdf_clamp(0.65 - d_play, 0.0, 1.0);
+    let tip_t = sdf_clamp((px - 25.0) / 21.0, 0.0, 1.0);
+    brand_over(cr, cg, cb, ca, 0.96, 0.95 - 0.06 * tip_t, 0.94 - 0.24 * tip_t, play_a * base_a);
+
+    // Upper-right bright comet nucleus at (46.5, 17.5).
+    let nx = px - 46.5;
+    let ny = py - 17.5;
+    let nr = sdf_sqrt(nx * nx + ny * ny);
+    let nuc_a = sdf_clamp(3.3 - nr, 0.0, 1.0);
+    let core_a = sdf_clamp(1.6 - nr, 0.0, 1.0);
+    brand_over(cr, cg, cb, ca, 0.95, 0.68, 0.12, nuc_a * base_a);
+    brand_over(cr, cg, cb, ca, 1.0, 0.96, 0.86, core_a * base_a);
+    return cr, cg, cb, base_a;
+}
+
+fn bake_brand_mark_texture() -> u32 {
+    var rgba: u8[16384] = [0; 16384];
+    for iy in 64 {
+        for ix in 64 {
+            var rr: f32 = 0.0;
+            var gg: f32 = 0.0;
+            var bb: f32 = 0.0;
+            var aa: f32 = 0.0;
+            let fx: f32 = ix;
+            let fy: f32 = iy;
+            for sy in 4 {
+                let py = fy + (sy + 0.5) * 0.25;
+                for sx in 4 {
+                    let px = fx + (sx + 0.5) * 0.25;
+                    let sr, sg, sb, sa = eval_brand_mark_sample(px, py);
+                    rr += sr * sa;
+                    gg += sg * sa;
+                    bb += sb * sa;
+                    aa += sa;
+                }
+            }
+            let idx = (iy * 64 + ix) * 4;
+            if aa > 0.001 && idx >= 0 && idx + 3 < 16384 {
+                let inv = 255.0 / aa;
+                rgba[idx] = sdf_clamp(rr * inv + 0.5, 0.0, 255.0) as! u8;
+                rgba[idx + 1] = sdf_clamp(gg * inv + 0.5, 0.0, 255.0) as! u8;
+                rgba[idx + 2] = sdf_clamp(bb * inv + 0.5, 0.0, 255.0) as! u8;
+                rgba[idx + 3] = sdf_clamp((aa * (255.0 / 16.0)) + 0.5, 0.0, 255.0) as! u8;
+            }
+        }
+    }
+    return raven::texture_create_rgba(rgba[..], 64, 64);
+}
+
+// Draws the Comet-Play Aperture mark at `(x, y, sz, sz)` or a geometric fallback when headless.
+fn hud_draw_brand_mark(dl: raven::DisplayList&, icons: const HudIcons&, x: f32, y: f32, sz: f32) {
+    guard sz > 1.0 else { return; }
+    if icons.brand_mark != 0 {
+        let _ = raven::dl_push_image(dl, icons.brand_mark, x, y, sz, sz, 0xFFFFFFFF);
+        return;
+    }
+    let rad = sz * 0.22;
+    let _ = raven::dl_push_rect(dl, x, y, sz, sz, rad, 0x18181EFF);
+    let _ = raven::dl_push_rect_outline(dl, x, y, sz, sz, rad, 1.0, 0x3A3A46FF);
+    let _ = raven::dl_push_line(dl, x + sz * 0.22, y + sz * 0.72, x + sz * 0.72, y + sz * 0.28, sdf_clamp(sz * 0.06, 1.0, 2.5), 0xE5A00DFF);
+    draw_fallback_play(dl, x + sz * 0.12, y + sz * 0.12, sz * 0.76, 0xF5F4F0FF);
+    let _ = raven::dl_push_circle(dl, x + sz * 0.73, y + sz * 0.27, sdf_clamp(sz * 0.07, 1.5, 3.5), 0xF2AE1CFF);
 }
 
 fn bake_icon_pixel(kind: HudIconKind, ix: i64, iy: i64) -> u8 {
@@ -336,8 +516,12 @@ fn hud_icons_create() -> HudIcons {
         replay:      bake_icon_texture(HudIconKind.Replay),
         prev:        bake_icon_texture(HudIconKind.Prev),
         next:        bake_icon_texture(HudIconKind.Next),
+        step_back:   bake_icon_texture(HudIconKind.StepBack),
+        step_fwd:    bake_icon_texture(HudIconKind.StepFwd),
         loop_icon:   bake_icon_texture(HudIconKind.Loop),
         subs:        bake_icon_texture(HudIconKind.Subs),
+        scope:       bake_icon_texture(HudIconKind.Scope),
+        open:        bake_icon_texture(HudIconKind.Open),
         vol_on:      bake_icon_texture(HudIconKind.VolOn),
         vol_mute:    bake_icon_texture(HudIconKind.VolMute),
         fs_enter:    bake_icon_texture(HudIconKind.FsEnter),
@@ -346,6 +530,7 @@ fn hud_icons_create() -> HudIcons {
         win_max:     bake_icon_texture(HudIconKind.WinMax),
         win_restore: bake_icon_texture(HudIconKind.WinRestore),
         win_close:   bake_icon_texture(HudIconKind.WinClose),
+        brand_mark:  bake_brand_mark_texture(),
     };
 }
 
@@ -363,8 +548,12 @@ fn hud_icons_destroy(icons: HudIcons&) {
     destroy_icon_tex(icons.replay);
     destroy_icon_tex(icons.prev);
     destroy_icon_tex(icons.next);
+    destroy_icon_tex(icons.step_back);
+    destroy_icon_tex(icons.step_fwd);
     destroy_icon_tex(icons.loop_icon);
     destroy_icon_tex(icons.subs);
+    destroy_icon_tex(icons.scope);
+    destroy_icon_tex(icons.open);
     destroy_icon_tex(icons.vol_on);
     destroy_icon_tex(icons.vol_mute);
     destroy_icon_tex(icons.fs_enter);
@@ -373,6 +562,7 @@ fn hud_icons_destroy(icons: HudIcons&) {
     destroy_icon_tex(icons.win_max);
     destroy_icon_tex(icons.win_restore);
     destroy_icon_tex(icons.win_close);
+    destroy_icon_tex(icons.brand_mark);
 }
 
 fn hud_icon_tex_id(icons: const HudIcons&, kind: HudIconKind) -> u32 {
@@ -382,8 +572,12 @@ fn hud_icon_tex_id(icons: const HudIcons&, kind: HudIconKind) -> u32 {
         Replay => { return icons.replay; },
         Prev => { return icons.prev; },
         Next => { return icons.next; },
+        StepBack => { return icons.step_back; },
+        StepFwd => { return icons.step_fwd; },
         Loop => { return icons.loop_icon; },
         Subs => { return icons.subs; },
+        Scope => { return icons.scope; },
+        Open => { return icons.open; },
         VolOn => { return icons.vol_on; },
         VolMute => { return icons.vol_mute; },
         FsEnter => { return icons.fs_enter; },
@@ -527,6 +721,25 @@ fn draw_fallback_win(dl: raven::DisplayList&, kind: HudIconKind, x: f32, y: f32,
     }
 }
 
+fn draw_fallback_scope(dl: raven::DisplayList&, x: f32, y: f32, sz: f32, rgba: u32) {
+    let t = sdf_clamp(sz * 0.08, 1.2, 2.0);
+    let _ = raven::dl_push_rect_outline(dl, x + sz * 0.16, y + sz * 0.24, sz * 0.68, sz * 0.52, sz * 0.1, t, rgba);
+    let _ = raven::dl_push_line(dl, x + sz * 0.25, y + sz * 0.54, x + sz * 0.42, y + sz * 0.36, t, rgba);
+    let _ = raven::dl_push_line(dl, x + sz * 0.42, y + sz * 0.36, x + sz * 0.58, y + sz * 0.64, t, rgba);
+    let _ = raven::dl_push_line(dl, x + sz * 0.58, y + sz * 0.64, x + sz * 0.75, y + sz * 0.46, t, rgba);
+}
+
+fn draw_fallback_open(dl: raven::DisplayList&, x: f32, y: f32, sz: f32, rgba: u32) {
+    let t = sdf_clamp(sz * 0.08, 1.2, 2.0);
+    let mx = x + sz * 0.5;
+    let y_top = y + sz * 0.24;
+    let y_mid = y + sz * 0.55;
+    let _ = raven::dl_push_line(dl, mx, y_top, x + sz * 0.26, y_mid, t, rgba);
+    let _ = raven::dl_push_line(dl, mx, y_top, x + sz * 0.74, y_mid, t, rgba);
+    let _ = raven::dl_push_line(dl, x + sz * 0.26, y_mid, x + sz * 0.74, y_mid, t, rgba);
+    let _ = raven::dl_push_rect(dl, x + sz * 0.24, y + sz * 0.68, sz * 0.52, t * 1.2, 1.0, rgba);
+}
+
 fn draw_icon_fallback(dl: raven::DisplayList&, kind: HudIconKind, x: f32, y: f32, sz: f32, rgba: u32) {
     match kind {
         Play => { draw_fallback_play(dl, x, y, sz, rgba); },
@@ -534,8 +747,12 @@ fn draw_icon_fallback(dl: raven::DisplayList&, kind: HudIconKind, x: f32, y: f32
         Replay => { draw_fallback_replay(dl, x, y, sz, rgba); },
         Prev => { draw_fallback_prev(dl, x, y, sz, rgba); },
         Next => { draw_fallback_next(dl, x, y, sz, rgba); },
+        StepBack => { draw_fallback_prev(dl, x, y, sz, rgba); },
+        StepFwd => { draw_fallback_next(dl, x, y, sz, rgba); },
         Loop => { draw_fallback_loop(dl, x, y, sz, rgba); },
         Subs => { draw_fallback_subs(dl, x, y, sz, rgba); },
+        Scope => { draw_fallback_scope(dl, x, y, sz, rgba); },
+        Open => { draw_fallback_open(dl, x, y, sz, rgba); },
         VolOn => { draw_fallback_vol(dl, x, y, sz, false, rgba); },
         VolMute => { draw_fallback_vol(dl, x, y, sz, true, rgba); },
         FsEnter => { draw_fallback_fs(dl, x, y, sz, false, rgba); },

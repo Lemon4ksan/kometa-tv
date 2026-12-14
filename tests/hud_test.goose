@@ -26,12 +26,15 @@ fn assert_rect_non_neg(x: f32, y: f32, w: f32, h: f32) {
 fn assert_layout_non_negative(lay: const kometa_tv_ui::HudLayout&) {
     assert_rect_non_neg(lay.video_x, lay.video_y, lay.video_w, lay.video_h);
     assert_rect_non_neg(lay.top_x, lay.top_y, lay.top_w, lay.top_h);
+    assert_rect_non_neg(lay.open_x, lay.open_y, lay.open_w, lay.open_h);
     assert_rect_non_neg(lay.min_x, lay.min_y, lay.min_w, lay.min_h);
     assert_rect_non_neg(lay.max_x, lay.max_y, lay.max_w, lay.max_h);
     assert_rect_non_neg(lay.close_x, lay.close_y, lay.close_w, lay.close_h);
     assert_rect_non_neg(lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h);
     assert_rect_non_neg(lay.track_x, lay.track_y, lay.track_w, lay.track_h);
     assert_rect_non_neg(lay.play_x, lay.play_y, lay.play_w, lay.play_h);
+    assert_rect_non_neg(lay.step_b_x, lay.step_b_y, lay.step_b_w, lay.step_b_h);
+    assert_rect_non_neg(lay.step_f_x, lay.step_f_y, lay.step_f_w, lay.step_f_h);
     assert_rect_non_neg(lay.prev_x, lay.prev_y, lay.prev_w, lay.prev_h);
     assert_rect_non_neg(lay.next_x, lay.next_y, lay.next_w, lay.next_h);
     assert_rect_non_neg(lay.mute_x, lay.mute_y, lay.mute_w, lay.mute_h);
@@ -48,18 +51,21 @@ fn test_layout_aspect_and_bounds() {
     assert_layout_non_negative(hd);
     assert(near_f32(hd.video_x, 0.0) && near_f32(hd.video_y, 0.0));
     assert(near_f32(hd.video_w, 1280.0) && near_f32(hd.video_h, 720.0));
-    assert(near_f32(hd.top_x, 12.0) && near_f32(hd.top_y, 10.0) && near_f32(hd.top_w, 1256.0) && near_f32(hd.top_h, 40.0));
-    assert(hd.min_x + hd.min_w < hd.max_x && hd.max_x + hd.max_w < hd.close_x);
-    assert(near_f32(hd.bar_x, 220.0) && near_f32(hd.bar_w, 840.0) && near_f32(hd.bar_h, 74.0));
-    assert(near_f32(hd.bar_y, 630.0));
+    assert(near_f32(hd.top_x, 0.0) && near_f32(hd.top_y, 0.0) && near_f32(hd.top_w, 1280.0) && near_f32(hd.top_h, 38.0));
+    assert(hd.open_w > 0.0 && hd.open_x + hd.open_w < hd.min_x);
+    assert(hd.min_x + hd.min_w <= hd.max_x && hd.max_x + hd.max_w <= hd.close_x);
+    assert(near_f32(hd.bar_x, 0.0) && near_f32(hd.bar_w, 1280.0) && near_f32(hd.bar_h, 72.0));
+    assert(near_f32(hd.bar_y, 648.0));
     assert(hd.track_x >= hd.bar_x && hd.track_x + hd.track_w <= hd.bar_x + hd.bar_w);
     assert(hd.play_y >= hd.track_y + hd.track_h);
-    assert(hd.play_x + hd.play_w < hd.mute_x && hd.mute_x + hd.mute_w < hd.vol_x);
-    assert(near_f32(hd.vol_w, 64.0) && hd.vol_x + hd.vol_w < hd.fs_x);
-    assert(hd.prev_w > 0.0 && hd.next_w > 0.0 && hd.speed_w > 0.0 && hd.loop_w > 0.0 && hd.sub_w > 0.0 && hd.anlz_w > 0.0);
-    assert(hd.vol_x + hd.vol_w < hd.prev_x && hd.prev_x + hd.prev_w < hd.next_x);
-    assert(hd.next_x + hd.next_w < hd.sub_x && hd.sub_x + hd.sub_w < hd.speed_x);
-    assert(hd.speed_x + hd.speed_w < hd.loop_x && hd.loop_x + hd.loop_w < hd.anlz_x && hd.anlz_x + hd.anlz_w < hd.fs_x);
+    assert(hd.tc_x + hd.tc_w < hd.mute_x && hd.mute_x + hd.mute_w < hd.vol_x);
+    assert(near_f32(hd.vol_w, 64.0) && hd.vol_x + hd.vol_w < hd.prev_x);
+    assert(hd.prev_w > 0.0 && hd.step_b_w > 0.0 && hd.step_f_w > 0.0 && hd.next_w > 0.0);
+    assert(hd.speed_w > 0.0 && hd.loop_w > 0.0 && hd.sub_w > 0.0 && hd.anlz_w > 0.0);
+    assert(hd.prev_x + hd.prev_w < hd.step_b_x && hd.step_b_x + hd.step_b_w < hd.play_x);
+    assert(hd.play_x + hd.play_w < hd.step_f_x && hd.step_f_x + hd.step_f_w < hd.next_x);
+    assert(hd.next_x + hd.next_w < hd.speed_x && hd.speed_x + hd.speed_w < hd.loop_x);
+    assert(hd.loop_x + hd.loop_w < hd.sub_x && hd.sub_x + hd.sub_w < hd.anlz_x && hd.anlz_x + hd.anlz_w < hd.fs_x);
 
     // Wide and tall viewport letterbox/pillarbox assertions live in test_layout_letterbox_bounds.
 }
@@ -79,31 +85,29 @@ fn test_layout_letterbox_bounds() {
 }
 
 fn test_layout_extra_controls() {
-    // Portrait clip in refined frame keeps volume slider + speed/loop/sub while hiding prev/next.
+    // Portrait clip in compact frame keeps volume slider + speed/loop/sub/scope while hiding prev/next.
     let port = kometa_tv_ui::hud_compute_layout(560.0, 780.0, 720, 1280);
     assert_layout_non_negative(port);
     assert(near_f32(port.video_w, 438.75) && near_f32(port.video_h, 780.0));
-    assert(near_f32(port.video_x, 60.625) && near_f32(port.bar_w, 532.0));
-    assert(near_f32(port.vol_w, 64.0));
-    assert(port.speed_w > 0.0 && port.loop_w > 0.0 && port.sub_w > 0.0);
+    assert(near_f32(port.video_x, 60.625) && near_f32(port.bar_w, 560.0));
+    assert(port.vol_w > 0.0 && port.speed_w > 0.0 && port.loop_w > 0.0 && port.sub_w > 0.0 && port.anlz_w > 0.0);
     assert(near_f32(port.prev_w, 0.0) && near_f32(port.next_w, 0.0));
 
-    // Compact square dock (480px -> bar_w 452) keeps volume, loop, and speed visible.
-    let sq = kometa_tv_ui::hud_compute_layout(480.0, 480.0, 374, 374);
+    // Compact square deck (< 470px) keeps volume, loop, and speed while hiding subs/prev/next.
+    let sq = kometa_tv_ui::hud_compute_layout(450.0, 480.0, 374, 374);
     assert_layout_non_negative(sq);
     assert(sq.bar_w >= 410.0 && sq.bar_w < 470.0);
-    assert(near_f32(sq.vol_w, 64.0) && sq.loop_w > 0.0 && sq.speed_w > 0.0);
+    assert(sq.vol_w > 0.0 && sq.loop_w > 0.0 && sq.speed_w > 0.0);
     assert(near_f32(sq.sub_w, 0.0) && near_f32(sq.prev_w, 0.0) && near_f32(sq.next_w, 0.0));
 
-    // Mid dock (500px -> bar_w 472) also enables subtitles while hiding prev/next.
+    // Mid deck (500px) enables subtitles and Scope while hiding prev/next.
     let mid = kometa_tv_ui::hud_compute_layout(500.0, 600.0, 640, 360);
     assert_layout_non_negative(mid);
-    assert(mid.bar_w >= 470.0 && mid.bar_w < 560.0);
-    assert(near_f32(mid.vol_w, 64.0));
-    assert(mid.speed_w > 0.0 && mid.loop_w > 0.0 && mid.sub_w > 0.0);
+    assert(mid.bar_w >= 470.0 && mid.bar_w < 640.0);
+    assert(mid.vol_w > 0.0 && mid.speed_w > 0.0 && mid.loop_w > 0.0 && mid.sub_w > 0.0 && mid.anlz_w > 0.0);
     assert(near_f32(mid.prev_w, 0.0) && near_f32(mid.next_w, 0.0));
 
-    // Narrow dock < 380px gracefully hides inline volume slider.
+    // Narrow deck < 380px gracefully hides inline volume slider.
     let narrow = kometa_tv_ui::hud_compute_layout(340.0, 480.0, 640, 360);
     assert_layout_non_negative(narrow);
     assert(narrow.bar_w < 380.0 && near_f32(narrow.vol_w, 0.0));
@@ -176,6 +180,9 @@ fn test_hit_testing() {
     let act_vol, vol_ratio = kometa_tv_ui::hud_hit_test(lay, true, lay.vol_x + lay.vol_w * 0.5, lay.vol_y + 12.0);
     assert(act_vol == kometa_tv_ui::HudHitAction.VolumeRatio && near_f32(vol_ratio, 0.5));
 
+    let act_open, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.open_x + 8.0, lay.open_y + 8.0);
+    assert(act_open == kometa_tv_ui::HudHitAction.OpenFile);
+
     let act_min, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.min_x + 8.0, lay.min_y + 8.0);
     assert(act_min == kometa_tv_ui::HudHitAction.WinMinimize);
 
@@ -190,6 +197,12 @@ fn test_hit_testing() {
 
     let act_drag_top, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.top_x + 80.0, 2.0);
     assert(act_drag_top == kometa_tv_ui::HudHitAction.DragWindow);
+
+    let act_sb, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.step_b_x + 8.0, lay.step_b_y + 8.0);
+    assert(act_sb == kometa_tv_ui::HudHitAction.StepBackward);
+
+    let act_sf, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.step_f_x + 8.0, lay.step_f_y + 8.0);
+    assert(act_sf == kometa_tv_ui::HudHitAction.StepForward);
 
     let act_prev, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.prev_x + 8.0, lay.prev_y + 8.0);
     assert(act_prev == kometa_tv_ui::HudHitAction.PrevTrack);
@@ -216,7 +229,7 @@ fn test_hit_testing() {
     let act_fs, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.fs_x + 8.0, lay.fs_y + 8.0);
     assert(act_fs == kometa_tv_ui::HudHitAction.ToggleFullscreen);
 
-    let act_bar, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.prev_x - 30.0, lay.play_y + 8.0);
+    let act_bar, _ = kometa_tv_ui::hud_hit_test(lay, true, lay.next_x + lay.next_w + 15.0, lay.play_y + 8.0);
     assert(act_bar == kometa_tv_ui::HudHitAction.None);
 
     let act_canvas, _ = kometa_tv_ui::hud_hit_test(lay, true, 640.0, 200.0);
@@ -367,12 +380,12 @@ fn test_render_display_list() {
     info.has_audio = true;
 
     kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 1, "sample_av.mp4");
-    assert(dl.cmds.len > 15 && dl.cmds.len < 110);
+    assert(dl.cmds.len > 15 && dl.cmds.len < 130);
     assert(dl.cmds[0].kind == raven::CMD_RECT && dl.cmds[0].rgba == kometa_tv_ui::HUD_COL_BACKDROP);
     assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 1);
-    assert(count_cmd_kind(dl, raven::CMD_SHADOW) == 2);
-    assert(count_cmd_kind(dl, raven::CMD_GLASS) == 2);
-    assert(count_cmd_kind(dl, raven::CMD_CIRCLE) == 2); // emblem core + volume knob
+    assert(count_cmd_kind(dl, raven::CMD_SHADOW) == 0);
+    assert(count_cmd_kind(dl, raven::CMD_GLASS) == 0);
+    assert(count_cmd_kind(dl, raven::CMD_CIRCLE) == 2); // brand fallback core + volume knob
     assert(has_text_slice(dl, "sample_av.mp4"));
     assert(has_text_slice(dl, "H.264 640x360 | 48kHz"));
     assert(has_text_slice(dl, "85%"));
@@ -386,7 +399,7 @@ fn test_render_display_list() {
     st.hover_x = p_lay.track_x + p_lay.track_w * 0.5;
     kometa_tv_ui::hud_render(dl, 7, icons, p_lay, st, info, 0, 0, 1, "clip.mp4");
     assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_VIDEO_FRAME, 900.0));
-    assert(count_cmd_kind(dl, raven::CMD_GLASS) == 3);
+    assert(count_cmd_kind(dl, raven::CMD_SHADOW) == 2); // paused medallion + seek tooltip
     assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_BAR_BORDER, 64.0));
     assert(has_text_slice(dl, "01:00"));
 
@@ -546,11 +559,11 @@ fn test_render_video_error_ui() {
     info.has_video = true;
     info.has_audio = true;
 
-    // Frame-0 video error (tex_id == 0) keeps HUD visible and renders frosted error card.
+    // Frame-0 video error (tex_id == 0) keeps HUD visible and renders error pill.
     assert(kometa_tv_ui::hud_is_visible(st));
     kometa_tv_ui::hud_render(dl, 0, icons, lay, st, info, 0, 0, 1, "broken.mp4");
     assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 0);
-    assert(count_cmd_kind(dl, raven::CMD_GLASS) == 3);
+    assert(count_cmd_kind(dl, raven::CMD_GLASS) == 1);
     assert(has_centered_error_outline(dl, lay));
     assert(has_text_slice(dl, "Video stream unavailable"));
     assert(has_accent_text(dl, "Audio only - Seek or check stream"));
@@ -559,7 +572,7 @@ fn test_render_video_error_ui() {
     // Mid-stream video error (tex_id != 0) keeps last frame and shows error status without blocking card.
     kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 1, "broken.mp4");
     assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 1);
-    assert(count_cmd_kind(dl, raven::CMD_GLASS) == 2);
+    assert(count_cmd_kind(dl, raven::CMD_GLASS) == 0);
     assert(!has_centered_error_outline(dl, lay));
     assert(has_accent_text(dl, "VIDEO ERR: Corrupt"));
 }
@@ -583,12 +596,13 @@ fn test_headless_null_backend_sdf_icons() {
     var icons = kometa_tv_ui::hud_icons_create();
     defer kometa_tv_ui::hud_icons_destroy(icons);
     assert(icons.play != 0 && icons.pause != 0 && icons.replay != 0 && icons.vol_on != 0 && icons.vol_mute != 0);
-    assert(icons.prev != 0 && icons.next != 0 && icons.loop_icon != 0 && icons.subs != 0);
+    assert(icons.prev != 0 && icons.next != 0 && icons.step_back != 0 && icons.step_fwd != 0);
+    assert(icons.loop_icon != 0 && icons.subs != 0 && icons.scope != 0 && icons.open != 0 && icons.brand_mark != 0);
     assert(icons.fs_enter != 0 && icons.fs_exit != 0 && icons.win_close != 0);
     let iw, ih, iok = raven::texture_size(icons.play);
     assert(iok && iw == kometa_tv_ui::ICON_TEX_SIZE && ih == kometa_tv_ui::ICON_TEX_SIZE);
-    let lw, lh, lok = raven::texture_size(icons.loop_icon);
-    assert(lok && lw == kometa_tv_ui::ICON_TEX_SIZE && lh == kometa_tv_ui::ICON_TEX_SIZE);
+    let bmw, bmh, bmok = raven::texture_size(icons.brand_mark);
+    assert(bmok && bmw == 64 && bmh == 64);
 
     let f_ui = raven::font_default();
     let f_bold = raven::font_variant(f_ui, raven::FontVariant.Bold);
@@ -619,7 +633,7 @@ fn test_headless_null_backend_sdf_icons() {
     info.has_audio = true;
 
     kometa_tv_ui::hud_render(dl, 0, icons, lay, st, info, f_ui, f_bold, f_mono, "portrait_clip.mp4");
-    assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 9);
+    assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 12);
     assert(raven::submit_display_list(win, dl) == raven::GfxError.Ok);
     assert(raven::gfx_draw_frame());
 
@@ -627,7 +641,7 @@ fn test_headless_null_backend_sdf_icons() {
     st.win_w = 1280.0;
     st.win_h = 720.0;
     kometa_tv_ui::hud_render(dl, 0, icons, wide_lay, st, info, f_ui, f_bold, f_mono, "wide_clip.mp4");
-    assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 11);
+    assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 16);
 }
 
 fn has_rect_rgba(dl: const raven::DisplayList&, rgba: u32) -> bool {
@@ -664,15 +678,15 @@ fn find_rect_rgba(dl: const raven::DisplayList&, rgba: u32) -> raven::DisplayCmd
 fn test_empty_state_and_drop_overlay() {
     var dl = raven::DisplayList { .. };
     raven::init_display_list(dl);
+    let eicons = kometa_tv_ui::HudIcons { .. };
 
-    kometa_tv_ui::hud_draw_empty_state(dl, 1280.0, 720.0, 0, 0, 0, false);
+    kometa_tv_ui::hud_draw_empty_state(dl, eicons, 1280.0, 720.0, 0, 0, 0, false);
     assert(dl.cmds[0].kind == raven::CMD_RECT && dl.cmds[0].rgba == kometa_tv_ui::HUD_COL_BACKDROP);
-    assert(count_cmd_kind(dl, raven::CMD_GLASS) == 1);
+    assert(count_cmd_kind(dl, raven::CMD_GLASS) == 0);
     assert(has_text_slice(dl, "Kometa TV"));
-    assert(has_text_slice(dl, "Open File (Ctrl+O)"));
-    assert(has_text_slice(dl, "Paste (Ctrl+V)"));
-    assert(has_text_slice(dl, "Keys (F1)"));
-    assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_BAR_BORDER, 300.0));
+    assert(has_text_slice(dl, "Open File  Ctrl+O"));
+    assert(has_text_slice(dl, "Paste  Ctrl+V"));
+    assert(has_text_slice(dl, "Shortcuts  F1"));
     assert(!has_outline_rgba(dl, kometa_tv_ui::HUD_COL_DROP_BORDER, 100.0));
 
     let el = kometa_tv_ui::hud_compute_empty_layout(1280.0, 720.0);
@@ -681,26 +695,25 @@ fn test_empty_state_and_drop_overlay() {
     assert(kometa_tv_ui::hud_empty_hit_test(el, el.help_x + 8.0, el.help_y + 8.0) == kometa_tv_ui::EmptyHitAction.ToggleHelp);
     assert(kometa_tv_ui::hud_empty_hit_test(el, 5.0, 5.0) == kometa_tv_ui::EmptyHitAction.None);
 
-    // Standby top bar reports STANDBY | NO SIGNAL rather than VIDEO | No Audio.
+    // Standby top bar reports No Signal rather than VIDEO | No Audio.
     var empty_info = kometa_av::AvMediaInfo { .. };
     var est = kometa_tv_ui::HudState { .. };
     est.win_w = 1280.0;
     est.win_h = 720.0;
     let elay = kometa_tv_ui::hud_compute_layout(1280.0, 720.0, 0, 0);
-    let eicons = kometa_tv_ui::HudIcons { .. };
     kometa_tv_ui::hud_draw_top_bar(dl, eicons, elay, est, empty_info, 0, 0, "Kometa TV");
-    assert(has_text_slice(dl, "STANDBY | NO SIGNAL"));
+    assert(has_text_slice(dl, "No Signal"));
     assert(!has_text_slice(dl, "VIDEO | No Audio"));
 
-    kometa_tv_ui::hud_draw_empty_state(dl, 1280.0, 720.0, 0, 0, 0, true);
+    kometa_tv_ui::hud_draw_empty_state(dl, eicons, 1280.0, 720.0, 0, 0, 0, true);
     assert(has_text_slice(dl, "Kometa TV"));
     assert(has_rect_rgba(dl, kometa_tv_ui::HUD_COL_DROP_TINT));
     assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_DROP_BORDER, 1200.0));
     assert(has_outline_rgba(dl, kometa_tv_ui::HUD_COL_DROP_GLOW, 1200.0));
 
-    kometa_tv_ui::hud_draw_empty_state(dl, 0.0, 0.0, 0, 0, 0, true);
+    kometa_tv_ui::hud_draw_empty_state(dl, eicons, 0.0, 0.0, 0, 0, 0, true);
     assert(dl.cmds.len == 0);
-    kometa_tv_ui::hud_draw_empty_state(dl, 100.0, 60.0, 0, 0, 0, true);
+    kometa_tv_ui::hud_draw_empty_state(dl, eicons, 100.0, 60.0, 0, 0, 0, true);
     assert(dl.cmds.len == 1);
 
     // Drop border overlay also draws over video frames in hud_render even when HUD is hidden.
@@ -845,12 +858,25 @@ fn test_scopes_ui_modes_and_layout() {
     let lay = kometa_tv_ui::hud_compute_layout(1280.0, 720.0, 1280, 720);
     let dlay = kometa_tv_ui::scopes_compute_dock_layout(1280.0, 720.0, lay, true);
     assert(dlay.visible);
-    assert(dlay.dock_x > 800.0 && dlay.dock_x + dlay.dock_w < 1280.0);
-    assert(dlay.dock_y >= lay.top_y + lay.top_h && dlay.dock_y + dlay.dock_h <= lay.bar_y);
-    assert(dlay.scope_y + dlay.scope_h < dlay.codec_y);
-    assert(dlay.codec_y + dlay.codec_h < dlay.audio_y);
+    assert(near_f32(dlay.dock_x + dlay.dock_w, 1280.0));
+    assert(near_f32(dlay.dock_y, lay.top_y + lay.top_h));
+    assert(near_f32(dlay.dock_y + dlay.dock_h, lay.bar_y));
+    assert(near_f32(dlay.scope_y + dlay.scope_h, dlay.codec_y));
+    assert(near_f32(dlay.codec_y + dlay.codec_h, dlay.audio_y));
     assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.close_x + 4.0, dlay.close_y + 4.0) == kometa_tv_ui::ScopeHitAction.CloseDock);
-    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.mode_x + 8.0, dlay.mode_y + 4.0) == kometa_tv_ui::ScopeHitAction.CycleScopeMode);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.stab_x + dlay.stab_w * 0.125, dlay.stab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetScopeWave);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.stab_x + dlay.stab_w * 0.375, dlay.stab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetScopeParade);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.stab_x + dlay.stab_w * 0.625, dlay.stab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetScopeVec);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.stab_x + dlay.stab_w * 0.875, dlay.stab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetScopeAll);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.otab_x + dlay.otab_w * 0.125, dlay.otab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetOverlayOff);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.otab_x + dlay.otab_w * 0.375, dlay.otab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetOverlayMv);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.otab_x + dlay.otab_w * 0.625, dlay.otab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetOverlayQp);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.otab_x + dlay.otab_w * 0.875, dlay.otab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetOverlayBlk);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.ctab_x + dlay.ctab_w * 0.10, dlay.ctab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetChanNormal);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.ctab_x + dlay.ctab_w * 0.30, dlay.ctab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetChanY);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.ctab_x + dlay.ctab_w * 0.50, dlay.ctab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetChanCb);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.ctab_x + dlay.ctab_w * 0.70, dlay.ctab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetChanCr);
+    assert(kometa_tv_ui::scopes_hit_test(dlay, dlay.ctab_x + dlay.ctab_w * 0.90, dlay.ctab_y + 6.0) == kometa_tv_ui::ScopeHitAction.SetChanFc);
     assert(kometa_tv_ui::scopes_hit_test(dlay, 10.0, 10.0) == kometa_tv_ui::ScopeHitAction.None);
 
     let tiny_d = kometa_tv_ui::scopes_compute_dock_layout(300.0, 220.0, lay, false);
@@ -932,8 +958,8 @@ fn test_scopes_ui_dock_and_overlay_render() {
     assert(has_text_slice(dl, "F3 MV"));
     assert(has_text_slice(dl, "F4 FC"));
     assert(has_text_slice(dl, "Signal Scopes"));
-    assert(has_text_slice(dl, "All 3 >"));
-    assert(has_text_slice(dl, "Codec Probe"));
+    assert(has_text_slice(dl, "Parade"));
+    assert(has_text_slice(dl, "Bitstream & Channel"));
     assert(has_text_slice(dl, "Audio DSP"));
     assert(count_cmd_kind(dl, raven::CMD_PUSH_CLIP) == 1);
     assert(count_cmd_kind(dl, raven::CMD_LINE) >= 2);
@@ -948,7 +974,7 @@ fn test_scopes_ui_dock_and_overlay_render() {
         cells[..], 32, 32, dtex, luma, codec_snap, audio_snap,
     );
     assert(has_text_slice(dl, "F3 QP"));
-    assert(has_text_slice(dl, "Waveform >"));
+    assert(has_text_slice(dl, "Wave"));
     assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 2); // 1 video quad + 1 waveform texture
     assert(count_cmd_kind(dl, raven::CMD_LINE) >= 2);
 

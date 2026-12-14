@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Broadcast Reference Analyzer dock, bitstream canvas overlays, and channel inspector helpers.
+// Studio D65 Reference Inspector sidebar, bitstream canvas overlays, and channel inspector helpers.
 namespace kometa_tv_ui;
 
 import std;
@@ -9,23 +9,36 @@ import av from "../av";
 import kometa_tv from "..";
 import raven from "../vendor/goose-raven";
 
-const SCOPES_COL_BG:        u32 = 0x12100EEF;
-const SCOPES_COL_CARD:      u32 = 0x1A1714E8;
-const SCOPES_COL_WELL:      u32 = 0x0C0B0AE8;
-const SCOPES_COL_BORDER:    u32 = 0x3D362CFF;
-const SCOPES_COL_SUBBORDER: u32 = 0x2F2A22FF;
-const SCOPES_COL_CYAN:      u32 = 0x5EBEC4FF;
-const SCOPES_COL_EMERALD:   u32 = 0x3DD68CFF;
-const SCOPES_COL_AMBER:     u32 = 0xF0A500FF;
-const SCOPES_COL_CORAL:     u32 = 0xE5484DFF;
-const SCOPES_COL_VIOLET:    u32 = 0xC49A6CFF;
-const SCOPES_COL_SLATE:     u32 = 0x7A7267FF;
+const SCOPES_COL_BG:        u32 = 0x131316F6;
+const SCOPES_COL_CARD:      u32 = 0x16161AF0;
+const SCOPES_COL_WELL:      u32 = 0x0A0A0DF2;
+const SCOPES_COL_BORDER:    u32 = 0x27272EFF;
+const SCOPES_COL_SUBBORDER: u32 = 0x222229FF;
+const SCOPES_COL_CYAN:      u32 = 0x4EA8C8FF;
+const SCOPES_COL_EMERALD:   u32 = 0x2EC486FF;
+const SCOPES_COL_AMBER:     u32 = 0xE5A00DFF;
+const SCOPES_COL_CORAL:     u32 = 0xDC4C4CFF;
+const SCOPES_COL_VIOLET:    u32 = 0xA882C4FF;
+const SCOPES_COL_SLATE:     u32 = 0x7A7A86FF;
 
-// Hit targets inside the F2 Signal & Codec Analyzer dock.
+// Hit targets inside the F2 Signal & Codec Inspector sidebar.
 enum ScopeHitAction {
     None,
     CloseDock,
     CycleScopeMode,
+    SetScopeWave,
+    SetScopeParade,
+    SetScopeVec,
+    SetScopeAll,
+    SetOverlayOff,
+    SetOverlayMv,
+    SetOverlayQp,
+    SetOverlayBlk,
+    SetChanNormal,
+    SetChanY,
+    SetChanCb,
+    SetChanCr,
+    SetChanFc,
 }
 
 // Bitstream overlay mode cycled by F3 over the active video quad.
@@ -92,7 +105,7 @@ struct ScopeAudioSnapshot {
     peaks:           f32[32] = [0.0; 32],
 }
 
-// Computed layout rectangles for the F2 Signal & Codec Analyzer dock and its 3 stacked sections.
+// Computed layout rectangles for the flush F2 Studio Inspector sidebar and its segmented tabs.
 struct ScopeDockLayout {
     visible: bool = false,
     dock_x:  f32  = 0.0,
@@ -119,6 +132,18 @@ struct ScopeDockLayout {
     mode_y:  f32  = 0.0,
     mode_w:  f32  = 0.0,
     mode_h:  f32  = 0.0,
+    stab_x:  f32  = 0.0,
+    stab_y:  f32  = 0.0,
+    stab_w:  f32  = 0.0,
+    stab_h:  f32  = 0.0,
+    otab_x:  f32  = 0.0,
+    otab_y:  f32  = 0.0,
+    otab_w:  f32  = 0.0,
+    otab_h:  f32  = 0.0,
+    ctab_x:  f32  = 0.0,
+    ctab_y:  f32  = 0.0,
+    ctab_w:  f32  = 0.0,
+    ctab_h:  f32  = 0.0,
 }
 
 // Cycles F3 bitstream overlay mode: Off -> MvVectors -> QpHeatmap -> BlockModeGrid -> Off.
@@ -308,65 +333,111 @@ fn scopes_codec_from_parts(
     };
 }
 
-// Computes responsive right-side analyzer dock bounds avoiding top/bottom HUD chrome.
+// Computes flush right-hand Studio Inspector sidebar bounds between top header and bottom deck.
 fn scopes_compute_dock_layout(win_w: f32, win_h: f32, lay: const HudLayout&, hud_vis: bool) -> ScopeDockLayout {
     var d = ScopeDockLayout { .. };
-    guard win_w >= 380.0 && win_h >= 300.0 else { return d; }
+    guard win_w >= 420.0 && win_h >= 300.0 else { return d; }
 
-    let dock_w = hud_min_f32(hud_clamp_f32(win_w * 0.29, 280.0, 384.0), win_w - 28.0);
-    let top_y = if hud_vis && lay.top_h > 0.0 { lay.top_y + lay.top_h + 10.0 } else { 14.0 };
-    let bot_y = if hud_vis && lay.bar_h > 0.0 { lay.bar_y - 10.0 } else { win_h - 14.0 };
+    let dock_w = hud_min_f32(hud_clamp_f32(win_w * 0.27, 292.0, 356.0), win_w - 40.0);
+    let top_y = if hud_vis && lay.top_h > 0.0 { lay.top_y + lay.top_h } else { 0.0 };
+    let bot_y = if hud_vis && lay.bar_h > 0.0 { lay.bar_y } else { win_h };
     let avail_h = bot_y - top_y;
-    guard dock_w >= 240.0 && avail_h >= 240.0 else { return d; }
+    guard dock_w >= 260.0 && avail_h >= 240.0 else { return d; }
 
-    let dock_h = hud_min_f32(avail_h, 660.0);
-    let dock_x = win_w - dock_w - 14.0;
-    let dock_y = top_y;
-    let in_pad: f32 = 10.0;
-    let gap:    f32 = 8.0;
-    let inner_w = hud_max_f32(dock_w - in_pad * 2.0, 0.0);
-    let inner_h = hud_max_f32(dock_h - in_pad * 2.0 - gap * 2.0, 0.0);
-    let scope_h = inner_h * 0.42;
-    let codec_h = inner_h * 0.27;
-    let audio_h = hud_max_f32(inner_h - scope_h - codec_h, 0.0);
+    let dock_x = win_w - dock_w;
+    let scope_h = avail_h * 0.40;
+    let codec_h = avail_h * 0.34;
+    let audio_h = hud_max_f32(avail_h - scope_h - codec_h, 0.0);
 
     d.visible = true;
     d.dock_x = dock_x;
-    d.dock_y = dock_y;
+    d.dock_y = top_y;
     d.dock_w = dock_w;
-    d.dock_h = dock_h;
-    d.scope_x = dock_x + in_pad;
-    d.scope_y = dock_y + in_pad;
-    d.scope_w = inner_w;
+    d.dock_h = avail_h;
+    d.scope_x = dock_x;
+    d.scope_y = top_y;
+    d.scope_w = dock_w;
     d.scope_h = scope_h;
-    d.codec_x = dock_x + in_pad;
-    d.codec_y = d.scope_y + scope_h + gap;
-    d.codec_w = inner_w;
+    d.codec_x = dock_x;
+    d.codec_y = top_y + scope_h;
+    d.codec_w = dock_w;
     d.codec_h = codec_h;
-    d.audio_x = dock_x + in_pad;
-    d.audio_y = d.codec_y + codec_h + gap;
-    d.audio_w = inner_w;
+    d.audio_x = dock_x;
+    d.audio_y = d.codec_y + codec_h;
+    d.audio_w = dock_w;
     d.audio_h = audio_h;
-    d.close_w = 20.0;
-    d.close_h = 18.0;
-    d.close_x = d.scope_x + d.scope_w - 8.0 - d.close_w;
-    d.close_y = d.scope_y + 5.0;
-    d.mode_w = 96.0;
-    d.mode_h = 18.0;
-    d.mode_x = d.close_x - 6.0 - d.mode_w;
-    d.mode_y = d.scope_y + 5.0;
+
+    let in_pad: f32 = 12.0;
+    let tab_w = hud_max_f32(dock_w - in_pad * 2.0, 80.0);
+    d.close_w = 22.0;
+    d.close_h = 20.0;
+    d.close_x = dock_x + dock_w - in_pad - d.close_w;
+    d.close_y = d.scope_y + 9.0;
+
+    d.stab_x = dock_x + in_pad;
+    d.stab_y = d.scope_y + 34.0;
+    d.stab_w = tab_w;
+    d.stab_h = 22.0;
+    d.mode_x = d.stab_x;
+    d.mode_y = d.stab_y;
+    d.mode_w = d.stab_w;
+    d.mode_h = d.stab_h;
+
+    d.otab_x = dock_x + in_pad;
+    d.otab_y = d.codec_y + 32.0;
+    d.otab_w = tab_w;
+    d.otab_h = 22.0;
+
+    d.ctab_x = dock_x + in_pad;
+    d.ctab_y = d.codec_y + 58.0;
+    d.ctab_w = tab_w;
+    d.ctab_h = 22.0;
     return d;
 }
 
-// Hit-tests pointer coordinates against interactive controls inside the F2 analyzer dock.
+fn scopes_seg_idx(px: f32, py: f32, rx: f32, ry: f32, rw: f32, rh: f32, n: i64) -> i64 {
+    guard n > 0 && hud_point_in_rect(px, py, rx, ry, rw, rh) else { return -1; }
+    let nf: f32 = n;
+    let raw = (((px - rx) / rw) * nf) as! i64;
+    if raw < 0 { return 0; }
+    if raw >= n { return n - 1; }
+    return raw;
+}
+
+const SCOPE_TAB_ACTIONS: ScopeHitAction[4] = [
+    ScopeHitAction.SetScopeWave,
+    ScopeHitAction.SetScopeParade,
+    ScopeHitAction.SetScopeVec,
+    ScopeHitAction.SetScopeAll,
+];
+
+const OVERLAY_TAB_ACTIONS: ScopeHitAction[4] = [
+    ScopeHitAction.SetOverlayOff,
+    ScopeHitAction.SetOverlayMv,
+    ScopeHitAction.SetOverlayQp,
+    ScopeHitAction.SetOverlayBlk,
+];
+
+const CHAN_TAB_ACTIONS: ScopeHitAction[5] = [
+    ScopeHitAction.SetChanNormal,
+    ScopeHitAction.SetChanY,
+    ScopeHitAction.SetChanCb,
+    ScopeHitAction.SetChanCr,
+    ScopeHitAction.SetChanFc,
+];
+
+// Hit-tests pointer coordinates against close and segmented controls inside the F2 Inspector sidebar.
 fn scopes_hit_test(dlay: const ScopeDockLayout&, px: f32, py: f32) -> ScopeHitAction {
     guard dlay.visible else { return ScopeHitAction.None; }
     if hud_point_in_rect(px, py, dlay.close_x, dlay.close_y, dlay.close_w, dlay.close_h) {
         return ScopeHitAction.CloseDock;
     }
-    if hud_point_in_rect(px, py, dlay.mode_x, dlay.mode_y, dlay.mode_w, dlay.mode_h) {
-        return ScopeHitAction.CycleScopeMode;
-    }
+    let si = scopes_seg_idx(px, py, dlay.stab_x, dlay.stab_y, dlay.stab_w, dlay.stab_h, 4);
+    if si >= 0 && si < 4 { return SCOPE_TAB_ACTIONS[si]; }
+    let oi = scopes_seg_idx(px, py, dlay.otab_x, dlay.otab_y, dlay.otab_w, dlay.otab_h, 4);
+    if oi >= 0 && oi < 4 { return OVERLAY_TAB_ACTIONS[oi]; }
+    let ci = scopes_seg_idx(px, py, dlay.ctab_x, dlay.ctab_y, dlay.ctab_w, dlay.ctab_h, 5);
+    if ci >= 0 && ci < 5 { return CHAN_TAB_ACTIONS[ci]; }
     return ScopeHitAction.None;
 }
 
@@ -574,8 +645,8 @@ fn scopes_draw_mv_cell(
     let cx = sx + sw * 0.5;
     let cy = sy + sh * 0.5;
     if cell.mode == kometa_video::TELEM_MODE_INTRA {
-        let _ = raven::dl_push_circle(dl, cx, cy, 2.2, 0x0B0A09CC);
-        let _ = raven::dl_push_circle(dl, cx, cy, 1.4, 0xF0A500EE);
+        let _ = raven::dl_push_circle(dl, cx, cy, 2.2, 0x0B0B0DCC);
+        let _ = raven::dl_push_circle(dl, cx, cy, 1.4, 0xE5A00DEE);
         return;
     }
     guard cell.mv_x != 0 || cell.mv_y != 0 else { return; }
@@ -587,10 +658,10 @@ fn scopes_draw_mv_cell(
     // Quarter-pel MV units -> screen pixels, clamped to keep long MVs legible.
     let dx = hud_clamp_f32(rvx * 0.25 * scale_x, -64.0, 64.0);
     let dy = hud_clamp_f32(rvy * 0.25 * scale_y, -64.0, 64.0);
-    let _ = raven::dl_push_line(dl, cx, cy, cx + dx, cy + dy, 2.6, 0x0B0A09CC);
-    let _ = raven::dl_push_line(dl, cx, cy, cx + dx, cy + dy, 1.3, 0xF0A500EE);
-    let _ = raven::dl_push_circle(dl, cx + dx, cy + dy, 2.4, 0x0B0A09DD);
-    let _ = raven::dl_push_circle(dl, cx + dx, cy + dy, 1.4, 0xF2EDE4FF);
+    let _ = raven::dl_push_line(dl, cx, cy, cx + dx, cy + dy, 2.6, 0x0B0B0DCC);
+    let _ = raven::dl_push_line(dl, cx, cy, cx + dx, cy + dy, 1.3, 0xE5A00DEE);
+    let _ = raven::dl_push_circle(dl, cx + dx, cy + dy, 2.4, 0x0B0B0DDD);
+    let _ = raven::dl_push_circle(dl, cx + dx, cy + dy, 1.4, 0xF2F2F5FF);
 }
 
 fn scopes_overlay_stride(grid_cols: i32, grid_rows: i32) -> i32 {
@@ -682,11 +753,6 @@ fn scopes_draw_bitstream_overlay(
     let _ = raven::dl_pop_clip(dl);
 }
 
-fn scopes_draw_section_box(dl: raven::DisplayList&, x: f32, y: f32, w: f32, h: f32) {
-    let _ = raven::dl_push_rect(dl, x, y, w, h, 4.0, SCOPES_COL_CARD);
-    let _ = raven::dl_push_rect_outline(dl, x, y, w, h, 4.0, 1.0, SCOPES_COL_SUBBORDER);
-}
-
 fn scopes_draw_pill(
     dl:     raven::DisplayList&,
     font:   u32,
@@ -768,6 +834,41 @@ fn scopes_draw_single_or_all_scopes(
     scopes_draw_fit_tex(dl, tex.vec_tex, tex.vec_w, tex.vec_h, bx + (cw + gap) * 2.0, by, cw, bh, font_ui, "Vec");
 }
 
+fn scopes_draw_seg_strip(
+    dl:      raven::DisplayList&,
+    font_ui: u32,
+    x:       f32,
+    y:       f32,
+    w:       f32,
+    h:       f32,
+    labels:  const (const u8[:])[:],
+    active:  i32,
+) {
+    let n = labels.len;
+    guard n > 0 && w > 24.0 && h > 10.0 else { return; }
+    let _ = raven::dl_push_rect(dl, x, y, w, h, 4.0, SCOPES_COL_WELL);
+    let _ = raven::dl_push_rect_outline(dl, x, y, w, h, 4.0, 1.0, SCOPES_COL_SUBBORDER);
+    let nf: f32 = n;
+    let cw = w / nf;
+    for i in n {
+        let fi: f32 = i;
+        let sx = x + fi * cw;
+        let is_act = (i as! i32) == active;
+        if i > 0 {
+            let _ = raven::dl_push_rect(dl, sx, y + 3.0, 1.0, h - 6.0, 0.0, SCOPES_COL_SUBBORDER);
+        }
+        if is_act {
+            let _ = raven::dl_push_rect(dl, sx + 1.0, y + 1.0, cw - 2.0, h - 2.0, 3.0, 0x24242CFF);
+            let _ = raven::dl_push_rect_outline(dl, sx + 1.0, y + 1.0, cw - 2.0, h - 2.0, 3.0, 1.0, 0xE5A00D77);
+        }
+        let fg: u32 = if is_act { SCOPES_COL_AMBER } else { HUD_COL_TEXT_MUTED };
+        let tm = hud_measure_text(font_ui, 10.0, labels[i], false);
+        let tx = sx + hud_max_f32((cw - tm.width_px) * 0.5, 2.0);
+        let ty = y + hud_max_f32((h - tm.height_px) * 0.5, 2.0);
+        let _ = raven::dl_push_text(dl, font_ui, 10.0, tx, ty, labels[i], fg);
+    }
+}
+
 fn scopes_draw_video_section(
     dl:        raven::DisplayList&,
     dlay:      const ScopeDockLayout&,
@@ -777,27 +878,21 @@ fn scopes_draw_video_section(
     font_ui:   u32,
     font_mono: u32,
 ) {
-    scopes_draw_section_box(dl, dlay.scope_x, dlay.scope_y, dlay.scope_w, dlay.scope_h);
-    let in_pad: f32 = 8.0;
-    let hdr_y = dlay.scope_y + 7.0;
-    let _ = raven::dl_push_text(dl, font_ui, 11.5, dlay.scope_x + in_pad, hdr_y, "Signal Scopes", SCOPES_COL_AMBER);
+    let in_pad: f32 = 12.0;
+    let hdr_y = dlay.scope_y + 11.0;
+    let _ = raven::dl_push_text(dl, font_ui, 11.5, dlay.scope_x + in_pad, hdr_y, "Signal Scopes", HUD_COL_TEXT);
 
-    let mlbl = scopes_dock_mode_label(mode);
-    let pill_w = hud_max_f32(dlay.mode_w, 64.0);
-    let _ = raven::dl_push_rect(dl, dlay.mode_x, dlay.mode_y, pill_w, dlay.mode_h, 3.0, 0xF0A50022);
-    let _ = raven::dl_push_rect_outline(dl, dlay.mode_x, dlay.mode_y, pill_w, dlay.mode_h, 3.0, 1.0, 0xF0A50055);
-    var p_lbl: u8[>..] = [];
-    p_lbl.append(str(mlbl, " >"));
-    let mtm = hud_measure_text(font_ui, 10.0, p_lbl[..], false);
-    let mtx = dlay.mode_x + hud_max_f32((pill_w - mtm.width_px) * 0.5, 4.0);
-    let _ = raven::dl_push_text(dl, font_ui, 10.0, mtx, dlay.mode_y + 3.0, p_lbl[..], HUD_COL_TEXT);
+    let _ = raven::dl_push_rect(dl, dlay.close_x, dlay.close_y, dlay.close_w, dlay.close_h, 3.0, 0xFFFFFF0E);
+    let _ = raven::dl_push_text(dl, font_mono, 10.5, dlay.close_x + 7.5, dlay.close_y + 3.0, "x", HUD_COL_TEXT_MUTED);
 
-    let _ = raven::dl_push_rect(dl, dlay.close_x, dlay.close_y, dlay.close_w, dlay.close_h, 3.0, 0xFFFFFF10);
-    let _ = raven::dl_push_rect_outline(dl, dlay.close_x, dlay.close_y, dlay.close_w, dlay.close_h, 3.0, 1.0, SCOPES_COL_SUBBORDER);
-    let _ = raven::dl_push_text(dl, font_mono, 10.5, dlay.close_x + 6.5, dlay.close_y + 2.5, "x", HUD_COL_TEXT_MUTED);
+    let scope_tabs: (const u8[:])[4] = ["Wave", "Parade", "Vec", "All"];
+    scopes_draw_seg_strip(
+        dl, font_ui, dlay.stab_x, dlay.stab_y, dlay.stab_w, dlay.stab_h,
+        scope_tabs[..], scopes_dock_to_i32(mode),
+    );
 
-    let img_y = hdr_y + 20.0;
-    let img_h = hud_max_f32(dlay.scope_h - 48.0, 32.0);
+    let img_y = dlay.stab_y + dlay.stab_h + 8.0;
+    let img_h = hud_max_f32(dlay.scope_y + dlay.scope_h - 24.0 - img_y, 28.0);
     let img_w = hud_max_f32(dlay.scope_w - in_pad * 2.0, 40.0);
     scopes_draw_single_or_all_scopes(dl, mode, tex, dlay.scope_x + in_pad, img_y, img_w, img_h, font_ui);
 
@@ -807,7 +902,7 @@ fn scopes_draw_video_section(
         "  avg ", luma.mean_ire,
         "  clip ", luma.clip_low_pct, "%/", luma.clip_high_pct, "%",
     ));
-    let foot_y = dlay.scope_y + dlay.scope_h - 17.0;
+    let foot_y = dlay.scope_y + dlay.scope_h - 19.0;
     var clip_buf: u8[>..] = [];
     hud_truncate_utf8(font_mono, 10.0, ire_buf[..], img_w, clip_buf);
     let _ = raven::dl_push_text(dl, font_mono, 10.0, dlay.scope_x + in_pad, foot_y, clip_buf[..], HUD_COL_TEXT_MUTED);
@@ -901,43 +996,51 @@ fn scopes_calc_block_pcts(codec: const ScopeCodecSnapshot&) -> i32, i32, i32 {
 }
 
 fn scopes_draw_codec_section(
-    dl:        raven::DisplayList&,
-    dlay:      const ScopeDockLayout&,
-    codec:     const ScopeCodecSnapshot&,
-    font_ui:   u32,
-    font_mono: u32,
+    dl:           raven::DisplayList&,
+    dlay:         const ScopeDockLayout&,
+    codec:        const ScopeCodecSnapshot&,
+    font_ui:      u32,
+    font_mono:    u32,
+    overlay_mode: i32,
+    channel_mode: i32,
 ) {
-    scopes_draw_section_box(dl, dlay.codec_x, dlay.codec_y, dlay.codec_w, dlay.codec_h);
-    let in_pad: f32 = 8.0;
-    let hdr_y = dlay.codec_y + 7.0;
-    let _ = raven::dl_push_text(dl, font_ui, 11.5, dlay.codec_x + in_pad, hdr_y, "Codec Probe", SCOPES_COL_AMBER);
+    let in_pad: f32 = 12.0;
+    let hdr_y = dlay.codec_y + 10.0;
+    let _ = raven::dl_push_text(dl, font_ui, 11.5, dlay.codec_x + in_pad, hdr_y, "Bitstream & Channel", HUD_COL_TEXT);
 
     var tag: u8[>..] = [];
     tag.append(str(hud_codec_name(codec.video_codec), " ", scopes_frame_type_name(codec.frame_type)));
     let t_tm = hud_measure_text(font_ui, 10.0, tag[..], false);
     scopes_draw_pill(
         dl, font_ui, dlay.codec_x + dlay.codec_w - in_pad - t_tm.width_px - 12.0, hdr_y - 1.0,
-        tag[..], HUD_COL_TEXT, 0xF0A50026,
+        tag[..], HUD_COL_TEXT, 0xE5A00D26,
     );
+
+    let ov_tabs: (const u8[:])[4] = ["Off", "MV", "QP", "Blk"];
+    scopes_draw_seg_strip(dl, font_ui, dlay.otab_x, dlay.otab_y, dlay.otab_w, dlay.otab_h, ov_tabs[..], overlay_mode);
+
+    let ch_tabs: (const u8[:])[5] = ["RGB", "Y", "Cb", "Cr", "FC"];
+    scopes_draw_seg_strip(dl, font_ui, dlay.ctab_x, dlay.ctab_y, dlay.ctab_w, dlay.ctab_h, ch_tabs[..], channel_mode);
 
     let iw = hud_max_f32(dlay.codec_w - in_pad * 2.0, 40.0);
     var m_buf: u8[>..] = [];
     scopes_format_codec_metrics(codec, m_buf);
     var m_trunc: u8[>..] = [];
     hud_truncate_utf8(font_mono, 10.0, m_buf[..], iw, m_trunc);
-    let _ = raven::dl_push_text(dl, font_mono, 10.0, dlay.codec_x + in_pad, hdr_y + 20.0, m_trunc[..], HUD_COL_TEXT);
+    let m_y = dlay.ctab_y + dlay.ctab_h + 7.0;
+    let _ = raven::dl_push_text(dl, font_mono, 10.0, dlay.codec_x + in_pad, m_y, m_trunc[..], HUD_COL_TEXT);
 
     let ip, pp, sp = scopes_calc_block_pcts(codec);
     let blk_txt = str("Blk I ", ip, "%  P ", pp, "%  S ", sp, "%   |   GOP bytes");
     var blk_trunc: u8[>..] = [];
     hud_truncate_utf8(font_mono, 10.0, blk_txt[..], iw, blk_trunc);
     let _ = raven::dl_push_text(
-        dl, font_mono, 10.0, dlay.codec_x + in_pad, hdr_y + 35.0, blk_trunc[..], HUD_COL_TEXT_MUTED,
+        dl, font_mono, 10.0, dlay.codec_x + in_pad, m_y + 15.0, blk_trunc[..], HUD_COL_TEXT_MUTED,
     );
-    scopes_draw_block_bar(dl, dlay.codec_x + in_pad, hdr_y + 50.0, iw, ip, pp);
+    scopes_draw_block_bar(dl, dlay.codec_x + in_pad, m_y + 29.0, iw, ip, pp);
 
-    let sp_y = hdr_y + 59.0;
-    let sp_h = hud_max_f32(dlay.codec_y + dlay.codec_h - 8.0 - sp_y, 12.0);
+    let sp_y = m_y + 37.0;
+    let sp_h = hud_max_f32(dlay.codec_y + dlay.codec_h - 10.0 - sp_y, 12.0);
     scopes_draw_bitrate_sparkline(dl, codec.bitrate_hist, dlay.codec_x + in_pad, sp_y, iw, sp_h);
 }
 
@@ -1026,10 +1129,9 @@ fn scopes_draw_audio_section(
     font_ui:   u32,
     font_mono: u32,
 ) {
-    scopes_draw_section_box(dl, dlay.audio_x, dlay.audio_y, dlay.audio_w, dlay.audio_h);
-    let in_pad: f32 = 8.0;
-    let hdr_y = dlay.audio_y + 7.0;
-    let _ = raven::dl_push_text(dl, font_ui, 11.5, dlay.audio_x + in_pad, hdr_y, "Audio DSP", SCOPES_COL_EMERALD);
+    let in_pad: f32 = 12.0;
+    let hdr_y = dlay.audio_y + 10.0;
+    let _ = raven::dl_push_text(dl, font_ui, 11.5, dlay.audio_x + in_pad, hdr_y, "Audio DSP", HUD_COL_TEXT);
 
     var corr_buf: u8[>..] = [];
     if audio.has_audio {
@@ -1039,45 +1141,47 @@ fn scopes_draw_audio_section(
         corr_buf.append("Phase --");
     }
     let c_tm = hud_measure_text(font_mono, 10.0, corr_buf[..], true);
-    let c_col = if audio.corr_lr < 0.0 { SCOPES_COL_CORAL } else { HUD_COL_TEXT };
+    let c_col = if audio.corr_lr < 0.0 { SCOPES_COL_CORAL } else { HUD_COL_TEXT_MUTED };
     let _ = raven::dl_push_text(
         dl, font_mono, 10.0, dlay.audio_x + dlay.audio_w - in_pad - c_tm.width_px, hdr_y + 1.0, corr_buf[..], c_col,
     );
 
     let iw = hud_max_f32(dlay.audio_w - in_pad * 2.0, 40.0);
     let fft_y = hdr_y + 20.0;
-    let fft_h = hud_max_f32(dlay.audio_h - 60.0, 20.0);
+    let fft_h = hud_max_f32(dlay.audio_h - 60.0, 18.0);
     scopes_draw_fft_bars(dl, audio, dlay.audio_x + in_pad, fft_y, iw, fft_h);
 
     var lufs_buf: u8[>..] = [];
     scopes_format_lufs_line(audio, lufs_buf);
     var lufs_trunc: u8[>..] = [];
     hud_truncate_utf8(font_mono, 10.0, lufs_buf[..], iw, lufs_trunc);
-    let lufs_y = dlay.audio_y + dlay.audio_h - 33.0;
+    let lufs_y = dlay.audio_y + dlay.audio_h - 31.0;
     let _ = raven::dl_push_text(dl, font_mono, 10.0, dlay.audio_x + in_pad, lufs_y, lufs_trunc[..], HUD_COL_TEXT);
 
     scopes_draw_corr_bar(dl, audio.corr_lr, dlay.audio_x + in_pad, dlay.audio_y + dlay.audio_h - 13.0, iw);
 }
 
-// Draws the F2 broadcast Signal & Codec Analyzer dock into `dl`.
+// Draws the flush F2 Studio Inspector sidebar into `dl`.
 fn scopes_draw_dock(
-    dl:        raven::DisplayList&,
-    dlay:      const ScopeDockLayout&,
-    mode:      ScopeDockMode,
-    tex:       const ScopeDockTextures&,
-    luma:      const kometa_av::FrameLumaStats&,
-    codec:     const ScopeCodecSnapshot&,
-    audio:     const ScopeAudioSnapshot&,
-    font_ui:   u32,
-    font_mono: u32,
+    dl:           raven::DisplayList&,
+    dlay:         const ScopeDockLayout&,
+    mode:         ScopeDockMode,
+    tex:          const ScopeDockTextures&,
+    luma:         const kometa_av::FrameLumaStats&,
+    codec:        const ScopeCodecSnapshot&,
+    audio:        const ScopeAudioSnapshot&,
+    font_ui:      u32,
+    font_mono:    u32,
+    overlay_mode: i32 = 0,
+    channel_mode: i32 = 0,
 ) {
     guard dlay.visible else { return; }
-    let r: f32 = 6.0;
-    let _ = raven::dl_push_shadow(dl, dlay.dock_x, dlay.dock_y + 4.0, dlay.dock_w, dlay.dock_h, r, 16.0, 0x00000090);
-    let _ = raven::dl_push_rect(dl, dlay.dock_x, dlay.dock_y, dlay.dock_w, dlay.dock_h, r, SCOPES_COL_BG);
-    let _ = raven::dl_push_rect_outline(dl, dlay.dock_x, dlay.dock_y, dlay.dock_w, dlay.dock_h, r, 1.0, SCOPES_COL_BORDER);
+    let _ = raven::dl_push_rect(dl, dlay.dock_x, dlay.dock_y, dlay.dock_w, dlay.dock_h, 0.0, SCOPES_COL_BG);
+    let _ = raven::dl_push_rect(dl, dlay.dock_x, dlay.dock_y, 1.0, dlay.dock_h, 0.0, SCOPES_COL_BORDER);
+    let _ = raven::dl_push_rect(dl, dlay.dock_x + 1.0, dlay.codec_y, dlay.dock_w - 1.0, 1.0, 0.0, SCOPES_COL_BORDER);
+    let _ = raven::dl_push_rect(dl, dlay.dock_x + 1.0, dlay.audio_y, dlay.dock_w - 1.0, 1.0, 0.0, SCOPES_COL_BORDER);
 
     scopes_draw_video_section(dl, dlay, mode, tex, luma, font_ui, font_mono);
-    scopes_draw_codec_section(dl, dlay, codec, font_ui, font_mono);
+    scopes_draw_codec_section(dl, dlay, codec, font_ui, font_mono, overlay_mode, channel_mode);
     scopes_draw_audio_section(dl, dlay, audio, font_ui, font_mono);
 }

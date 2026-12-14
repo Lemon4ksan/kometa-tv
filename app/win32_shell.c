@@ -21,6 +21,7 @@ typedef struct {
 #include <windows.h>
 #include <ole2.h>
 #include <shellapi.h>
+#include <math.h>
 
 #define KTV_DROP_QUEUE_CAP 64
 #define KTV_DROP_PATH_CAP  2048
@@ -38,6 +39,12 @@ typedef struct {
 } KtvRavenNativeWindow;
 
 typedef int      (*KtvRavenNativeFn)(uint32_t window, KtvRavenNativeWindow *native);
+typedef LRESULT  (WINAPI *KtvSendMessageWFn)(HWND, UINT, WPARAM, LPARAM);
+typedef HICON    (WINAPI *KtvCreateIconIndirectFn)(PICONINFO);
+typedef BOOL     (WINAPI *KtvDestroyIconFn)(HICON);
+typedef HBITMAP  (WINAPI *KtvCreateDibSectionFn)(HDC, const BITMAPINFO *, UINT, void **, HANDLE, DWORD);
+typedef HBITMAP  (WINAPI *KtvCreateBitmapFn)(int, int, UINT, UINT, const void *);
+typedef BOOL     (WINAPI *KtvDeleteObjectFn)(HGDIOBJ);
 typedef BOOL     (WINAPI *KtvOpenClipboardFn)(HWND);
 typedef BOOL     (WINAPI *KtvCloseClipboardFn)(void);
 typedef BOOL     (WINAPI *KtvIsFmtAvailFn)(UINT);
@@ -78,6 +85,12 @@ static struct {
     KtvGetActiveWinFn       get_active_win;
     KtvGetForegroundWinFn   get_foreground_win;
     KtvGetClassNameWFn      get_class_name_w;
+    KtvSendMessageWFn       send_msg_w;
+    KtvCreateIconIndirectFn create_icon_indirect;
+    KtvDestroyIconFn        destroy_icon;
+    KtvCreateDibSectionFn   create_dib_section;
+    KtvCreateBitmapFn       create_bitmap;
+    KtvDeleteObjectFn       delete_object;
 
     KtvDragAcceptFilesFn    drag_accept_files;
     KtvDragQueryFileWFn     drag_query_file_w;
@@ -122,6 +135,14 @@ static void ktv_ensure_apis(void) {
     (void)ktv_load_sym(u32, &g_w32.get_active_win, "GetActiveWindow");
     (void)ktv_load_sym(u32, &g_w32.get_foreground_win, "GetForegroundWindow");
     (void)ktv_load_sym(u32, &g_w32.get_class_name_w, "GetClassNameW");
+    (void)ktv_load_sym(u32, &g_w32.send_msg_w, "SendMessageW");
+    (void)ktv_load_sym(u32, &g_w32.create_icon_indirect, "CreateIconIndirect");
+    (void)ktv_load_sym(u32, &g_w32.destroy_icon, "DestroyIcon");
+
+    HMODULE g32 = ktv_load_dll("gdi32.dll");
+    (void)ktv_load_sym(g32, &g_w32.create_dib_section, "CreateDIBSection");
+    (void)ktv_load_sym(g32, &g_w32.create_bitmap, "CreateBitmap");
+    (void)ktv_load_sym(g32, &g_w32.delete_object, "DeleteObject");
 
     HMODULE sh32 = ktv_load_dll("shell32.dll");
     (void)ktv_load_sym(sh32, &g_w32.drag_accept_files, "DragAcceptFiles");
@@ -163,6 +184,167 @@ static HWND     g_hwnd = NULL;
 static WNDPROC  g_orig_wndproc = NULL;
 static int      g_ole_registered = 0;
 static int      g_drop_allow = 0;
+static HICON    g_icon_big = NULL;
+static HICON    g_icon_small = NULL;
+
+static float ktv_clampf(float v, float lo, float hi) {
+    if (v < lo) { return lo; }
+    if (v > hi) { return hi; }
+    return v;
+}
+
+static float ktv_sdf_round_box(float px, float py, float cx, float cy, float hx, float hy, float r) {
+    float qx = fabsf(px - cx) - (hx - r);
+    float qy = fabsf(py - cy) - (hy - r);
+    float ox = qx > 0.0f ? qx : 0.0f;
+    float oy = qy > 0.0f ? qy : 0.0f;
+    float inside = qx > qy ? qx : qy;
+    if (inside > 0.0f) { inside = 0.0f; }
+    return sqrtf(ox * ox + oy * oy) + inside - r;
+}
+
+static void ktv_tri_edge(float px, float py, float ax, float ay, float bx, float by, float s, float *out_d2, float *out_o) {
+    float ex = bx - ax, ey = by - ay;
+    float vx = px - ax, vy = py - ay;
+    float ee = ex * ex + ey * ey;
+    float t = ee > 1e-6f ? ktv_clampf((vx * ex + vy * ey) / ee, 0.0f, 1.0f) : 0.0f;
+    float pqx = vx - ex * t, pqy = vy - ey * t;
+    *out_d2 = pqx * pqx + pqy * pqy;
+    *out_o = s * (vx * ey - vy * ex);
+}
+
+static float ktv_sdf_triangle(float px, float py, float ax, float ay, float bx, float by, float cx, float cy) {
+    float cross = (bx - ax) * (ay - cy) - (by - ay) * (ax - cx);
+    float s = cross < 0.0f ? -1.0f : 1.0f;
+    float d0, o0, d1, o1, d2, o2;
+    ktv_tri_edge(px, py, ax, ay, bx, by, s, &d0, &o0);
+    ktv_tri_edge(px, py, bx, by, cx, cy, s, &d1, &o1);
+    ktv_tri_edge(px, py, cx, cy, ax, ay, s, &d2, &o2);
+    float md = d0 < d1 ? d0 : d1;
+    if (d2 < md) { md = d2; }
+    float mo = o0 < o1 ? o0 : o1;
+    if (o2 < mo) { mo = o2; }
+    float mag = sqrtf(md);
+    return mo > 0.0f ? -mag : mag;
+}
+
+static void ktv_over(float *dr, float *dg, float *db, float sr, float sg, float sb, float sa) {
+    float inv = 1.0f - sa;
+    *dr = sr * sa + (*dr) * inv;
+    *dg = sg * sa + (*dg) * inv;
+    *db = sb * sa + (*db) * inv;
+}
+
+static void ktv_eval_comet_sample(float px, float py, float *or_r, float *or_g, float *or_b, float *or_a) {
+    float d_box = ktv_sdf_round_box(px, py, 32.0f, 32.0f, 29.0f, 29.0f, 14.0f);
+    float base_a = ktv_clampf(0.65f - d_box, 0.0f, 1.0f);
+    if (base_a <= 0.0f) { *or_r = *or_g = *or_b = *or_a = 0.0f; return; }
+
+    float vy = ktv_clampf((py - 3.0f) / 58.0f, 0.0f, 1.0f);
+    float cr = 0.135f - 0.068f * vy;
+    float cg = 0.135f - 0.068f * vy;
+    float cb = 0.160f - 0.075f * vy;
+
+    float rim = ktv_clampf(0.75f - fabsf(d_box + 0.8f), 0.0f, 1.0f) * (0.85f - 0.35f * vy);
+    ktv_over(&cr, &cg, &cb, 0.28f, 0.29f, 0.34f, rim * base_a);
+
+    float dx = px - 31.5f, dy = py - 32.5f;
+    float rlen = sqrtf(dx * dx + dy * dy);
+    float d_arc1 = fabsf(rlen - 21.2f) - 1.55f;
+    float ring1 = ktv_clampf(0.75f - d_arc1, 0.0f, 1.0f);
+    if (ring1 > 0.0f) {
+        float sect = ktv_clampf((-(dx + dy) * 0.7071f + 4.5f) * 0.25f, 0.0f, 1.0f);
+        float t = ktv_clampf(((dx - dy) * 0.7071f + 21.2f) / 42.4f, 0.0f, 1.0f);
+        float a1 = ring1 * sect * (0.18f + 0.82f * t * t);
+        ktv_over(&cr, &cg, &cb, 0.86f + 0.12f * t, 0.56f + 0.22f * t, 0.05f + 0.18f * t, a1 * base_a);
+    }
+
+    float d_arc2 = fabsf(rlen - 17.2f) - 1.05f;
+    float ring2 = ktv_clampf(0.75f - d_arc2, 0.0f, 1.0f);
+    if (ring2 > 0.0f) {
+        float bot = ktv_clampf((dy - dx * 0.25f - 6.0f) * 0.25f, 0.0f, 1.0f);
+        float rclip = ktv_clampf((13.0f - dx) * 0.35f, 0.0f, 1.0f);
+        ktv_over(&cr, &cg, &cb, 0.90f, 0.64f, 0.14f, ring2 * bot * rclip * 0.52f * base_a);
+    }
+
+    float d_play = ktv_sdf_triangle(px, py, 44.5f, 32.5f, 25.0f, 20.8f, 25.0f, 44.2f) - 2.1f;
+    ktv_over(&cr, &cg, &cb, 0.08f, 0.08f, 0.10f, ktv_clampf(1.75f - d_play, 0.0f, 1.0f) * 0.72f * base_a);
+    float play_a = ktv_clampf(0.65f - d_play, 0.0f, 1.0f);
+    float tip_t = ktv_clampf((px - 25.0f) / 21.0f, 0.0f, 1.0f);
+    ktv_over(&cr, &cg, &cb, 0.96f, 0.95f - 0.06f * tip_t, 0.94f - 0.24f * tip_t, play_a * base_a);
+
+    float nx = px - 46.5f, ny = py - 17.5f;
+    float nr = sqrtf(nx * nx + ny * ny);
+    ktv_over(&cr, &cg, &cb, 0.95f, 0.68f, 0.12f, ktv_clampf(3.3f - nr, 0.0f, 1.0f) * base_a);
+    ktv_over(&cr, &cg, &cb, 1.0f, 0.96f, 0.86f, ktv_clampf(1.6f - nr, 0.0f, 1.0f) * base_a);
+
+    *or_r = cr; *or_g = cg; *or_b = cb; *or_a = base_a;
+}
+
+static HICON ktv_bake_comet_icon(int sz) {
+    if (!g_w32.create_dib_section || !g_w32.create_bitmap || !g_w32.create_icon_indirect || !g_w32.delete_object) {
+        return NULL;
+    }
+    if (sz <= 0 || sz > 64) { return NULL; }
+
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = sz;
+    bmi.bmiHeader.biHeight = -sz;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    uint8_t *bits = NULL;
+    HBITMAP hcolor = g_w32.create_dib_section(NULL, &bmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    if (!hcolor || !bits) {
+        if (hcolor) { (void)g_w32.delete_object(hcolor); }
+        return NULL;
+    }
+
+    float scale = 64.0f / (float)sz;
+    for (int iy = 0; iy < sz; iy++) {
+        for (int ix = 0; ix < sz; ix++) {
+            float rr = 0.0f, gg = 0.0f, bb = 0.0f, aa = 0.0f;
+            for (int sy = 0; sy < 4; sy++) {
+                float py = ((float)iy + ((float)sy + 0.5f) * 0.25f) * scale;
+                for (int sx = 0; sx < 4; sx++) {
+                    float px = ((float)ix + ((float)sx + 0.5f) * 0.25f) * scale;
+                    float sr, sg, sb, sa;
+                    ktv_eval_comet_sample(px, py, &sr, &sg, &sb, &sa);
+                    rr += sr * sa; gg += sg * sa; bb += sb * sa; aa += sa;
+                }
+            }
+            size_t off = (size_t)(iy * sz + ix) * 4u;
+            if (aa > 0.001f) {
+                float inv = 255.0f / aa;
+                bits[off + 0] = (uint8_t)ktv_clampf(bb * inv + 0.5f, 0.0f, 255.0f);
+                bits[off + 1] = (uint8_t)ktv_clampf(gg * inv + 0.5f, 0.0f, 255.0f);
+                bits[off + 2] = (uint8_t)ktv_clampf(rr * inv + 0.5f, 0.0f, 255.0f);
+                bits[off + 3] = (uint8_t)ktv_clampf(aa * (255.0f / 16.0f) + 0.5f, 0.0f, 255.0f);
+            } else {
+                bits[off + 0] = bits[off + 1] = bits[off + 2] = bits[off + 3] = 0;
+            }
+        }
+    }
+
+    uint8_t mask_bits[512];
+    memset(mask_bits, 0, sizeof(mask_bits));
+    HBITMAP hmask = g_w32.create_bitmap(sz, sz, 1, 1, mask_bits);
+    HICON hicon = NULL;
+    if (hmask) {
+        ICONINFO ii;
+        memset(&ii, 0, sizeof(ii));
+        ii.fIcon = TRUE;
+        ii.hbmMask = hmask;
+        ii.hbmColor = hcolor;
+        hicon = g_w32.create_icon_indirect(&ii);
+        (void)g_w32.delete_object(hmask);
+    }
+    (void)g_w32.delete_object(hcolor);
+    return hicon;
+}
 
 static void ktv_queue_push_utf8(const char *path, int32_t len) {
     if (!path || len <= 0 || len >= KTV_DROP_PATH_CAP) { return; }
@@ -610,6 +792,12 @@ void ktv_shell_attach(uint32_t raw_win_id) {
     if (!g_ole_registered && g_w32.post_msg_w) {
         (void)g_w32.post_msg_w(hwnd, KTV_WM_INIT_DROP, 0, 0);
     }
+    if (!g_icon_big) { g_icon_big = ktv_bake_comet_icon(48); }
+    if (!g_icon_small) { g_icon_small = ktv_bake_comet_icon(16); }
+    if (g_w32.send_msg_w) {
+        if (g_icon_big) { (void)g_w32.send_msg_w(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_icon_big); }
+        if (g_icon_small) { (void)g_w32.send_msg_w(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_icon_small); }
+    }
 }
 
 void ktv_shell_detach(void) {
@@ -624,6 +812,10 @@ void ktv_shell_detach(void) {
             g_orig_wndproc = NULL;
         }
         g_hwnd = NULL;
+    }
+    if (g_w32.destroy_icon) {
+        if (g_icon_big) { (void)g_w32.destroy_icon(g_icon_big); g_icon_big = NULL; }
+        if (g_icon_small) { (void)g_w32.destroy_icon(g_icon_small); g_icon_small = NULL; }
     }
     InterlockedExchange(&g_drop_hover, 0);
 }

@@ -3373,6 +3373,32 @@ fn cycle_scope_dock_view(st: PlayerState&, now_us: i64) {
     kometa_tv_ui::hud_set_osd(st.hud_st, msg[..], now_us);
 }
 
+fn set_scope_dock_mode(st: PlayerState&, mode_code: i32, now_us: i64) {
+    let next = kometa_tv_ui::scopes_dock_from_i32(mode_code);
+    st.hud_st.scope_mode = kometa_tv_ui::scopes_dock_to_i32(next);
+    if st.hud_st.analyzer_open {
+        refresh_analyzer_scopes(st);
+    }
+    let msg = str("Scope: ", kometa_tv_ui::scopes_dock_mode_label(next));
+    kometa_tv_ui::hud_set_osd(st.hud_st, msg[..], now_us);
+}
+
+fn set_bitstream_overlay_mode(st: PlayerState&, mode_code: i32, now_us: i64) {
+    let next = kometa_tv_ui::scopes_overlay_from_i32(mode_code);
+    st.hud_st.overlay_mode = kometa_tv_ui::scopes_overlay_to_i32(next);
+    sync_telemetry_cmd(st);
+    let msg = str("Overlay: ", kometa_tv_ui::scopes_overlay_label(next));
+    kometa_tv_ui::hud_set_osd(st.hud_st, msg[..], now_us);
+}
+
+fn set_channel_inspector_mode(st: PlayerState&, mode_code: i32, now_us: i64) {
+    let next = kometa_tv_ui::scopes_channel_from_i32(mode_code);
+    st.hud_st.channel_mode = kometa_tv_ui::scopes_channel_to_i32(next);
+    upload_front_texture(st);
+    let msg = str("Channel: ", kometa_tv_ui::scopes_channel_label(next));
+    kometa_tv_ui::hud_set_osd(st.hud_st, msg[..], now_us);
+}
+
 fn handle_hotkey_analyzer(st: PlayerState&, key: u32, now_us: i64) -> bool {
     if key == (raven::R_KEY_F2 as! u32) {
         toggle_analyzer_dock(st, now_us);
@@ -3511,6 +3537,8 @@ fn handle_hud_toggles(
     now_us:    i64,
 ) {
     match act {
+        StepBackward => { trigger_step_backward(clk, audio_ds, audio_dec, sink, st, ap, path, audio_io, now_us); },
+        StepForward => { trigger_step_forward(clk, sink, st, now_us); },
         PrevTrack => { request_playlist_step(pl, st, -1, now_us); },
         NextTrack => { request_playlist_step(pl, st, 1, now_us); },
         CycleSpeed => {
@@ -3552,19 +3580,29 @@ fn handle_dock_or_help_click(
     guard st.hud_st.analyzer_open else { return false; }
     let dlay = kometa_tv_ui::scopes_compute_dock_layout(st.hud_st.win_w, st.hud_st.win_h, lay, vis);
     let sact = kometa_tv_ui::scopes_hit_test(dlay, px, py);
-    if sact == kometa_tv_ui::ScopeHitAction.CloseDock {
-        toggle_analyzer_dock(st, now_us);
-        return true;
+    match sact {
+        None => { return false; },
+        CloseDock => { toggle_analyzer_dock(st, now_us); return true; },
+        CycleScopeMode => { cycle_scope_dock_view(st, now_us); return true; },
+        SetScopeWave => { set_scope_dock_mode(st, 0, now_us); return true; },
+        SetScopeParade => { set_scope_dock_mode(st, 1, now_us); return true; },
+        SetScopeVec => { set_scope_dock_mode(st, 2, now_us); return true; },
+        SetScopeAll => { set_scope_dock_mode(st, 3, now_us); return true; },
+        SetOverlayOff => { set_bitstream_overlay_mode(st, 0, now_us); return true; },
+        SetOverlayMv => { set_bitstream_overlay_mode(st, 1, now_us); return true; },
+        SetOverlayQp => { set_bitstream_overlay_mode(st, 2, now_us); return true; },
+        SetOverlayBlk => { set_bitstream_overlay_mode(st, 3, now_us); return true; },
+        SetChanNormal => { set_channel_inspector_mode(st, 0, now_us); return true; },
+        SetChanY => { set_channel_inspector_mode(st, 1, now_us); return true; },
+        SetChanCb => { set_channel_inspector_mode(st, 2, now_us); return true; },
+        SetChanCr => { set_channel_inspector_mode(st, 3, now_us); return true; },
+        SetChanFc => { set_channel_inspector_mode(st, 4, now_us); return true; },
     }
-    if sact == kometa_tv_ui::ScopeHitAction.CycleScopeMode {
-        cycle_scope_dock_view(st, now_us);
-        return true;
-    }
-    return false;
 }
 
 fn handle_mouse_down(
     win:       raven::GfxWindow,
+    picker:    FilePickerState&,
     lay:       const kometa_tv_ui::HudLayout&,
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
@@ -3584,6 +3622,7 @@ fn handle_mouse_down(
     if handle_dock_or_help_click(lay, st, vis, px, py, now_us) { return; }
     let act, ratio = kometa_tv_ui::hud_hit_test(lay, vis, px, py);
     match act {
+        OpenFile => { open_file_picker(win, picker, path); },
         SeekRatio => { begin_seek_drag(win, clk, sink, st, ratio, px, now_us); },
         VolumeRatio => {
             st.hud_st.dragging_vol = true;
@@ -3670,6 +3709,7 @@ fn handle_right_click(
 
 fn dispatch_mouse_event(
     win:       raven::GfxWindow,
+    picker:    FilePickerState&,
     lay:       const kometa_tv_ui::HudLayout&,
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
@@ -3691,7 +3731,7 @@ fn dispatch_mouse_event(
     } else if ev.kind == raven::GfxEventKind.MouseDown && ev.key_or_button == lmb_btn {
         st.hud_st.last_activity_us = now_us;
         handle_mouse_down(
-            win, lay, clk, audio_ds, audio_dec, sink, st, ap, pl, path, audio_io,
+            win, picker, lay, clk, audio_ds, audio_dec, sink, st, ap, pl, path, audio_io,
             ev.x, ev.y, ev.clicks_or_flags, now_us,
         );
     } else if ev.kind == raven::GfxEventKind.MouseDown && ev.key_or_button == rmb_btn {
@@ -3736,7 +3776,7 @@ fn poll_window_events(
                 ev.key_or_button, ev.modifiers, now_us,
             );
         } else {
-            dispatch_mouse_event(win, lay, clk, audio_ds, audio_dec, sink, st, ap, pl, path, audio_io, ev, now_us);
+            dispatch_mouse_event(win, picker, lay, clk, audio_ds, audio_dec, sink, st, ap, pl, path, audio_io, ev, now_us);
         }
     }
 }
@@ -3779,7 +3819,10 @@ fn open_audio_for_session(
 
 fn is_interactive_hit(act: kometa_tv_ui::HudHitAction) -> bool {
     match act {
+        OpenFile => { return true; },
         TogglePlay => { return true; },
+        StepBackward => { return true; },
+        StepForward => { return true; },
         PrevTrack => { return true; },
         NextTrack => { return true; },
         SeekRatio => { return true; },
@@ -3976,26 +4019,31 @@ fn handle_natural_eos(
     }
 }
 
+fn compute_video_stage_box(st: const PlayerState&, lay: const kometa_tv_ui::HudLayout&) -> f32, f32, f32 {
+    guard st.hud_st.analyzer_open && st.hud_st.win_w >= 640.0 else {
+        return st.hud_st.win_w, st.hud_st.win_h, 0.0;
+    }
+    let vis = kometa_tv_ui::hud_is_visible(st.hud_st);
+    let dlay = kometa_tv_ui::scopes_compute_dock_layout(st.hud_st.win_w, st.hud_st.win_h, lay, vis);
+    guard dlay.visible && dlay.dock_x > 240.0 else {
+        return st.hud_st.win_w, st.hud_st.win_h, 0.0;
+    }
+    let top = if vis && lay.top_h > 0.0 { lay.top_y + lay.top_h } else { 0.0 };
+    let bot = if vis && lay.bar_h > 0.0 { lay.bar_y } else { st.hud_st.win_h };
+    let fh = if bot > top + 40.0 { bot - top } else { st.hud_st.win_h };
+    return dlay.dock_x, fh, top;
+}
+
 fn compute_video_layout(st: const PlayerState&) -> kometa_tv_ui::HudLayout {
     let eff_w, eff_h = kometa_av::view_eff_dims(st.info.width, st.info.height, st.view_tf.rotation_deg);
     var lay = kometa_tv_ui::hud_compute_layout(st.hud_st.win_w, st.hud_st.win_h, eff_w, eff_h);
-    var fit_w = st.hud_st.win_w;
-    if st.hud_st.analyzer_open && st.hud_st.win_w >= 620.0 {
-        let vis = kometa_tv_ui::hud_is_visible(st.hud_st);
-        let dlay = kometa_tv_ui::scopes_compute_dock_layout(st.hud_st.win_w, st.hud_st.win_h, lay, vis);
-        if dlay.visible && dlay.dock_x > 240.0 {
-            fit_w = dlay.dock_x - 8.0;
-        }
-    }
-    if st.info.width > 0 && st.info.height > 0 {
-        let vx, vy, vw, vh = kometa_av::view_fit_dest_rect(
-            st.view_tf, fit_w, st.hud_st.win_h, st.info.width, st.info.height,
-        );
-        lay.video_x = vx;
-        lay.video_y = vy;
-        lay.video_w = vw;
-        lay.video_h = vh;
-    }
+    guard st.info.width > 0 && st.info.height > 0 else { return lay; }
+    let fit_w, fit_h, off_y = compute_video_stage_box(st, lay);
+    let vx, vy, vw, vh = kometa_av::view_fit_dest_rect(st.view_tf, fit_w, fit_h, st.info.width, st.info.height);
+    lay.video_x = vx;
+    lay.video_y = off_y + vy;
+    lay.video_w = vw;
+    lay.video_h = vh;
     return lay;
 }
 
@@ -4569,6 +4617,7 @@ fn landing_handle_mouse_down(
     }
     let act, _ = kometa_tv_ui::hud_hit_test(lay, true, px, py);
     match act {
+        OpenFile => { open_file_picker(win, picker, ""); return; },
         DragWindow => { raven::window_begin_move(win); return; },
         WinMinimize => { raven::window_minimize(win); return; },
         WinMaximize => { raven::window_toggle_maximize(win); return; },
@@ -4629,7 +4678,8 @@ fn landing_sync_pointer(
         }
     }
     hud_st.hover_action = act;
-    let hand = act == kometa_tv_ui::HudHitAction.WinMinimize ||
+    let hand = act == kometa_tv_ui::HudHitAction.OpenFile ||
+        act == kometa_tv_ui::HudHitAction.WinMinimize ||
         act == kometa_tv_ui::HudHitAction.WinMaximize ||
         act == kometa_tv_ui::HudHitAction.WinClose ||
         empty_hov != kometa_tv_ui::EmptyHitAction.None ||
@@ -4715,7 +4765,7 @@ fn run_empty_landing(
         landing_sync_pointer(win, lay, hud_st, last_hand, empty_hov);
 
         kometa_tv_ui::hud_draw_empty_state(
-            dl, hud_st.win_w, hud_st.win_h,
+            dl, icons, hud_st.win_w, hud_st.win_h,
             prefs.font_ui, prefs.font_ui_bold, prefs.font_mono, hud_st.drop_active, empty_hov,
         );
         kometa_tv_ui::hud_draw_top_bar(dl, icons, lay, hud_st, empty_info, prefs.font_ui, prefs.font_ui_bold, "Kometa TV");
