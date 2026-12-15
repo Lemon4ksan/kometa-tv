@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import shutil
 import subprocess
@@ -65,6 +66,10 @@ def collect_stage_files(bin_dir: Path) -> list[tuple[Path, str]]:
             staged.append((candidate, "raven.dll"))
             break
 
+    assoc_script = ROOT / "tools" / "register_windows_assoc.ps1"
+    if assoc_script.is_file():
+        staged.append((assoc_script, "register_windows_assoc.ps1"))
+
     for doc_name in ("README.md", "LICENSE", "NOTICE"):
         doc_path = ROOT / doc_name
         if doc_path.is_file():
@@ -81,17 +86,65 @@ def format_size(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def run_stamp_and_verify(
+    exe_path: Path,
+    version: str,
+    skip_stamp: bool,
+    no_verify: bool,
+) -> None:
+    stamper = ROOT / "tools" / "stamp_win32_exe.py"
+    if not stamper.is_file():
+        raise FileNotFoundError(f"Missing PE stamper script: {stamper}")
+
+    cmd = [sys.executable, str(stamper), str(exe_path)]
+    if not skip_stamp and sys.platform == "win32":
+        cmd.extend(["--version", version])
+    if not no_verify:
+        cmd.append("--verify")
+
+    if len(cmd) == 3:
+        return
+
+    proc = subprocess.run(cmd, cwd=ROOT, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"stamp_win32_exe.py failed (exit {proc.returncode}) for {exe_path}")
+
+
+def write_sha256_manifest(stage_dir: Path, rel_names: list[str]) -> Path:
+    lines: list[str] = []
+    for rel_name in sorted(rel_names):
+        digest = sha256_file(stage_dir / rel_name)
+        lines.append(f"{digest}  {rel_name}\n")
+    sums_path = stage_dir / "SHA256SUMS.txt"
+    sums_path.write_text("".join(lines), encoding="utf-8")
+    return sums_path
+
+
 def build_package(
     bin_dir: Path,
     out_dir: Path,
     version: str,
     dry_run: bool,
     keep_dir: bool,
+    skip_stamp: bool = False,
+    no_verify: bool = False,
 ) -> int:
     staged = collect_stage_files(bin_dir)
     release_name = f"kometa-tv-{version}-win64"
     stage_dir = out_dir / release_name
     zip_path = out_dir / f"{release_name}.zip"
+    dist_sums_path = out_dir / "SHA256SUMS.txt"
 
     print(f"Release  : {release_name}")
     print(f"Bin dir  : {bin_dir}")
@@ -99,7 +152,8 @@ def build_package(
     print(f"Archive  : {zip_path}")
     print("Files    :")
     for src, rel_name in staged:
-        print(f"  - {rel_name:<16} <- {src} ({format_size(src.stat().st_size)})")
+        print(f"  - {rel_name:<28} <- {src} ({format_size(src.stat().st_size)})")
+    print(f"  - {'SHA256SUMS.txt':<28} <- generated SHA-256 manifest")
 
     if dry_run:
         print("Dry run  : no files written.")
@@ -116,14 +170,25 @@ def build_package(
         for src, rel_name in staged:
             shutil.copy2(src, stage_dir / rel_name)
 
+        staged_exe = stage_dir / "kometa-tv.exe"
+        run_stamp_and_verify(staged_exe, version, skip_stamp=skip_stamp, no_verify=no_verify)
+
+        rel_names = [rel_name for _, rel_name in staged]
+        write_sha256_manifest(stage_dir, rel_names)
+        archive_names = [*rel_names, "SHA256SUMS.txt"]
+
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-            for _, rel_name in staged:
+            for rel_name in archive_names:
                 zf.write(stage_dir / rel_name, arcname=f"{release_name}/{rel_name}")
     finally:
         if not keep_dir and stage_dir.exists():
             shutil.rmtree(stage_dir)
 
+    zip_sha = sha256_file(zip_path)
+    dist_sums_path.write_text(f"{zip_sha}  {zip_path.name}\n", encoding="utf-8")
+
     print(f"Packaged : {zip_path} ({format_size(zip_path.stat().st_size)})")
+    print(f"SHA256   : {dist_sums_path} ({zip_sha})")
     if keep_dir:
         print(f"Staged   : {stage_dir}")
     return 0
@@ -138,6 +203,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--version", default=None, help="Release version tag (default: git short hash or 'dev')")
     parser.add_argument("--dry-run", action="store_true", help="Print staging plan without writing files")
     parser.add_argument("--keep-dir", action="store_true", help="Keep staged release directory alongside the zip")
+    parser.add_argument("--skip-stamp", action="store_true", help="Skip stamping icon/manifest/version before zipping")
+    parser.add_argument("--no-verify", action="store_true", help="Skip PE Subsystem/RSRC verification check")
     return parser.parse_args(argv)
 
 
@@ -147,8 +214,16 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = resolve_path(args.out_dir)
     version = resolve_version(args.version)
     try:
-        return build_package(bin_dir, out_dir, version, dry_run=args.dry_run, keep_dir=args.keep_dir)
-    except FileNotFoundError as exc:
+        return build_package(
+            bin_dir,
+            out_dir,
+            version,
+            dry_run=args.dry_run,
+            keep_dir=args.keep_dir,
+            skip_stamp=args.skip_stamp,
+            no_verify=args.no_verify,
+        )
+    except (FileNotFoundError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

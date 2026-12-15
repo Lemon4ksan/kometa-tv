@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Lemon4ksan
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff
+        run: python -m pip install --upgrade ruff
+      - name: Check Python lint
+        run: ruff check tools/
+      - name: Byte-compile Python tooling
+        run: |
+          python -m py_compile \
+            tools/gen_win32_assets.py \
+            tools/stamp_win32_exe.py \
+            tools/setup_vendor.py \
+            tools/package_dist.py \
+            tools/diff_oracle.py
+      - name: Verify generated Win32 assets are up to date
+        run: |
+          python tools/gen_win32_assets.py --out-dir app
+          git diff --exit-code app/kometa_tv.ico app/kometa_tv.manifest
+      - name: Verify vendor setup dry-run
+        run: python tools/setup_vendor.py --dry-run
+
+  c-shims:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile app/win32_shell.c with C11 strict flags
+        shell: bash
+        run: |
+          mkdir -p build/c_shims
+          CC="${CC:-cc}"
+          if [ "${{ runner.os }}" = "Windows" ] && command -v gcc >/dev/null 2>&1; then
+            CC="gcc"
+          fi
+          "$CC" -std=c11 -Wall -Wextra -Werror -c app/win32_shell.c -o build/c_shims/win32_shell.o
+
+  win32-tooling:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate PowerShell file association script AST
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errs = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path tools/register_windows_assoc.ps1).Path,
+            [ref]$tokens,
+            [ref]$errs
+          ) | Out-Null
+          if ($errs.Count -gt 0) {
+            $errs | ForEach-Object { Write-Error $_ }
+            exit 1
+          }
+      - name: Smoke test PE stamping and release packaging
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build/smoke_bin | Out-Null
+          "int main(void) { return 0; }" | Set-Content -Encoding ASCII build/smoke_bin/stub.c
+          gcc build/smoke_bin/stub.c -o build/smoke_bin/kometa-tv.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/stamp_win32_exe.py build/smoke_bin/kometa-tv.exe --version 0.1.0 --verify
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/package_dist.py --bin-dir build/smoke_bin --out-dir build/smoke_dist --version 0.1.0 --keep-dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path build/smoke_dist/kometa-tv-0.1.0-win64.zip)) { exit 1 }
+          if (-not (Test-Path build/smoke_dist/SHA256SUMS.txt)) { exit 1 }
+
+  goose-verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Goose check, format, gate, tests, and build when toolchain is installed
+        shell: bash
+        run: |
+          if ! command -v goose >/dev/null 2>&1; then
+            echo "goose toolchain not installed on runner; skipping Goose verification steps."
+            exit 0
+          fi
+          python tools/setup_vendor.py --mode clone
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            export GOOSE_CC="$(pwd)/tools/gcc_noavx.cmd"
+          fi
+          goose format --check .
+          goose-lit check .
+          goose check app/main.goose
+          goose-lit tests
+          goose-lit gate . 25
+          goose-lit sloc . --smells --no-baseline
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            mkdir -p bin
+            goose build -O2 -o bin/kometa-tv.exe app/main.goose
+            python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.1.0 --verify
+            python tools/package_dist.py --version 0.1.0
+          fi

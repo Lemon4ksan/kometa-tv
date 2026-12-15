@@ -2,8 +2,18 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // kometa-tv desktop player binary build sidecar.
+//
+// Windows GUI subsystem linker flags:
+//   - MinGW/Clang (cc):  -Wl,--subsystem,windows
+//   - MSVC/clang-cl:     /link /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup
+// Note: goose build v2026.5 passes `c_flags_*` only to C object compilation (`CompileObject`)
+// and omits them from the final `Link()` step (and `/link` in `c_flags_msvc` breaks `clang-cl /c`),
+// so `tools/stamp_win32_exe.py` stamps `PE Subsystem == 2` (`IMAGE_SUBSYSTEM_WINDOWS_GUI`)
+// post-link alongside `app/kometa_tv.ico`, `app/kometa_tv.manifest`, and `VS_VERSION_INFO`.
 c_sources_windows = ["win32_shell.c"];
 c_sources_linux = ["win32_shell.c"];
 c_sources_macos = ["win32_shell.c"];
 c_flags_cc = ["-std=c11", "-Wall", "-Wextra", "-mstackrealign"];
-c_flags_cc_windows = ["-std=c11", "-Wall", "-Wextra", "-mstackrealign", "-Wl,--stack,33554432"];
+c_flags_cc_windows = ["-std=c11", "-Wall", "-Wextra", "-mstackrealign", "-Wl,--subsystem,windows", "-Wl,--stack,33554432"];
+c_flags_msvc = ["/std:c11"];
+c_flags_msvc_windows = ["/std:c11"];
