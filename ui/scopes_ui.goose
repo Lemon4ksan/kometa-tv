@@ -25,6 +25,7 @@ const SCOPES_COL_SLATE:     u32 = 0x7A7A86FF;
 enum ScopeHitAction {
     None,
     CloseDock,
+    ExportTelemetry,
     CycleScopeMode,
     SetScopeWave,
     SetScopeParade,
@@ -128,6 +129,10 @@ struct ScopeDockLayout {
     close_y: f32  = 0.0,
     close_w: f32  = 0.0,
     close_h: f32  = 0.0,
+    csv_x:   f32  = 0.0,
+    csv_y:   f32  = 0.0,
+    csv_w:   f32  = 0.0,
+    csv_h:   f32  = 0.0,
     mode_x:  f32  = 0.0,
     mode_y:  f32  = 0.0,
     mode_w:  f32  = 0.0,
@@ -374,6 +379,11 @@ fn scopes_compute_dock_layout(win_w: f32, win_h: f32, lay: const HudLayout&, hud
     d.close_x = dock_x + dock_w - in_pad - d.close_w;
     d.close_y = d.scope_y + 9.0;
 
+    d.csv_w = 34.0;
+    d.csv_h = 18.0;
+    d.csv_x = d.close_x - 6.0 - d.csv_w;
+    d.csv_y = d.scope_y + 10.0;
+
     d.stab_x = dock_x + in_pad;
     d.stab_y = d.scope_y + 30.0;
     d.stab_w = tab_w;
@@ -431,6 +441,9 @@ fn scopes_hit_test(dlay: const ScopeDockLayout&, px: f32, py: f32) -> ScopeHitAc
     guard dlay.visible else { return ScopeHitAction.None; }
     if hud_point_in_rect(px, py, dlay.close_x, dlay.close_y, dlay.close_w, dlay.close_h) {
         return ScopeHitAction.CloseDock;
+    }
+    if hud_point_in_rect(px, py, dlay.csv_x, dlay.csv_y, dlay.csv_w, dlay.csv_h) {
+        return ScopeHitAction.ExportTelemetry;
     }
     let si = scopes_seg_idx(px, py, dlay.stab_x, dlay.stab_y, dlay.stab_w, dlay.stab_h, 4);
     if si >= 0 && si < 4 { return SCOPE_TAB_ACTIONS[si]; }
@@ -859,6 +872,17 @@ fn scopes_draw_video_section(
     let in_pad: f32 = 12.0;
     let hdr_y = dlay.scope_y + 10.0;
     let _ = raven::dl_push_text(dl, font_ui, 11.5, dlay.scope_x + in_pad, hdr_y, "Signal Scopes", HUD_COL_TEXT);
+
+    if dlay.csv_w > 0.0 && dlay.csv_h > 0.0 {
+        let _ = raven::dl_push_rect(dl, dlay.csv_x, dlay.csv_y, dlay.csv_w, dlay.csv_h, 3.0, HUD_COL_WELL_BG);
+        let _ = raven::dl_push_rect_outline(
+            dl, dlay.csv_x, dlay.csv_y, dlay.csv_w, dlay.csv_h, 3.0, 1.0, SCOPES_COL_BORDER,
+        );
+        let csv_tm = hud_measure_text(font_mono, 9.5, "CSV", true);
+        let csv_tx = dlay.csv_x + hud_max_f32((dlay.csv_w - csv_tm.width_px) * 0.5, 2.0);
+        let csv_ty = dlay.csv_y + hud_max_f32((dlay.csv_h - csv_tm.height_px) * 0.5 - 0.5, 1.0);
+        let _ = raven::dl_push_text(dl, font_mono, 9.5, csv_tx, csv_ty, "CSV", SCOPES_COL_CYAN);
+    }
 
     let _ = raven::dl_push_text(dl, font_mono, 11.0, dlay.close_x + 7.5, dlay.close_y + 2.0, "x", HUD_COL_TEXT_MUTED);
 

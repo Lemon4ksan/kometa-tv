@@ -6,8 +6,12 @@
 // CHECK: av scopes tests ok
 
 import std;
+import av from "../av";
 import kometa_tv from "..";
-import av_scopes from "../av";
+import kometa from "../vendor/kometa-fm";
+import etch from "../vendor/goose-etch";
+import ui from "../ui";
+import raven from "../vendor/goose-raven";
 
 fn abs_i32(v: i32) -> i32 {
     return if v < 0 { -v } else { v };
@@ -484,6 +488,191 @@ fn test_render_vectorscope() {
     assert(scope.len == 256 * 144 * 4);
 }
 
+fn contains_slice(hay: const u8[:], needle: const u8[:]) -> bool {
+    guard needle.len > 0 && hay.len >= needle.len else { return needle.len == 0; }
+    let limit = hay.len - needle.len + 1;
+    for i in 0..limit {
+        if hay[i..i + needle.len] == needle { return true; }
+    }
+    return false;
+}
+
+fn count_byte(buf: const u8[:], ch: u8) -> i64 {
+    var cnt: i64 = 0;
+    for b in buf {
+        if b == ch { cnt += 1; }
+    }
+    return cnt;
+}
+
+fn test_telemetry_log_ring_wrap() {
+    var log = kometa_av::TelemetryLog { .. };
+    assert(kometa_av::telem_log_count(log) == 0);
+    let _, empty_ok = kometa_av::telem_log_at(log, 0);
+    assert(!empty_ok);
+
+    for i in 3 {
+        let rec = kometa_av::TelemetryRecord {
+            pts_us:      i * 16_667,
+            coded_bytes: 500 + i,
+            ..
+        };
+        kometa_av::telem_log_push(log, rec);
+    }
+    assert(kometa_av::telem_log_count(log) == 3);
+    let r1, ok1 = kometa_av::telem_log_at(log, 1);
+    assert(ok1 && r1.pts_us == 16_667 && r1.coded_bytes == 501);
+
+    kometa_av::telem_log_reset(log);
+    assert(kometa_av::telem_log_count(log) == 0);
+
+    for i in 4101 {
+        let ft = if (i % 3) == 0 {
+            kometa_video::CodecFrameType.Intra
+        } else if (i % 3) == 1 {
+            kometa_video::CodecFrameType.Inter
+        } else {
+            kometa_video::CodecFrameType.BFrame
+        };
+        let rec = kometa_av::TelemetryRecord {
+            pts_us:       i * 33_333,
+            frame_type:   ft,
+            coded_bytes:  100 + i,
+            qp_avg:       24,
+            bitrate_kbps: 1200,
+            ..
+        };
+        kometa_av::telem_log_push(log, rec);
+    }
+    assert(kometa_av::telem_log_count(log) == 4096);
+    let oldest, ok_old = kometa_av::telem_log_at(log, 0);
+    assert(ok_old && oldest.pts_us == 5 * 33_333 && oldest.coded_bytes == 105);
+    assert(oldest.frame_type == kometa_video::CodecFrameType.BFrame);
+
+    let newest, ok_new = kometa_av::telem_log_at(log, 4095);
+    assert(ok_new && newest.pts_us == 4100 * 33_333 && newest.coded_bytes == 4200);
+    assert(newest.frame_type == kometa_video::CodecFrameType.BFrame);
+
+    let _, oob_ok = kometa_av::telem_log_at(log, 4096);
+    assert(!oob_ok);
+}
+
+fn test_telemetry_export_csv_and_json() {
+    var log = kometa_av::TelemetryLog { .. };
+    var out: u8[>..] = [];
+
+    // Empty log exports valid CSV header only and empty JSON array.
+    kometa_av::telem_export_csv(log, out);
+    assert(
+        out[..] ==
+        "pts_us,frame_type,coded_bytes,qp_min,qp_avg,qp_max,intra_blocks,inter_blocks,skip_blocks,bitrate_kbps,luma_min,luma_avg,luma_max,lufs_m,lufs_i,peak_db,av_drift_ms\n",
+    );
+    kometa_av::telem_export_json(log, out);
+    assert(out[..] == "[]\n");
+
+    let rec0 = kometa_av::TelemetryRecord {
+        pts_us:       0,
+        frame_type:   kometa_video::CodecFrameType.Intra,
+        coded_bytes:  4096,
+        qp_min:       18,
+        qp_avg:       22,
+        qp_max:       26,
+        intra_blocks: 120,
+        inter_blocks: 0,
+        skip_blocks:  4,
+        bitrate_kbps: 980,
+        luma_min:     4,
+        luma_avg:     48,
+        luma_max:     96,
+        lufs_m:       -23.45,
+        lufs_i:       -24.05,
+        peak_db:      -1.50,
+        av_drift_ms:  1.25,
+    };
+    let rec1 = kometa_av::TelemetryRecord {
+        pts_us:       33_333,
+        frame_type:   kometa_video::CodecFrameType.BFrame,
+        coded_bytes:  1024,
+        qp_min:       24,
+        qp_avg:       28,
+        qp_max:       34,
+        intra_blocks: 8,
+        inter_blocks: 96,
+        skip_blocks:  20,
+        bitrate_kbps: 950,
+        luma_min:     6,
+        luma_avg:     50,
+        luma_max:     92,
+        lufs_m:       -18.0,
+        lufs_i:       -20.0,
+        peak_db:      -0.001,
+        av_drift_ms:  -2.5,
+    };
+    kometa_av::telem_log_push(log, rec0);
+    kometa_av::telem_log_push(log, rec1);
+
+    kometa_av::telem_export_csv(log, out);
+    assert(count_byte(out[..], '\n') == 3);
+    assert(contains_slice(out[..], "0,Intra,4096,18,22,26,120,0,4,980,4,48,96,-23.45,-24.05,-1.50,1.25\n"));
+    assert(contains_slice(out[..], "33333,BFrame,1024,24,28,34,8,96,20,950,6,50,92,-18.00,-20.00,0.00,-2.50\n"));
+
+    kometa_av::telem_export_json(log, out);
+    assert(contains_slice(out[..], "[\n  {\"pts_us\":0,\"frame_type\":\"Intra\",\"coded_bytes\":4096,"));
+    assert(contains_slice(out[..], "\"lufs_m\":-23.45,\"lufs_i\":-24.05,\"peak_db\":-1.50,\"av_drift_ms\":1.25},\n"));
+    assert(contains_slice(out[..], "  {\"pts_us\":33333,\"frame_type\":\"BFrame\",\"coded_bytes\":1024,"));
+    assert(contains_slice(out[..], "\"lufs_m\":-18.00,\"lufs_i\":-20.00,\"peak_db\":0.00,\"av_drift_ms\":-2.50}\n]\n"));
+
+    // Ring wrap preserves 4096 chronological rows in CSV export.
+    kometa_av::telem_log_reset(log);
+    for i in 4100 {
+        let r = kometa_av::TelemetryRecord { pts_us: i, .. };
+        kometa_av::telem_log_push(log, r);
+    }
+    kometa_av::telem_export_csv(log, out);
+    assert(count_byte(out[..], '\n') == 4097);
+    assert(contains_slice(out[..], "\n4,Unknown,"));
+    assert(contains_slice(out[..], "\n4099,Unknown,"));
+    assert(!contains_slice(out[..], "\n3,Unknown,"));
+}
+
+fn test_scopes_ui_export_button() {
+    let lay = kometa_tv_ui::hud_compute_layout(1280.0, 720.0, 1280, 720);
+    let dlay = kometa_tv_ui::scopes_compute_dock_layout(1280.0, 720.0, lay, true);
+    assert(dlay.visible);
+    assert(dlay.csv_w > 0.0 && dlay.csv_h > 0.0);
+    assert(dlay.csv_x + dlay.csv_w < dlay.close_x);
+    assert(
+        kometa_tv_ui::scopes_hit_test(dlay, dlay.csv_x + 4.0, dlay.csv_y + 4.0) ==
+        kometa_tv_ui::ScopeHitAction.ExportTelemetry,
+    );
+    assert(
+        kometa_tv_ui::scopes_hit_test(dlay, dlay.close_x + 4.0, dlay.close_y + 4.0) ==
+        kometa_tv_ui::ScopeHitAction.CloseDock,
+    );
+
+    var dl = raven::DisplayList { .. };
+    raven::init_display_list(dl);
+    let tex = kometa_tv_ui::ScopeDockTextures { .. };
+    let luma = kometa_av::FrameLumaStats { .. };
+    let codec = kometa_tv_ui::ScopeCodecSnapshot { .. };
+    let audio = kometa_tv_ui::ScopeAudioSnapshot { .. };
+    kometa_tv_ui::scopes_draw_dock(
+        dl, dlay, kometa_tv_ui::ScopeDockMode.Waveform, tex, luma, codec, audio, 0, 0,
+    );
+    var saw_csv = false;
+    for i in dl.cmds.len {
+        let cmd = dl.cmds[i];
+        if cmd.kind == raven::CMD_TEXT {
+            let s: i64 = cmd.text_start;
+            let e: i64 = s + cmd.text_len;
+            if s >= 0 && e <= dl.text_buf.len && dl.text_buf[s..e] == "CSV" {
+                saw_csv = true;
+            }
+        }
+    }
+    assert(saw_csv);
+}
+
 fn main() {
     test_channel_view_modes_rgba8();
     test_channel_view_yuv_and_10bit_formats();
@@ -491,5 +680,8 @@ fn main() {
     test_render_luma_waveform();
     test_render_rgb_parade();
     test_render_vectorscope();
+    test_telemetry_log_ring_wrap();
+    test_telemetry_export_csv_and_json();
+    test_scopes_ui_export_button();
     print("av scopes tests ok\n");
 }

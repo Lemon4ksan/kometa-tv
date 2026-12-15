@@ -19,3 +19,5 @@ import .av_prefs;
 import .av_png;
 import .av_scopes;
 import .av_audio_meter;
+import .av_audio_track;
+import .av_export;
