@@ -269,4 +269,62 @@ void ktv_zero_i32(ktv_i32_rw dst);
 void ktv_copy_u8(ktv_bytes_rw dst, ktv_bytes_ro src);
 void ktv_copy_u16(ktv_u16_rw dst, ktv_u16_ro src);
 
+static inline int32_t ktv_pack_i16x2(int32_t lo, int32_t hi) {
+    return (int32_t)(((uint32_t)(uint16_t)(int16_t)hi << 16) | (uint16_t)(int16_t)lo);
+}
+
+static inline bool ktv_add_i64_ok(int64_t a, int64_t b, int64_t *out) {
+#if defined(__GNUC__) || defined(__clang__)
+    return !__builtin_add_overflow(a, b, out);
+#else
+    if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) return false;
+    *out = a + b;
+    return true;
+#endif
+}
+
+static inline bool ktv_sub_i64_ok(int64_t a, int64_t b, int64_t *out) {
+#if defined(__GNUC__) || defined(__clang__)
+    return !__builtin_sub_overflow(a, b, out);
+#else
+    if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) return false;
+    *out = a - b;
+    return true;
+#endif
+}
+
+static inline bool ktv_mul_i64_ok(int64_t a, int64_t b, int64_t *out) {
+#if defined(__GNUC__) || defined(__clang__)
+    return !__builtin_mul_overflow(a, b, out);
+#else
+    if (a == 0 || b == 0) {
+        *out = 0;
+        return true;
+    }
+    if ((a == -1 && b == INT64_MIN) || (b == -1 && a == INT64_MIN)) return false;
+    int64_t res = (int64_t)((uint64_t)a * (uint64_t)b);
+    if (res / a != b) return false;
+    *out = res;
+    return true;
+#endif
+}
+
+static inline bool ktv_span_bounds_ok(int64_t len, int64_t off, int64_t count) {
+    if (len < 0 || off < 0 || count < 0) return false;
+    int64_t end = 0;
+    if (!ktv_add_i64_ok(off, count, &end)) return false;
+    return end <= len;
+}
+
+static inline bool ktv_plane_bounds_ok(int64_t len, int64_t off, int64_t stride, int64_t w, int64_t h) {
+    if (len <= 0 || off < 0 || w <= 0 || h <= 0 || stride < w) return false;
+    int64_t row_span = 0;
+    int64_t plane_span = 0;
+    int64_t end = 0;
+    if (!ktv_mul_i64_ok(h - 1, stride, &row_span)) return false;
+    if (!ktv_add_i64_ok(row_span, w, &plane_span)) return false;
+    if (!ktv_add_i64_ok(off, plane_span, &end)) return false;
+    return end <= len;
+}
+
 #endif /* KOMETA_VIDEO_SIMD_H */

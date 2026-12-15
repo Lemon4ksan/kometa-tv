@@ -181,20 +181,19 @@ static int ktv_validate_planar_bounds(
     int32_t subsampling, /* 0=420, 1=422, 2=444, 3=gray */
     int32_t pb) {
     if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return 0;
+    if (subsampling < 0 || subsampling > 3 || (pb != 1 && pb != 2)) return 0;
     if (!y.data || !dst.data) return 0;
     int64_t y_row_bytes = width * pb;
     int64_t dst_row_bytes = width * 4;
-    if (y_stride < y_row_bytes || dst_stride < dst_row_bytes) return 0;
-    if ((height - 1) * y_stride + y_row_bytes > y.len) return 0;
-    if ((height - 1) * dst_stride + dst_row_bytes > dst.len) return 0;
+    if (!ktv_plane_bounds_ok(y.len, 0, y_stride, y_row_bytes, height)) return 0;
+    if (!ktv_plane_bounds_ok(dst.len, 0, dst_stride, dst_row_bytes, height)) return 0;
     if (subsampling == 3) return 1;
     if (!u.data || !v.data) return 0;
     int64_t cw = (subsampling == 2) ? width : ((width + 1) >> 1);
     int64_t ch = (subsampling == 0) ? ((height + 1) >> 1) : height;
     int64_t uv_row_bytes = cw * pb;
-    if (uv_stride < uv_row_bytes) return 0;
-    if ((ch - 1) * uv_stride + uv_row_bytes > u.len) return 0;
-    if ((ch - 1) * uv_stride + uv_row_bytes > v.len) return 0;
+    if (!ktv_plane_bounds_ok(u.len, 0, uv_stride, uv_row_bytes, ch)) return 0;
+    if (!ktv_plane_bounds_ok(v.len, 0, uv_stride, uv_row_bytes, ch)) return 0;
     return 1;
 }
 
@@ -394,10 +393,10 @@ static void ktv_yuv8_row_subx_avx2(
     const __m256i ones16 = _mm256_set1_epi16(1);
     const __m256i vy_off = _mm256_set1_epi16((int16_t)y_off);
     const __m256i v128 = _mm256_set1_epi16(128);
-    const __m256i cy_8192 = _mm256_set1_epi32((8192 << 16) | (uint16_t)cy);
-    const __m256i c_0_rv = _mm256_set1_epi32((rv << 16) | 0);
-    const __m256i c_ngugv = _mm256_set1_epi32(((-gv) << 16) | (uint16_t)(-gu));
-    const __m256i c_bu = _mm256_set1_epi32(((int32_t)bu_hi << 16) | (uint16_t)bu_lo);
+    const __m256i cy_8192 = _mm256_set1_epi32(ktv_pack_i16x2(cy, 8192));
+    const __m256i c_0_rv = _mm256_set1_epi32(ktv_pack_i16x2(0, rv));
+    const __m256i c_ngugv = _mm256_set1_epi32(ktv_pack_i16x2(-gu, -gv));
+    const __m256i c_bu = _mm256_set1_epi32(ktv_pack_i16x2(bu_lo, bu_hi));
     const __m256i a_u8 = _mm256_set1_epi8((char)0xFF);
 
     int64_t x = 0;
@@ -471,10 +470,10 @@ static void ktv_yuv8_2rows_subx_avx2(
     const __m256i ones16 = _mm256_set1_epi16(1);
     const __m256i vy_off = _mm256_set1_epi16((int16_t)y_off);
     const __m256i v128 = _mm256_set1_epi16(128);
-    const __m256i cy_8192 = _mm256_set1_epi32((8192 << 16) | (uint16_t)cy);
-    const __m256i c_0_rv = _mm256_set1_epi32((rv << 16) | 0);
-    const __m256i c_ngugv = _mm256_set1_epi32(((-gv) << 16) | (uint16_t)(-gu));
-    const __m256i c_bu = _mm256_set1_epi32(((int32_t)bu_hi << 16) | (uint16_t)bu_lo);
+    const __m256i cy_8192 = _mm256_set1_epi32(ktv_pack_i16x2(cy, 8192));
+    const __m256i c_0_rv = _mm256_set1_epi32(ktv_pack_i16x2(0, rv));
+    const __m256i c_ngugv = _mm256_set1_epi32(ktv_pack_i16x2(-gu, -gv));
+    const __m256i c_bu = _mm256_set1_epi32(ktv_pack_i16x2(bu_lo, bu_hi));
     const __m256i a_u8 = _mm256_set1_epi8((char)0xFF);
 
     int64_t x = 0;
@@ -586,10 +585,10 @@ static void ktv_yuv8_row_444_avx2(
     const __m256i ones16 = _mm256_set1_epi16(1);
     const __m256i vy_off = _mm256_set1_epi16((int16_t)y_off);
     const __m256i v128 = _mm256_set1_epi16(128);
-    const __m256i cy_8192 = _mm256_set1_epi32((8192 << 16) | (uint16_t)cy);
-    const __m256i c_0_rv = _mm256_set1_epi32((rv << 16) | 0);
-    const __m256i c_ngugv = _mm256_set1_epi32(((-gv) << 16) | (uint16_t)(-gu));
-    const __m256i c_bu = _mm256_set1_epi32(((int32_t)bu_hi << 16) | (uint16_t)bu_lo);
+    const __m256i cy_8192 = _mm256_set1_epi32(ktv_pack_i16x2(cy, 8192));
+    const __m256i c_0_rv = _mm256_set1_epi32(ktv_pack_i16x2(0, rv));
+    const __m256i c_ngugv = _mm256_set1_epi32(ktv_pack_i16x2(-gu, -gv));
+    const __m256i c_bu = _mm256_set1_epi32(ktv_pack_i16x2(bu_lo, bu_hi));
     const __m256i a_u8 = _mm256_set1_epi8((char)0xFF);
 
     int64_t x = 0;
@@ -665,9 +664,9 @@ static void ktv_yuv10_row_subx_avx2(
     const __m128i v512_128 = _mm_set1_epi16(512);
     const __m256i v32768 = _mm256_set1_epi32(32768);
     const __m256i c_cy_0 = _mm256_set1_epi32((int32_t)(uint16_t)cy);
-    const __m256i c_0_rv = _mm256_set1_epi32((rv << 16) | 0);
-    const __m256i c_ngugv = _mm256_set1_epi32(((-gv) << 16) | (uint16_t)(-gu));
-    const __m256i c_bu = _mm256_set1_epi32(((int32_t)bu_hi << 16) | (uint16_t)bu_lo);
+    const __m256i c_0_rv = _mm256_set1_epi32(ktv_pack_i16x2(0, rv));
+    const __m256i c_ngugv = _mm256_set1_epi32(ktv_pack_i16x2(-gu, -gv));
+    const __m256i c_bu = _mm256_set1_epi32(ktv_pack_i16x2(bu_lo, bu_hi));
     const __m256i a16 = _mm256_set1_epi16(255);
 
     int64_t x = 0;
@@ -728,9 +727,9 @@ static void ktv_yuv10_2rows_subx_avx2(
     const __m128i v512_128 = _mm_set1_epi16(512);
     const __m256i v32768 = _mm256_set1_epi32(32768);
     const __m256i c_cy_0 = _mm256_set1_epi32((int32_t)(uint16_t)cy);
-    const __m256i c_0_rv = _mm256_set1_epi32((rv << 16) | 0);
-    const __m256i c_ngugv = _mm256_set1_epi32(((-gv) << 16) | (uint16_t)(-gu));
-    const __m256i c_bu = _mm256_set1_epi32(((int32_t)bu_hi << 16) | (uint16_t)bu_lo);
+    const __m256i c_0_rv = _mm256_set1_epi32(ktv_pack_i16x2(0, rv));
+    const __m256i c_ngugv = _mm256_set1_epi32(ktv_pack_i16x2(-gu, -gv));
+    const __m256i c_bu = _mm256_set1_epi32(ktv_pack_i16x2(bu_lo, bu_hi));
     const __m256i a16 = _mm256_set1_epi16(255);
 
     int64_t x = 0;
@@ -814,9 +813,9 @@ static void ktv_yuv10_row_444_avx2(
     const __m256i v512 = _mm256_set1_epi16(512);
     const __m256i v32768 = _mm256_set1_epi32(32768);
     const __m256i c_cy_0 = _mm256_set1_epi32((int32_t)(uint16_t)cy);
-    const __m256i c_0_rv = _mm256_set1_epi32((rv << 16) | 0);
-    const __m256i c_ngugv = _mm256_set1_epi32(((-gv) << 16) | (uint16_t)(-gu));
-    const __m256i c_bu = _mm256_set1_epi32(((int32_t)bu_hi << 16) | (uint16_t)bu_lo);
+    const __m256i c_0_rv = _mm256_set1_epi32(ktv_pack_i16x2(0, rv));
+    const __m256i c_ngugv = _mm256_set1_epi32(ktv_pack_i16x2(-gu, -gv));
+    const __m256i c_bu = _mm256_set1_epi32(ktv_pack_i16x2(bu_lo, bu_hi));
     const __m256i a16 = _mm256_set1_epi16(255);
 
     int64_t x = 0;
@@ -855,7 +854,7 @@ static void ktv_gray8_row_avx2(const uint8_t *y_row, uint8_t *dst_row, int64_t w
     const __m256i zero = _mm256_setzero_si256();
     const __m256i ones16 = _mm256_set1_epi16(1);
     const __m256i vy_off = _mm256_set1_epi16((int16_t)y_off);
-    const __m256i cy_8192 = _mm256_set1_epi32((8192 << 16) | (uint16_t)cy);
+    const __m256i cy_8192 = _mm256_set1_epi32(ktv_pack_i16x2(cy, 8192));
     const __m256i a_u8 = _mm256_set1_epi8((char)0xFF);
     int64_t x = 0;
     for (; x + 32 <= width; x += 32) {
@@ -938,10 +937,10 @@ static void ktv_yuv8_row_subx_ssse3(
     const __m128i ones16 = _mm_set1_epi16(1);
     const __m128i vy_off = _mm_set1_epi16((int16_t)y_off);
     const __m128i v128 = _mm_set1_epi16(128);
-    const __m128i cy_8192 = _mm_set1_epi32((8192 << 16) | (uint16_t)cy);
-    const __m128i c_0_rv = _mm_set1_epi32((rv << 16) | 0);
-    const __m128i c_ngugv = _mm_set1_epi32(((-gv) << 16) | (uint16_t)(-gu));
-    const __m128i c_bu = _mm_set1_epi32(((int32_t)bu_hi << 16) | (uint16_t)bu_lo);
+    const __m128i cy_8192 = _mm_set1_epi32(ktv_pack_i16x2(cy, 8192));
+    const __m128i c_0_rv = _mm_set1_epi32(ktv_pack_i16x2(0, rv));
+    const __m128i c_ngugv = _mm_set1_epi32(ktv_pack_i16x2(-gu, -gv));
+    const __m128i c_bu = _mm_set1_epi32(ktv_pack_i16x2(bu_lo, bu_hi));
     const __m128i a16 = _mm_set1_epi16(255);
 
     int64_t x = 0;
@@ -1342,9 +1341,8 @@ int32_t ktv_rgba8_to_bgra(
     int64_t dst_stride) {
     if (width <= 0 || height <= 0 || width > 16384 || height > 16384 || !src.data || !dst.data) return -1;
     int64_t row_bytes = width * 4;
-    if (src_stride < row_bytes || dst_stride < row_bytes) return -1;
-    if ((height - 1) * src_stride + row_bytes > src.len) return -1;
-    if ((height - 1) * dst_stride + row_bytes > dst.len) return -1;
+    if (!ktv_plane_bounds_ok(src.len, 0, src_stride, row_bytes, height)) return -1;
+    if (!ktv_plane_bounds_ok(dst.len, 0, dst_stride, row_bytes, height)) return -1;
     int32_t caps = ktv_simd_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {

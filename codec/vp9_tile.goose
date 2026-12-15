@@ -6,26 +6,6 @@ namespace kometa_video;
 
 extern fn ktv_vp9_fill_i32(dst: i32[:], val: i32) = "ktv_vp9_fill_i32";
 
-extern fn ktv_vp9_decode_coefs(
-    bd_st:       u32[:],
-    src:         const u8[:],
-    full_coef:   const u8[:],
-    dqcoeff:     i32[:],
-    tok_cache:   u8[:],
-    scan_tbl:    const i16[:],
-    nb_tbl:      const i16[:],
-    band_tbl:    const u8[:],
-    counts_coef: i32[:],
-    counts_eob:  i32[:],
-    update_cnt:  i32,
-    tx_size:     i32,
-    pl:          i32,
-    rf:          i32,
-    dq_dc:       i32,
-    dq_ac:       i32,
-    bd:          i32,
-    ctx_in:      i64,
-) -> i32 = "ktv_vp9_decode_coefs";
 extern fn ktv_vp9_mt_predict_inter_ref(
     id:         i64,
     plane:      i64,
@@ -45,37 +25,6 @@ extern fn ktv_vp9_mt_predict_inter_ref(
     avg:        i32,
     bd:         i32,
 ) = "ktv_vp9_mt_predict_inter_ref";
-
-extern fn ktv_vp9_recon_inter_plane(
-    bd_st:       u32[:],
-    src:         const u8[:],
-    full_coef:   const u8[:],
-    dqcoeff:     i32[:],
-    tok_cache:   u8[:],
-    scan_tbl:    const i16[:],
-    nb_tbl:      const i16[:],
-    band_tbl:    const u8[:],
-    counts_coef: i32[:],
-    counts_eob:  i32[:],
-    update_cnt:  i32,
-    above_ctx:   u8[:],
-    ao_base:     i64,
-    left_ctx:    u8[:],
-    lo_base:     i64,
-    plane_dst:   u16[:],
-    plane_base:  i64,
-    dst_stride:  i64,
-    x0_base:     i64,
-    y0_base:     i64,
-    mw:          i64,
-    mh:          i64,
-    tx_size:     i32,
-    lossless:    i32,
-    pl:          i32,
-    dq_dc:       i32,
-    dq_ac:       i32,
-    bd:          i32,
-) -> i32 = "ktv_vp9_recon_inter_plane";
 
 extern fn ktv_vp9_build_inter_sb_unscaled(
     mt_ctx_id:  i64,
@@ -508,76 +457,6 @@ fn vp9_decode_coefs_tail(
     }
 }
 
-fn vp9_scan_table(tx_size: i32, tx_type: i32) -> const i16[:] {
-    if tx_size == VP9_TX_4X4 {
-        if tx_type == VP9_ADST_DCT { return VP9_SCAN_4X4_ROW[..]; }
-        if tx_type == VP9_DCT_ADST { return VP9_SCAN_4X4_COL[..]; }
-        return VP9_SCAN_4X4_DEF[..];
-    }
-    if tx_size == VP9_TX_8X8 {
-        if tx_type == VP9_ADST_DCT { return VP9_SCAN_8X8_ROW[..]; }
-        if tx_type == VP9_DCT_ADST { return VP9_SCAN_8X8_COL[..]; }
-        return VP9_SCAN_8X8_DEF[..];
-    }
-    if tx_size == VP9_TX_16X16 {
-        if tx_type == VP9_ADST_DCT { return VP9_SCAN_16X16_ROW[..]; }
-        if tx_type == VP9_DCT_ADST { return VP9_SCAN_16X16_COL[..]; }
-        return VP9_SCAN_16X16_DEF[..];
-    }
-    return VP9_SCAN_32X32_DEF[..];
-}
-
-fn vp9_nb_table(tx_size: i32, tx_type: i32) -> const i16[:] {
-    if tx_size == VP9_TX_4X4 {
-        if tx_type == VP9_ADST_DCT { return VP9_NB_4X4_ROW[..]; }
-        if tx_type == VP9_DCT_ADST { return VP9_NB_4X4_COL[..]; }
-        return VP9_NB_4X4_DEF[..];
-    }
-    if tx_size == VP9_TX_8X8 {
-        if tx_type == VP9_ADST_DCT { return VP9_NB_8X8_ROW[..]; }
-        if tx_type == VP9_DCT_ADST { return VP9_NB_8X8_COL[..]; }
-        return VP9_NB_8X8_DEF[..];
-    }
-    if tx_size == VP9_TX_16X16 {
-        if tx_type == VP9_ADST_DCT { return VP9_NB_16X16_ROW[..]; }
-        if tx_type == VP9_DCT_ADST { return VP9_NB_16X16_COL[..]; }
-        return VP9_NB_16X16_DEF[..];
-    }
-    return VP9_NB_32X32_DEF[..];
-}
-
-fn vp9_decode_coefs_simd(
-    w:             Vp9TileWork&,
-    counts:        Vp9FrameCounts&,
-    update_counts: bool,
-    plane:         i64,
-    tx_size:       i32,
-    tx_type:       i32,
-    is_inter:      bool,
-    dq_dc:         i32,
-    dq_ac:         i32,
-    bd:            i32,
-    ctx_in:        i64,
-    d:             Vp8BoolDecoder&,
-    src:           const u8[:],
-) -> i32 {
-    var st: u32[8] = [0; 8];
-    bd_pack_u32(d, st[..]);
-    let scan = vp9_scan_table(tx_size, tx_type);
-    let nb = vp9_nb_table(tx_size, tx_type);
-    let band: const u8[:] = if tx_size == VP9_TX_4X4 { VP9_COEFBAND_4X4[..] } else { VP9_COEFBAND_8X8PLUS[..] };
-    let pl:   i32         = if plane > 0 { 1 } else { 0 };
-    let rf:   i32         = if is_inter { 1 } else { 0 };
-    let uc:   i32         = if update_counts { 1 } else { 0 };
-    let eob = ktv_vp9_decode_coefs(
-        st[..], src, w.full_coef[..], w.dqcoeff[..], w.tok_cache[..], scan, nb, band,
-        counts.coef[..], counts.eob_branch[..], uc, tx_size, pl, rf, dq_dc, dq_ac, bd,
-        ctx_in,
-    );
-    bd_unpack_u32(d, st[..]);
-    return eob;
-}
-
 fn vp9_decode_coefs(
     w:             Vp9TileWork&,
     counts:        Vp9FrameCounts&,
@@ -593,12 +472,6 @@ fn vp9_decode_coefs(
     d:             Vp8BoolDecoder&,
     src:           const u8[:],
 ) -> i32 {
-    if simd_enabled() {
-        return vp9_decode_coefs_simd(
-            w, counts, update_counts, plane, tx_size, tx_type, is_inter, dq_dc, dq_ac, bd,
-            ctx_in, d, src,
-        );
-    }
     let max_eob:  i64 = 16 << (tx_size << 1);
     let pl:       i64 = if plane > 0 { 1 } else { 0 };
     let rf:       i64 = if is_inter { 1 } else { 0 };
@@ -1145,97 +1018,6 @@ fn vp9_recon_intra_sb(
     }
 }
 
-fn vp9_recon_inter_plane_slice(
-    w:         Vp9TileWork&,
-    plane:     i64,
-    pb:        i64,
-    stride:    i64,
-    x0_base:   i64,
-    y0_base:   i64,
-    mw:        i64,
-    mh:        i64,
-    ao_base:   i64,
-    lo_base:   i64,
-    tx:        i32,
-    ll:        i32,
-    pl:        i32,
-    dq_dc:     i32,
-    dq_ac:     i32,
-    uc:        i32,
-    bd:        i32,
-    st:        u32[:],
-    src:       const u8[:],
-    scan:      const i16[:],
-    nb:        const i16[:],
-    band:      const u8[:],
-    counts_cf: i32[:],
-    counts_eb: i32[:],
-) -> i32 {
-    if plane == 0 {
-        return ktv_vp9_recon_inter_plane(
-            st, src, w.full_coef[..], w.dqcoeff[..], w.tok_cache[..], scan, nb, band, counts_cf,
-            counts_eb, uc, w.above_ctx[..], ao_base, w.left_ctx[..], lo_base, w.pool_y[..], pb,
-            stride, x0_base, y0_base, mw, mh, tx, ll, pl, dq_dc, dq_ac, bd,
-        );
-    }
-    if plane == 1 {
-        return ktv_vp9_recon_inter_plane(
-            st, src, w.full_coef[..], w.dqcoeff[..], w.tok_cache[..], scan, nb, band, counts_cf,
-            counts_eb, uc, w.above_ctx[..], ao_base, w.left_ctx[..], lo_base, w.pool_u[..], pb,
-            stride, x0_base, y0_base, mw, mh, tx, ll, pl, dq_dc, dq_ac, bd,
-        );
-    }
-    return ktv_vp9_recon_inter_plane(
-        st, src, w.full_coef[..], w.dqcoeff[..], w.tok_cache[..], scan, nb, band, counts_cf,
-        counts_eb, uc, w.above_ctx[..], ao_base, w.left_ctx[..], lo_base, w.pool_v[..], pb,
-        stride, x0_base, y0_base, mw, mh, tx, ll, pl, dq_dc, dq_ac, bd,
-    );
-}
-
-fn vp9_recon_inter_plane_fast(
-    w:            Vp9TileWork&,
-    cur_s:        i64,
-    hdr:          const Vp9FrameHeader&,
-    counts:       Vp9FrameCounts&,
-    ctx:          const Vp9MiContext&,
-    mi:           const Vp9ModeInfo&,
-    plane:        i64,
-    ssx:          i32,
-    ssy:          i32,
-    tx:           i32,
-    mw:           i64,
-    mh:           i64,
-    stride:       i64,
-    x0_base:      i64,
-    y0_base:      i64,
-    aligned_cols: i64,
-    d:            Vp8BoolDecoder&,
-    src:          const u8[:],
-) -> i32 {
-    var st: u32[8] = [0; 8];
-    bd_pack_u32(d, st[..]);
-    let scan = vp9_scan_table(tx, VP9_DCT_DCT);
-    let nb = vp9_nb_table(tx, VP9_DCT_DCT);
-    let band: const u8[:] = if tx == VP9_TX_4X4 { VP9_COEFBAND_4X4[..] } else { VP9_COEFBAND_8X8PLUS[..] };
-    let ao_base = vp9_ctx_off_above(plane, aligned_cols, ctx.mi_col, ssx, 0);
-    let lo_base = vp9_ctx_off_left(plane, ctx.mi_row, ssy, 0);
-    let si: i64 = mi.segment_id * 2;
-    let dq_dc = if plane == 0 { hdr.y_dequant[si] } else { hdr.uv_dequant[si] };
-    let dq_ac = if plane == 0 { hdr.y_dequant[si + 1] } else { hdr.uv_dequant[si + 1] };
-    let pl: i32 = if plane > 0 { 1 } else { 0 };
-    let uc: i32 = if !hdr.frame_parallel_decoding { 1 } else { 0 };
-    let ll: i32 = if hdr.lossless { 1 } else { 0 };
-    let cap = if plane == 0 { w.y_slot_cap } else { w.uv_slot_cap };
-    let pb = vp9_slot_base(w, cur_s, cap);
-    let tot = vp9_recon_inter_plane_slice(
-        w, plane, pb, stride, x0_base, y0_base, mw, mh, ao_base, lo_base, tx, ll, pl, dq_dc,
-        dq_ac, uc, hdr.bit_depth, st[..], src, scan, nb, band, counts.coef[..],
-        counts.eob_branch[..],
-    );
-    bd_unpack_u32(d, st[..]);
-    return tot;
-}
-
 fn vp9_recon_inter_plane(
     w:            Vp9TileWork&,
     cur_s:        i64,
@@ -1255,13 +1037,7 @@ fn vp9_recon_inter_plane(
     let stride = vp9_slot_stride(w, cur_s, plane);
     let x0_base: i64 = (ctx.mi_col * 8) >> ssx;
     let y0_base: i64 = (ctx.mi_row * 8) >> ssy;
-    if simd_enabled() {
-        return vp9_recon_inter_plane_fast(
-            w, cur_s, hdr, counts, ctx, mi, plane, ssx, ssy, tx, mw, mh, stride, x0_base,
-            y0_base, aligned_cols, d, src,
-        );
-    }
-    let step: i64 = 1 << tx;
+    let step:    i64 = 1 << tx;
     var tot: i32 = 0;
     var r:   i64 = 0;
     while r < mh {

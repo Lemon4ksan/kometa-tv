@@ -22,7 +22,10 @@ static inline uint8_t h264_avg2_u8(uint8_t a, uint8_t b) {
     return (uint8_t)(((int32_t)a + (int32_t)b + 1) >> 1);
 }
 
-static inline int64_t h264_clamp_coord(int64_t v, int64_t limit) {
+static inline int64_t h264_clamp_coord_add(int64_t base, int64_t delta, int64_t limit) {
+    if (delta >= 0 && base > limit - delta) return limit - 1;
+    if (delta < 0 && base < -delta) return 0;
+    int64_t v = base + delta;
     if (v < 0) return 0;
     if (v >= limit) return limit - 1;
     return v;
@@ -320,9 +323,10 @@ void ktv_h264_mc_luma(
     ktv_bytes_rw dst, int64_t dst_off, int64_t dst_str,
     ktv_bytes_ro ref_plane, int64_t ref_w, int64_t ref_h, int64_t ref_str,
     int64_t ix, int64_t iy, int64_t dx, int64_t dy, int64_t w, int64_t h) {
-    if (w < 4 || w > 16 || h < 4 || h > 16) return;
-    if (dst_off < 0 || dst_str < w || dst_off + (h - 1) * dst_str + w > dst.len) return;
-    if (ref_w <= 0 || ref_h <= 0 || ref_str < ref_w || (ref_h - 1) * ref_str + ref_w > ref_plane.len) return;
+    if (!dst.data || !ref_plane.data) return;
+    if (w < 4 || w > 16 || h < 4 || h > 16 || dx < 0 || dx > 3 || dy < 0 || dy > 3) return;
+    if (!ktv_plane_bounds_ok(dst.len, dst_off, dst_str, w, h)) return;
+    if (!ktv_plane_bounds_ok(ref_plane.len, 0, ref_str, ref_w, ref_h)) return;
 
     uint8_t patch[21 * 21];
     const uint8_t *src = NULL;
@@ -332,18 +336,18 @@ void ktv_h264_mc_luma(
     int64_t pad_t = (dy != 0) ? 2 : 0;
     int64_t pad_b = (dy != 0) ? 3 : 0;
 
-    if (ix >= pad_l && iy >= pad_t && ix + w + pad_r <= ref_w && iy + h + pad_b <= ref_h) {
+    if (ix >= pad_l && iy >= pad_t && w + pad_r <= ref_w - ix && h + pad_b <= ref_h - iy) {
         src = ref_plane.data + iy * ref_str + ix;
         s_str = ref_str;
     } else {
         int64_t pw = w + 5;
         int64_t ph = h + 5;
         for (int64_t pr = 0; pr < ph; pr++) {
-            int64_t sy = h264_clamp_coord(iy + pr - 2, ref_h);
+            int64_t sy = h264_clamp_coord_add(iy, pr - 2, ref_h);
             const uint8_t *srow = ref_plane.data + sy * ref_str;
             uint8_t *prow = patch + pr * pw;
             for (int64_t pc = 0; pc < pw; pc++) {
-                prow[pc] = srow[h264_clamp_coord(ix + pc - 2, ref_w)];
+                prow[pc] = srow[h264_clamp_coord_add(ix, pc - 2, ref_w)];
             }
         }
         src = patch + 2 * pw + 2;
@@ -467,13 +471,14 @@ void ktv_h264_mc_chroma(
     ktv_bytes_rw dst, int64_t dst_off, int64_t dst_str,
     ktv_bytes_ro ref_plane, int64_t ref_w, int64_t ref_h, int64_t ref_str,
     int64_t ix, int64_t iy, int32_t dx, int32_t dy, int64_t w, int64_t h) {
-    if (w < 1 || w > 8 || h < 1 || h > 8) return;
-    if (dst_off < 0 || dst_str < w || dst_off + (h - 1) * dst_str + w > dst.len) return;
-    if (ref_w <= 0 || ref_h <= 0 || ref_str < ref_w || (ref_h - 1) * ref_str + ref_w > ref_plane.len) return;
+    if (!dst.data || !ref_plane.data) return;
+    if (w < 1 || w > 8 || h < 1 || h > 8 || dx < 0 || dx > 7 || dy < 0 || dy > 7) return;
+    if (!ktv_plane_bounds_ok(dst.len, dst_off, dst_str, w, h)) return;
+    if (!ktv_plane_bounds_ok(ref_plane.len, 0, ref_str, ref_w, ref_h)) return;
 
-    int64_t need_x = ix + w + (dx != 0 ? 1 : 0);
-    int64_t need_y = iy + h + (dy != 0 ? 1 : 0);
-    if (ix >= 0 && iy >= 0 && need_x <= ref_w && need_y <= ref_h) {
+    int64_t pad_x = (dx != 0) ? 1 : 0;
+    int64_t pad_y = (dy != 0) ? 1 : 0;
+    if (ix >= 0 && iy >= 0 && w + pad_x <= ref_w - ix && h + pad_y <= ref_h - iy) {
         uint8_t *d = dst.data + dst_off;
         const uint8_t *s = ref_plane.data + iy * ref_str + ix;
         if (dx == 0 && dy == 0) {
@@ -495,14 +500,14 @@ void ktv_h264_mc_chroma(
     int32_t w01 = (8 - dx) * dy;
     int32_t w11 = dx * dy;
     for (int64_t r = 0; r < h; r++) {
-        int64_t ry0 = h264_clamp_coord(iy + r, ref_h);
-        int64_t ry1 = h264_clamp_coord(iy + r + 1, ref_h);
+        int64_t ry0 = h264_clamp_coord_add(iy, r, ref_h);
+        int64_t ry1 = h264_clamp_coord_add(iy, r + 1, ref_h);
         const uint8_t *r0 = ref_plane.data + ry0 * ref_str;
         const uint8_t *r1 = ref_plane.data + ry1 * ref_str;
         uint8_t *d = dst.data + dst_off + r * dst_str;
         for (int64_t c = 0; c < w; c++) {
-            int64_t x0 = h264_clamp_coord(ix + c, ref_w);
-            int64_t x1 = h264_clamp_coord(ix + c + 1, ref_w);
+            int64_t x0 = h264_clamp_coord_add(ix, c, ref_w);
+            int64_t x1 = h264_clamp_coord_add(ix, c + 1, ref_w);
             d[c] = (uint8_t)((w00 * r0[x0] + w10 * r0[x1] + w01 * r1[x0] + w11 * r1[x1] + 32) >> 6);
         }
     }
@@ -511,8 +516,9 @@ void ktv_h264_mc_chroma(
 void ktv_h264_blend_bi_unweighted(
     ktv_bytes_rw dst, int64_t d_off, int64_t d_str,
     ktv_bytes_ro s0, ktv_bytes_ro s1, int64_t w, int64_t h) {
-    if (w < 1 || h < 1 || d_off < 0 || d_str < w || d_off + (h - 1) * d_str + w > dst.len) return;
-    if (h * w > s0.len || h * w > s1.len) return;
+    if (!dst.data || !s0.data || !s1.data) return;
+    if (!ktv_plane_bounds_ok(dst.len, d_off, d_str, w, h)) return;
+    if (!ktv_plane_bounds_ok(s0.len, 0, w, w, h) || !ktv_plane_bounds_ok(s1.len, 0, w, w, h)) return;
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
     if ((w == 4 || w == 8 || w == 16) && ktv_simd_is_enabled()) {
@@ -584,9 +590,9 @@ void ktv_h264_blend_bi_weighted(
     ktv_bytes_rw dst, int64_t d_off, int64_t d_str,
     ktv_bytes_ro s0, ktv_bytes_ro s1, int64_t w, int64_t h,
     int32_t log_wd, int32_t w0, int32_t o0, int32_t w1, int32_t o1) {
-    if (w < 1 || h < 1 || log_wd < 0 || log_wd > 7) return;
-    if (d_off < 0 || d_str < w || d_off + (h - 1) * d_str + w > dst.len) return;
-    if (h * w > s0.len || h * w > s1.len) return;
+    if (!dst.data || !s0.data || !s1.data || log_wd < 0 || log_wd > 7) return;
+    if (!ktv_plane_bounds_ok(dst.len, d_off, d_str, w, h)) return;
+    if (!ktv_plane_bounds_ok(s0.len, 0, w, w, h) || !ktv_plane_bounds_ok(s1.len, 0, w, w, h)) return;
 
     int32_t bias = 1 << (uint32_t)log_wd;
     int32_t sh_amt = log_wd + 1;
@@ -613,8 +619,8 @@ void ktv_h264_blend_bi_weighted(
 void ktv_h264_weight_plane_inplace(
     ktv_bytes_rw plane, int64_t off, int64_t str, int64_t w, int64_t h,
     int32_t log_wd, int32_t wt, int32_t bias_off) {
-    if (w < 1 || h < 1 || log_wd < 0 || log_wd > 7) return;
-    if (off < 0 || str < w || off + (h - 1) * str + w > plane.len) return;
+    if (!plane.data || log_wd < 0 || log_wd > 7) return;
+    if (!ktv_plane_bounds_ok(plane.len, off, str, w, h)) return;
     int32_t bias = (log_wd >= 1) ? (1 << (uint32_t)(log_wd - 1)) : 0;
 
     for (int64_t r = 0; r < h; r++) {
@@ -712,7 +718,8 @@ H264_TARGET_SSE2 static void h264_idct4x4_add_sse2(uint8_t *dst, int64_t stride,
 #endif
 
 void ktv_h264_idct4x4_add_inplace(ktv_bytes_rw plane, int64_t off, int64_t stride, ktv_i32_ro c) {
-    if (c.len < 16 || stride < 4 || off < 0 || off + 3 * stride + 4 > plane.len) return;
+    if (!plane.data || !c.data || c.len < 16) return;
+    if (!ktv_plane_bounds_ok(plane.len, off, stride, 4, 4)) return;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
     if (ktv_simd_is_enabled()) {
         h264_idct4x4_add_sse2(plane.data + off, stride, c.data);
@@ -852,7 +859,8 @@ H264_TARGET_AVX2 static void h264_idct8x8_add_avx2(uint8_t *dst, int64_t stride,
 #endif
 
 void ktv_h264_idct8x8_add_inplace(ktv_bytes_rw plane, int64_t off, int64_t stride, ktv_i32_ro c) {
-    if (c.len < 64 || stride < 8 || off < 0 || off + 7 * stride + 8 > plane.len) return;
+    if (!plane.data || !c.data || c.len < 64) return;
+    if (!ktv_plane_bounds_ok(plane.len, off, stride, 8, 8)) return;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         h264_idct8x8_add_avx2(plane.data + off, stride, c.data);
@@ -896,7 +904,7 @@ static inline void h264_deblock_normal_tap(
         *q1_u = h264_clamp_u8(q1 + dq1);
         tc += 1;
     }
-    int32_t delta = h264_iclip((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tc, tc);
+    int32_t delta = h264_iclip(((q0 - p0) * 4 + (p1 - q1) + 4) >> 3, -tc, tc);
     *p0_u = h264_clamp_u8(p0 + delta);
     *q0_u = h264_clamp_u8(q0 - delta);
 }
@@ -993,9 +1001,12 @@ void ktv_h264_deblock_h_luma_normal_span(
     ktv_bytes_ro rm3, ktv_bytes_rw rm2, ktv_bytes_rw rm1,
     ktv_bytes_rw r0, ktv_bytes_rw rp1, ktv_bytes_ro rp2,
     int64_t start, int64_t len, int32_t alpha, int32_t beta, int32_t tc0) {
+    if (!rm3.data || !rm2.data || !rm1.data || !r0.data || !rp1.data || !rp2.data) return;
     if (alpha <= 0 || beta <= 0 || start < 0 || len < 1) return;
+    if (!ktv_span_bounds_ok(rm3.len, start, len) || !ktv_span_bounds_ok(rm2.len, start, len) ||
+        !ktv_span_bounds_ok(rm1.len, start, len) || !ktv_span_bounds_ok(r0.len, start, len) ||
+        !ktv_span_bounds_ok(rp1.len, start, len) || !ktv_span_bounds_ok(rp2.len, start, len)) return;
     int64_t end = start + len;
-    if (end > rm3.len || end > rm2.len || end > rm1.len || end > r0.len || end > rp1.len || end > rp2.len) return;
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
     if (len == 16 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
@@ -1017,10 +1028,14 @@ void ktv_h264_deblock_h_luma_strong_span(
     ktv_bytes_ro rm4, ktv_bytes_rw rm3, ktv_bytes_rw rm2, ktv_bytes_rw rm1,
     ktv_bytes_rw r0, ktv_bytes_rw rp1, ktv_bytes_rw rp2, ktv_bytes_ro rp3,
     int64_t start, int64_t len, int32_t alpha, int32_t beta) {
+    if (!rm4.data || !rm3.data || !rm2.data || !rm1.data ||
+        !r0.data || !rp1.data || !rp2.data || !rp3.data) return;
     if (alpha <= 0 || beta <= 0 || start < 0 || len < 1) return;
+    if (!ktv_span_bounds_ok(rm4.len, start, len) || !ktv_span_bounds_ok(rm3.len, start, len) ||
+        !ktv_span_bounds_ok(rm2.len, start, len) || !ktv_span_bounds_ok(rm1.len, start, len) ||
+        !ktv_span_bounds_ok(r0.len, start, len) || !ktv_span_bounds_ok(rp1.len, start, len) ||
+        !ktv_span_bounds_ok(rp2.len, start, len) || !ktv_span_bounds_ok(rp3.len, start, len)) return;
     int64_t end = start + len;
-    if (end > rm4.len || end > rm3.len || end > rm2.len || end > rm1.len ||
-        end > r0.len || end > rp1.len || end > rp2.len || end > rp3.len) return;
 
     for (int64_t x = start; x < end; x++) {
         h264_deblock_strong_tap(rm4.data[x], &rm3.data[x], &rm2.data[x], &rm1.data[x],
@@ -1032,9 +1047,9 @@ void ktv_h264_deblock_h_luma_strong_span(
 void ktv_h264_deblock_v_luma_normal(
     ktv_bytes_rw plane, int64_t base, int64_t str, int64_t rows,
     int32_t alpha, int32_t beta, int32_t tc0) {
-    if (alpha <= 0 || beta <= 0 || rows <= 0 || str <= 0) return;
+    if (!plane.data || alpha <= 0 || beta <= 0 || rows <= 0 || str < 6 || base < 3) return;
     int64_t ro = base - 3;
-    if (ro < 0 || ro + (rows - 1) * str + 6 > plane.len) return;
+    if (!ktv_plane_bounds_ok(plane.len, ro, str, 6, rows)) return;
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
     if (rows == 16 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
@@ -1069,9 +1084,9 @@ void ktv_h264_deblock_v_luma_normal(
 void ktv_h264_deblock_v_luma_strong(
     ktv_bytes_rw plane, int64_t base, int64_t str, int64_t rows,
     int32_t alpha, int32_t beta) {
-    if (alpha <= 0 || beta <= 0 || rows <= 0 || str <= 0) return;
+    if (!plane.data || alpha <= 0 || beta <= 0 || rows <= 0 || str < 8 || base < 4) return;
     int64_t ro = base - 4;
-    if (ro < 0 || ro + (rows - 1) * str + 8 > plane.len) return;
+    if (!ktv_plane_bounds_ok(plane.len, ro, str, 8, rows)) return;
     for (int64_t r = 0; r < rows; r++) {
         uint8_t *w = plane.data + ro + r * str;
         h264_deblock_strong_tap(w[0], &w[1], &w[2], &w[3], &w[4], &w[5], &w[6], w[7], alpha, beta);
@@ -1090,7 +1105,7 @@ static inline void h264_deblock_chroma_tap_c(
         *q0_u = (uint8_t)((2 * q1 + q0 + p1 + 2) >> 2);
     } else {
         int32_t tc = tc0 + 1;
-        int32_t delta = h264_iclip((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tc, tc);
+        int32_t delta = h264_iclip(((q0 - p0) * 4 + (p1 - q1) + 4) >> 3, -tc, tc);
         *p0_u = h264_clamp_u8(p0 + delta);
         *q0_u = h264_clamp_u8(q0 - delta);
     }
@@ -1099,9 +1114,11 @@ static inline void h264_deblock_chroma_tap_c(
 void ktv_h264_deblock_h_chroma_span(
     ktv_bytes_ro rm2, ktv_bytes_rw rm1, ktv_bytes_rw r0, ktv_bytes_ro rp1,
     int64_t start, int64_t len, int32_t alpha, int32_t beta, int32_t tc0, int32_t is_strong) {
+    if (!rm2.data || !rm1.data || !r0.data || !rp1.data) return;
     if (alpha <= 0 || beta <= 0 || start < 0 || len < 1) return;
+    if (!ktv_span_bounds_ok(rm2.len, start, len) || !ktv_span_bounds_ok(rm1.len, start, len) ||
+        !ktv_span_bounds_ok(r0.len, start, len) || !ktv_span_bounds_ok(rp1.len, start, len)) return;
     int64_t end = start + len;
-    if (end > rm2.len || end > rm1.len || end > r0.len || end > rp1.len) return;
     for (int64_t x = start; x < end; x++) {
         h264_deblock_chroma_tap_c(rm2.data[x], &rm1.data[x], &r0.data[x], rp1.data[x], alpha, beta, tc0, is_strong);
     }
@@ -1110,9 +1127,9 @@ void ktv_h264_deblock_h_chroma_span(
 void ktv_h264_deblock_v_chroma_rows(
     ktv_bytes_rw plane, int64_t base, int64_t str, int64_t rows,
     int32_t alpha, int32_t beta, int32_t tc0, int32_t is_strong) {
-    if (alpha <= 0 || beta <= 0 || rows <= 0 || str <= 0) return;
+    if (!plane.data || alpha <= 0 || beta <= 0 || rows <= 0 || str < 4 || base < 2) return;
     int64_t ro = base - 2;
-    if (ro < 0 || ro + (rows - 1) * str + 4 > plane.len) return;
+    if (!ktv_plane_bounds_ok(plane.len, ro, str, 4, rows)) return;
     for (int64_t r = 0; r < rows; r++) {
         uint8_t *w = plane.data + ro + r * str;
         h264_deblock_chroma_tap_c(w[0], &w[1], &w[2], w[3], alpha, beta, tc0, is_strong);

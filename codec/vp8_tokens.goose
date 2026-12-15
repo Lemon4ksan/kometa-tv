@@ -3,47 +3,6 @@
 
 namespace kometa_video;
 
-extern fn ktv_vp8_decode_mb_row_tokens(
-    bd_st:       u32[:],
-    src:         const u8[:],
-    mb_flags:    u8[:],
-    dq_tbl:      const i32[:],
-    coeff_probs: const u8[:],
-    left_ctx:    i32[:],
-    above_ctx:   i32[:],
-    row_coeffs:  i16[:],
-    row_eobs:    i32[:],
-    row:         i64,
-    mb_cols:     i64,
-) = "ktv_vp8_decode_mb_row_tokens";
-
-fn bd_pack_u32(d: const Vp8BoolDecoder&, st: u32[:]) {
-    let p = d.pos as! u64;
-    let ov = d.overread_bytes as! u64;
-    st[0] = d.range;
-    st[1] = (d.value & 0xffffffff) as! u32;
-    st[2] = ((d.value >> 32) & 0xffffffff) as! u32;
-    st[3] = d.bit_count as! u32;
-    st[4] = (p & 0xffffffff) as! u32;
-    st[5] = ((p >> 32) & 0xffffffff) as! u32;
-    st[6] = (ov & 0xffffffff) as! u32;
-    st[7] = ((ov >> 32) & 0xffffffff) as! u32;
-}
-
-fn bd_unpack_u32(d: Vp8BoolDecoder&, st: const u32[:]) {
-    let lo_v: u64 = st[1];
-    let hi_v: u64 = st[2];
-    let lo_p: u64 = st[4];
-    let hi_p: u64 = st[5];
-    let lo_o: u64 = st[6];
-    let hi_o: u64 = st[7];
-    d.range = st[0];
-    d.value = lo_v | (hi_v << 32);
-    d.bit_count = st[3] as! i32;
-    d.pos = (lo_p | (hi_p << 32)) as! i64;
-    d.overread_bytes = (lo_o | (hi_o << 32)) as! i64;
-}
-
 struct Vp8DequantTable {
     y1_dc: i32[4],
     y1_ac: i32[4],
@@ -356,27 +315,6 @@ fn vp8_decode_one_mb_tokens(
     mb.has_nonzero = any_nz != 0;
 }
 
-fn vp8_pack_row_dequant(dq: const Vp8DequantTable&, dq_arr: i32[:]) {
-    for s in 4 {
-        dq_arr[s] = dq.y1_dc[s];
-        dq_arr[4 + s] = dq.y1_ac[s];
-        dq_arr[8 + s] = dq.uv_dc[s];
-        dq_arr[12 + s] = dq.uv_ac[s];
-        dq_arr[16 + s] = dq.y2_dc[s];
-        dq_arr[20 + s] = dq.y2_ac[s];
-    }
-}
-
-fn vp8_pack_row_flags(mbs: const Vp8MbInfo[:], cur_base: i64, mb_cols: i64, mb_flags: u8[:]) {
-    for col in mb_cols {
-        let ym = mbs[cur_base + col].y_mode;
-        let has_y2: u8 = if ym != VP8_B_PRED && ym != VP8_SPLITMV { 2 } else { 0 };
-        let sk:     u8 = if mbs[cur_base + col].skip_coeff { 1 } else { 0 };
-        let sid:    u8 = (mbs[cur_base + col].segment_id & 3) as! u8;
-        mb_flags[col] = sk | has_y2 | (sid << 2);
-    }
-}
-
 // Decode all residual tokens for one macroblock row on partition `d`.
 fn vp8_decode_mb_row_tokens(
     d:           Vp8BoolDecoder&,
@@ -395,21 +333,6 @@ fn vp8_decode_mb_row_tokens(
     guard mb_cols > 0 && row >= 0 else { return; }
     let cur_base = (row + 1) * mbi_stride + 1;
     guard cur_base + mb_cols <= mbs.len else { return; }
-    if simd_enabled() && mb_cols <= 512 {
-        var mb_flags: u8[512] = [0; 512];
-        var dq_arr:   i32[24] = [0; 24];
-        var st:       u32[8]  = [0; 8];
-        vp8_pack_row_dequant(dq, dq_arr[..]);
-        vp8_pack_row_flags(mbs, cur_base, mb_cols, mb_flags[..]);
-        bd_pack_u32(d, st[..]);
-        ktv_vp8_decode_mb_row_tokens(
-            st[..], src, mb_flags[..], dq_arr[..], coeff_probs, left_ctx, above_ctx, row_coeffs,
-            row_eobs, row, mb_cols,
-        );
-        bd_unpack_u32(d, st[..]);
-        for col in mb_cols { mbs[cur_base + col].has_nonzero = (mb_flags[col] & 0x80) != 0; }
-        return;
-    }
     vp8_clear_token_row(left_ctx, above_ctx, row_coeffs, row_eobs, row, mb_cols);
     for col in mb_cols {
         vp8_decode_one_mb_tokens(
