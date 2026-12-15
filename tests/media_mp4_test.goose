@@ -872,9 +872,9 @@ fn make_mdhd_lang(out: u8[>..]&, ts: u32, dur: u32, c0: u8, c1: u8, c2: u8) {
     push_be32(b, 0);
     push_be32(b, ts);
     push_be32(b, dur);
-    let p0: u16 = (c0 - 0x60) as! u16;
-    let p1: u16 = (c1 - 0x60) as! u16;
-    let p2: u16 = (c2 - 0x60) as! u16;
+    let p0: u16 = c0 - 0x60;
+    let p1: u16 = c1 - 0x60;
+    let p2: u16 = c2 - 0x60;
     push_be16(b, (p0 << 10) | (p1 << 5) | p2);
     push_be16(b, 0);
     push_box(out, "mdhd", b[..]);
