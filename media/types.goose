@@ -147,3 +147,44 @@ fn ticks_to_us(ticks: u64, num: u32, den: u32) -> i64 {
     };
     return (whole_s * n64 * 1000000 + rem_scaled) as! i64;
 }
+
+const MEDIA_MAX_CHAPTERS: i32 = 64;
+
+// Parsed container chapter marker with start timestamp and UTF-8 title.
+struct MediaChapter {
+    start_us:  i64    = 0,
+    title_len: i32    = 0,
+    title:     u8[96] = [0; 96],
+}
+
+// Returns the valid UTF-8 title bytes stored on `ch`.
+fn chapter_title(ch: const MediaChapter&) -> const u8[:] {
+    guard ch.title_len > 0 && ch.title_len <= 96 else { return ch.title[0..0]; }
+    return ch.title[0..ch.title_len];
+}
+
+// Copies up to 96 UTF-8 bytes from `raw` into `ch.title`.
+fn media_set_chapter_title(ch: MediaChapter&, raw: const u8[:]) {
+    var n = raw.len;
+    if n > 96 { n = 96; }
+    ch.title_len = n as! i32;
+    for i in n {
+        ch.title[i] = raw[i];
+    }
+}
+
+// Sorts chapters ascending by `start_us` in place.
+fn media_sort_chapters(chapters: MediaChapter[>..]&) {
+    let n = chapters.len;
+    var i: i64 = 1;
+    while i < n {
+        let key = chapters[i];
+        var j = i - 1;
+        while j >= 0 && chapters[j].start_us > key.start_us {
+            chapters[j + 1] = chapters[j];
+            j -= 1;
+        }
+        chapters[j + 1] = key;
+        i += 1;
+    }
+}

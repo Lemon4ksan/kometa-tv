@@ -61,6 +61,11 @@ const ID_CUE_TIME:          u32 = 0xB3;
 const ID_CUE_TRACK_POS:     u32 = 0xB7;
 const ID_CUE_TRACK:         u32 = 0xF7;
 const ID_CUE_CLUSTER_POS:   u32 = 0xF1;
+const ID_EDITION_ENTRY:     u32 = 0x45B9;
+const ID_CHAPTER_ATOM:      u32 = 0xB6;
+const ID_CHAPTER_TIME_S:    u32 = 0x91;
+const ID_CHAPTER_DISPLAY:   u32 = 0x80;
+const ID_CHAP_STRING:       u32 = 0x85;
 
 enum WebmDocType {
     Unknown,
@@ -149,6 +154,9 @@ struct WebmInfo {
     cues_seek_off:        i64                   = -1,
     info_seek_off:        i64                   = -1,
     tracks_seek_off:      i64                   = -1,
+    chapters_off:         i64                   = -1,
+    chapters_len:         i64                   = 0,
+    chapters_seek_off:    i64                   = -1,
 }
 
 // Parsed WebM CuePoint entry mapping presentation time to a Segment Cluster offset.
@@ -160,6 +168,7 @@ struct WebmCuePoint {
 // Streaming cursor yielding video packets sequentially across WebM Clusters.
 struct WebmVideoCursor {
     info:             WebmInfo,
+    target_track:     u64      = 0,
     cluster_pos:      i64      = -1,
     cluster_end:      i64      = -1,
     cluster_unknown:  bool     = false,
@@ -662,6 +671,7 @@ fn webm_record_seek_off(seek_id: u64, abs_off: i64, info: WebmInfo&) {
     if seek_id == ID_CUES && info.cues_seek_off < 0 { info.cues_seek_off = abs_off; }
     else if seek_id == ID_INFO && info.info_seek_off < 0 { info.info_seek_off = abs_off; }
     else if seek_id == ID_TRACKS && info.tracks_seek_off < 0 { info.tracks_seek_off = abs_off; }
+    else if seek_id == ID_CHAPTERS && info.chapters_seek_off < 0 { info.chapters_seek_off = abs_off; }
 }
 
 fn webm_parse_seek_entry(src: const u8[:], seek_el: EbmlElement, info: WebmInfo&) -> bool {
@@ -705,6 +715,11 @@ fn webm_scan_opt_box(src: const u8[:], child: EbmlElement, info: WebmInfo&) -> b
         guard webm_parse_seek_head(src, child, info) else { return true, DemuxStatus.InvalidHeader; }
         return false, DemuxStatus.Ok;
     }
+    if child.id == ID_CHAPTERS {
+        info.chapters_off = child.payload_start;
+        info.chapters_len = child.payload_end - child.payload_start;
+        return false, DemuxStatus.Ok;
+    }
     info.cues_off = child.payload_start;
     info.cues_len = child.payload_end - child.payload_start;
     return false, DemuxStatus.Ok;
@@ -725,7 +740,7 @@ fn webm_scan_segment_child(
         if info.video.found { return true, DemuxStatus.Ok; }
     }
     if child.unknown_size || decl_end > scan_end { return true, DemuxStatus.Ok; }
-    if child.id == ID_SEEK_HEAD || child.id == ID_CUES {
+    if child.id == ID_SEEK_HEAD || child.id == ID_CUES || child.id == ID_CHAPTERS {
         return webm_scan_opt_box(src, child, info);
     }
     return false, DemuxStatus.Ok;
@@ -918,10 +933,10 @@ fn webm_parse_cues(
     return true;
 }
 
-// Opens a WebM cluster cursor at the first cluster after the parsed header.
-fn webm_open_video(src: const u8[:]) -> WebmVideoCursor, DemuxStatus {
+// Opens a WebM cluster cursor for a specific `track_number` (`0` = default video track).
+fn webm_open_track(src: const u8[:], track_number: u64) -> WebmVideoCursor, DemuxStatus {
     let info, st = webm_parse_header(src);
-    var cur = WebmVideoCursor { info: info, .. };
+    var cur = WebmVideoCursor { info: info, target_track: track_number, .. };
     guard st.ok() else { return cur, st; }
     if info.first_cluster_offset >= 0 {
         cur.cluster_pos = info.first_cluster_offset;
@@ -929,6 +944,11 @@ fn webm_open_video(src: const u8[:]) -> WebmVideoCursor, DemuxStatus {
         cur.cluster_pos = info.scan_pos;
     }
     return cur, DemuxStatus.Ok;
+}
+
+// Opens a WebM cluster cursor at the first cluster after the parsed header.
+fn webm_open_video(src: const u8[:]) -> WebmVideoCursor, DemuxStatus {
+    return webm_open_track(src, 0);
 }
 
 fn webm_shift_off(off: i64&, drop: i64) {
@@ -982,9 +1002,14 @@ fn rebase(cur: WebmVideoCursor&, drop: i64) {
     webm_shift_off(cur.info.cues_seek_off, drop);
     webm_shift_off(cur.info.info_seek_off, drop);
     webm_shift_off(cur.info.tracks_seek_off, drop);
+    webm_shift_off(cur.info.chapters_seek_off, drop);
     if cur.info.cues_off >= 0 {
         if cur.info.cues_off < drop { cur.info.cues_len = 0; }
         webm_shift_off(cur.info.cues_off, drop);
+    }
+    if cur.info.chapters_off >= 0 {
+        if cur.info.chapters_off < drop { cur.info.chapters_len = 0; }
+        webm_shift_off(cur.info.chapters_off, drop);
     }
     webm_rebase_priv(cur.info.video.codec_private_off, cur.info.video.codec_private_len, drop);
     webm_rebase_extra_tracks(cur.info, drop);
@@ -1178,6 +1203,15 @@ fn webm_init_laced_block(
     return pkt, true, DemuxStatus.Ok;
 }
 
+fn webm_cursor_track_num(cur: const WebmVideoCursor&) -> u64 {
+    return if cur.target_track > 0 { cur.target_track } else { cur.info.video.track_number };
+}
+
+fn webm_cursor_def_dur_ns(cur: const WebmVideoCursor&) -> u64 {
+    if cur.target_track > 0 && cur.target_track != cur.info.video.track_number { return 0; }
+    return cur.info.video.default_duration_ns;
+}
+
 fn webm_parse_block_slice(
     cur:       WebmVideoCursor&,
     src:       const u8[:],
@@ -1193,7 +1227,7 @@ fn webm_parse_block_slice(
     guard rel_pos >= 0 && b_end <= src.len && rel_pos <= b_end - 3 else {
         return pkt, false, DemuxStatus.Corrupted;
     }
-    if tr_num != cur.info.video.track_number { return pkt, false, DemuxStatus.Ok; }
+    if tr_num != webm_cursor_track_num(cur) { return pkt, false, DemuxStatus.Ok; }
 
     let hi_rel:  u16 = src[rel_pos];
     let lo_rel:  u16 = src[rel_pos + 1];
@@ -1244,7 +1278,7 @@ fn webm_handle_block_group(
         pos = el.payload_end;
     }
     guard has_block else { return VideoPacket { .. }, false, DemuxStatus.Ok; }
-    let def_dur: i64 = (cur.info.video.default_duration_ns / 1000) as! i64;
+    let def_dur: i64 = (webm_cursor_def_dur_ns(cur) / 1000) as! i64;
     let dur_us = if dur_ticks > 0 { ((dur_ticks * cur.info.timecode_scale_ns) / 1000) as! i64 } else { def_dur };
     return webm_parse_block_slice(cur, src, blk_s, blk_e, false, !has_ref, dur_us);
 }
@@ -1336,7 +1370,7 @@ fn webm_dispatch_cluster_elem(
         return VideoPacket { .. }, false, DemuxStatus.Ok;
     }
     if el.id == ID_SIMPLE_BLOCK {
-        let def_dur: i64 = (cur.info.video.default_duration_ns / 1000) as! i64;
+        let def_dur: i64 = (webm_cursor_def_dur_ns(cur) / 1000) as! i64;
         return webm_parse_block_slice(cur, src, el.payload_start, decl_end, true, false, def_dur);
     }
     if el.id == ID_BLOCK_GROUP {
@@ -1759,4 +1793,97 @@ fn webm_extract_sub_cues(
     let seg_lim = webm_sub_seg_limit(info, src.len);
     let start = if info.first_cluster_offset >= 0 { info.first_cluster_offset } else { info.segment_data_start };
     return webm_sub_scan_loop(src, start, seg_lim, target, scale_ns, max_cues, out_cues, out_text);
+}
+
+fn webm_parse_chapter_display(src: const u8[:], disp_el: EbmlElement, ch: MediaChapter&) -> bool {
+    var pos = disp_el.payload_start;
+    while pos < disp_el.payload_end {
+        let el, st = ebml_next_element(src, pos, disp_el.payload_end, false);
+        guard st.ok() else { return false; }
+        if el.id == ID_CHAP_STRING && ch.title_len == 0 {
+            let raw = slice_range(src, el.payload_start, el.payload_end - el.payload_start);
+            media_set_chapter_title(ch, ebml_trim_nul(raw));
+        }
+        pos = el.payload_end;
+    }
+    return true;
+}
+
+fn webm_parse_chapter_atom(src: const u8[:], atom_el: EbmlElement) -> MediaChapter, bool, bool {
+    var ch = MediaChapter { .. };
+    var has_start = false;
+    var pos = atom_el.payload_start;
+    while pos < atom_el.payload_end {
+        let el, st = ebml_next_element(src, pos, atom_el.payload_end, false);
+        guard st.ok() else { return ch, false, false; }
+        if el.id == ID_CHAPTER_TIME_S {
+            let v, ok = ebml_read_uint(src, el.payload_start, el.payload_end);
+            guard ok else { return ch, false, false; }
+            ch.start_us = (v / 1000) as! i64;
+            has_start = true;
+        } else if el.id == ID_CHAPTER_DISPLAY {
+            guard webm_parse_chapter_display(src, el, ch) else { return ch, false, false; }
+        }
+        pos = el.payload_end;
+    }
+    return ch, has_start, true;
+}
+
+fn webm_parse_edition(
+    src:          const u8[:],
+    ed_el:        EbmlElement,
+    max_chapters: i64,
+    out_chapters: MediaChapter[>..]&,
+) -> bool {
+    var pos = ed_el.payload_start;
+    while pos < ed_el.payload_end {
+        if out_chapters.len >= max_chapters { break; }
+        let el, st = ebml_next_element(src, pos, ed_el.payload_end, false);
+        guard st.ok() else { return false; }
+        if el.id == ID_CHAPTER_ATOM {
+            let ch, emit, ok = webm_parse_chapter_atom(src, el);
+            guard ok else { return false; }
+            if emit { out_chapters.push(ch); }
+        }
+        pos = el.payload_end;
+    }
+    return true;
+}
+
+fn webm_chapters_span(info: const WebmInfo&, src: const u8[:]) -> i64, i64, bool {
+    if info.chapters_off >= 0 && info.chapters_len > 0 && info.chapters_off + info.chapters_len <= src.len {
+        return info.chapters_off, info.chapters_off + info.chapters_len, true;
+    }
+    if info.chapters_seek_off >= 0 && info.chapters_seek_off < src.len {
+        let el, decl_end, st = ebml_peek_header(src, info.chapters_seek_off, src.len, false);
+        if st == DemuxStatus.Ok && el.id == ID_CHAPTERS && !el.unknown_size && decl_end <= src.len {
+            return el.payload_start, decl_end, true;
+        }
+    }
+    return 0, 0, false;
+}
+
+// Extracts Matroska/WebM chapter markers from `info` + `src` into `out_chapters`.
+fn webm_extract_chapters(
+    info:         const WebmInfo&,
+    src:          const u8[:],
+    out_chapters: MediaChapter[>..]&,
+    max_chapters: i64 = MEDIA_MAX_CHAPTERS,
+) -> bool {
+    out_chapters.clear();
+    guard max_chapters > 0 else { return false; }
+    let span_s, span_e, ok_span = webm_chapters_span(info, src);
+    guard ok_span else { return true; }
+    var pos = span_s;
+    while pos < span_e {
+        if out_chapters.len >= max_chapters { break; }
+        let el, st = ebml_next_element(src, pos, span_e, false);
+        guard st.ok() else { return false; }
+        if el.id == ID_EDITION_ENTRY {
+            guard webm_parse_edition(src, el, max_chapters, out_chapters) else { return false; }
+        }
+        pos = el.payload_end;
+    }
+    media_sort_chapters(out_chapters);
+    return true;
 }

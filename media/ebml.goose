@@ -57,7 +57,7 @@ fn ebml_read_vint_id(
     let marker:    u32 = (1 as u32) << ((7 * w) as! u32);
     let data_mask: u32 = marker - 1;
     let data_bits = val & data_mask;
-    guard data_bits != 0 && data_bits != data_mask else { return 0, pos, DemuxStatus.InvalidHeader; }
+    guard (data_bits != 0 || val == 0x80) && data_bits != data_mask else { return 0, pos, DemuxStatus.InvalidHeader; }
     return val, end_p, DemuxStatus.Ok;
 }
 

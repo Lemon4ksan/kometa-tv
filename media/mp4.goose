@@ -1043,3 +1043,528 @@ fn next(cur: Mp4VideoCursor&, src: const u8[:]) -> VideoPacket, DemuxStatus {
     cur.pos = pos + 1;
     return pkt, DemuxStatus.Ok;
 }
+
+enum Mp4AudioCodecKind {
+    Unknown,
+    Aac,
+    Opus,
+    Flac,
+    Mp3,
+    Alac,
+    Ac3,
+    Eac3,
+}
+
+enum Mp4SubCodecKind {
+    Unknown,
+    Tx3g,
+    Wvtt,
+}
+
+struct Mp4AudioTrackInfo {
+    track_id:    u32               = 0,
+    timescale:   u32               = 0,
+    duration_us: i64               = 0,
+    sample_rate: u32               = 0,
+    channels:    u16               = 0,
+    codec:       Mp4AudioCodecKind = Mp4AudioCodecKind.Unknown,
+    lang_len:    i32               = 0,
+    lang:        u8[16]            = [0; 16],
+    cfg_len:     i32               = 0,
+    cfg_bytes:   u8[64]            = [0; 64],
+}
+
+struct Mp4SubTrackInfo {
+    track_id:    u32             = 0,
+    timescale:   u32             = 0,
+    duration_us: i64             = 0,
+    codec:       Mp4SubCodecKind = Mp4SubCodecKind.Unknown,
+    lang_len:    i32             = 0,
+    lang:        u8[16]          = [0; 16],
+}
+
+fn mp4_parse_mdhd_lang(src: const u8[:], b: const Mp4Box&, lang: u8[16]&, lang_len: i32&) {
+    let p = b.payload_start;
+    let end = b.end;
+    guard p >= 0 && end <= src.len && p + 4 <= end else { return; }
+    let ver = src[p];
+    let loff = if ver == 1 { p + 32 } else { p + 20 };
+    guard loff + 2 <= end else { return; }
+    let raw = mp4_be_u16(src, loff);
+    let c0 = (raw >> 10) & 31;
+    let c1 = (raw >> 5) & 31;
+    let c2 = raw & 31;
+    guard c0 >= 1 && c0 <= 26 && c1 >= 1 && c1 <= 26 && c2 >= 1 && c2 <= 26 else { return; }
+    lang[0] = (c0 + 0x60) as! u8;
+    lang[1] = (c1 + 0x60) as! u8;
+    lang[2] = (c2 + 0x60) as! u8;
+    lang_len = 3;
+}
+
+fn mp4_copy_cfg(dst: u8[64]&, dst_len: i32&, raw: const u8[:]) {
+    let n = if raw.len < 64 { raw.len } else { 64 };
+    dst_len = n as! i32;
+    for i in n {
+        dst[i] = raw[i];
+    }
+}
+
+fn mp4_read_esds_tag(src: const u8[:], pos: i64, limit: i64) -> u8, i64, i64, bool {
+    guard pos >= 0 && pos < limit && limit <= src.len else { return 0, 0, 0, false; }
+    let tag = src[pos];
+    var cur = pos + 1;
+    var sz: i64 = 0;
+    var ok_len = false;
+    for _ in 4 {
+        guard cur < limit else { return 0, 0, 0, false; }
+        let b = src[cur];
+        cur += 1;
+        let low_b: i64 = b & 0x7F;
+        sz = (sz << 7) | low_b;
+        if (b & 0x80) == 0 {
+            ok_len = true;
+            break;
+        }
+    }
+    guard ok_len && sz >= 0 && cur <= limit - sz else { return 0, 0, 0, false; }
+    return tag, cur, cur + sz, true;
+}
+
+fn mp4_esds_skip_header(src: const u8[:], es_s: i64, es_e: i64) -> i64, bool {
+    guard es_e - es_s >= 3 else { return 0, false; }
+    let flags = src[es_s + 2];
+    var p = es_s + 3;
+    if (flags & 0x80) != 0 { p += 2; }
+    if (flags & 0x40) != 0 {
+        guard p < es_e else { return 0, false; }
+        let ulen: i64 = src[p];
+        p += 1 + ulen;
+    }
+    if (flags & 0x20) != 0 { p += 2; }
+    guard p <= es_e else { return 0, false; }
+    return p, true;
+}
+
+fn mp4_esds_codec_from_oti(oti: u8) -> Mp4AudioCodecKind {
+    if oti == 0x40 || oti == 0x66 || oti == 0x67 || oti == 0x68 { return Mp4AudioCodecKind.Aac; }
+    if oti == 0x69 || oti == 0x6B { return Mp4AudioCodecKind.Mp3; }
+    if oti == 0xA5 { return Mp4AudioCodecKind.Ac3; }
+    if oti == 0xA6 { return Mp4AudioCodecKind.Eac3; }
+    return Mp4AudioCodecKind.Unknown;
+}
+
+fn mp4_esds_find_asc(src: const u8[:], ss: i64, se: i64, out: Mp4AudioTrackInfo&) -> bool {
+    var dp = ss + 13;
+    while dp < se {
+        let dtag, ds, de, ok_d = mp4_read_esds_tag(src, dp, se);
+        guard ok_d else { break; }
+        if dtag == 0x05 {
+            mp4_copy_cfg(out.cfg_bytes, out.cfg_len, slice_range(src, ds, de - ds));
+            return out.codec != Mp4AudioCodecKind.Unknown;
+        }
+        dp = de;
+    }
+    return out.codec == Mp4AudioCodecKind.Mp3 || out.codec == Mp4AudioCodecKind.Ac3 ||
+        out.codec == Mp4AudioCodecKind.Eac3;
+}
+
+fn mp4_parse_esds_cfg(src: const u8[:], esds: const Mp4Box&, out: Mp4AudioTrackInfo&) -> bool {
+    guard esds.payload_start >= 0 && esds.end <= src.len && esds.payload_start + 4 <= esds.end else {
+        return false;
+    }
+    let tag, es_s, es_e, ok0 = mp4_read_esds_tag(src, esds.payload_start + 4, esds.end);
+    guard ok0 && tag == 0x03 else { return false; }
+    var p, ok1 = mp4_esds_skip_header(src, es_s, es_e);
+    guard ok1 else { return false; }
+    while p < es_e {
+        let stag, ss, se, ok_s = mp4_read_esds_tag(src, p, es_e);
+        guard ok_s else { return false; }
+        if stag == 0x04 && se - ss >= 13 {
+            out.codec = mp4_esds_codec_from_oti(src[ss]);
+            return mp4_esds_find_asc(src, ss, se, out);
+        }
+        p = se;
+    }
+    return false;
+}
+
+fn mp4_find_child_audio_box(src: const u8[:], start: i64, end: i64, box_type: u32) -> Mp4Box, bool {
+    let bx, ok = mp4_find_box(src, start, end, box_type);
+    if ok { return bx, true; }
+    let wave, ok_w = mp4_find_box(src, start, end, MP4_BOX_WAVE);
+    if !ok_w { return bx, false; }
+    return mp4_find_box(src, wave.payload_start, wave.end, box_type);
+}
+
+fn mp4_write_le16_buf(dst: u8[64]&, pos: i64, v: u16) {
+    dst[pos] = (v & 0xFF) as! u8;
+    dst[pos + 1] = ((v >> 8) & 0xFF) as! u8;
+}
+
+fn mp4_write_le32_buf(dst: u8[64]&, pos: i64, v: u32) {
+    mp4_write_le16_buf(dst, pos, (v & 0xFFFF) as! u16);
+    mp4_write_le16_buf(dst, pos + 2, ((v >> 16) & 0xFFFF) as! u16);
+}
+
+fn mp4_parse_dops_cfg(src: const u8[:], dops: const Mp4Box&, out: Mp4AudioTrackInfo&) -> bool {
+    let p = dops.payload_start;
+    let end = dops.end;
+    guard p >= 0 && end <= src.len && end - p >= 11 else { return false; }
+    let ch = src[p + 1];
+    guard src[p] == 0 && ch >= 1 else { return false; }
+    let pre_skip = mp4_be_u16(src, p + 2);
+    let in_sr = mp4_be_u32(src, p + 4);
+    let gain_u = mp4_be_u16(src, p + 8);
+    let map_fam = src[p + 10];
+    let ch_i:  i64 = ch;
+    let total: i64 = if map_fam == 0 { 19 } else { 21 + ch_i };
+    guard total <= 64 else { return false; }
+    guard map_fam == 0 || (end - p >= 13 + ch_i) else { return false; }
+
+    let magic = "OpusHead";
+    for i in 8 { out.cfg_bytes[i] = magic[i]; }
+    out.cfg_bytes[8] = 1;
+    out.cfg_bytes[9] = ch;
+    mp4_write_le16_buf(out.cfg_bytes, 10, pre_skip);
+    mp4_write_le32_buf(out.cfg_bytes, 12, in_sr);
+    mp4_write_le16_buf(out.cfg_bytes, 16, gain_u);
+    out.cfg_bytes[18] = map_fam;
+    if map_fam != 0 {
+        for i in 0..(2 + ch_i) {
+            out.cfg_bytes[19 + i] = src[p + 11 + i];
+        }
+    }
+    out.cfg_len = total as! i32;
+    out.codec = Mp4AudioCodecKind.Opus;
+    out.sample_rate = 48000;
+    out.channels = ch;
+    return true;
+}
+
+fn mp4_parse_dfla_cfg(src: const u8[:], dfla: const Mp4Box&, out: Mp4AudioTrackInfo&) -> bool {
+    let p = dfla.payload_start + 8;
+    guard dfla.payload_start >= 0 && dfla.end <= src.len && p + 34 <= dfla.end else { return false; }
+    mp4_copy_cfg(out.cfg_bytes, out.cfg_len, slice_range(src, p, 34));
+    out.codec = Mp4AudioCodecKind.Flac;
+    return true;
+}
+
+fn mp4_parse_alac_cfg(src: const u8[:], alac: const Mp4Box&, out: Mp4AudioTrackInfo&) -> bool {
+    let plen = alac.end - alac.payload_start;
+    guard alac.payload_start >= 0 && alac.end <= src.len else { return false; }
+    let off = if plen >= 28 { alac.payload_start + 4 } else if plen >= 24 { alac.payload_start } else { return false; };
+    mp4_copy_cfg(out.cfg_bytes, out.cfg_len, slice_range(src, off, 24));
+    out.codec = Mp4AudioCodecKind.Alac;
+    return true;
+}
+
+fn mp4_read_audio_sample_entry(src: const u8[:], entry: const Mp4Box&, out: Mp4AudioTrackInfo&) -> bool {
+    guard entry.payload_start >= 0 && entry.end <= src.len && entry.payload_start + 28 <= entry.end else {
+        return false;
+    }
+    out.channels = mp4_be_u16(src, entry.payload_start + 16);
+    out.sample_rate = mp4_be_u16(src, entry.payload_start + 24);
+    let sub_s = entry.payload_start + 28;
+    if entry.box_type == MP4_BOX_MP4A {
+        let esds, ok = mp4_find_child_audio_box(src, sub_s, entry.end, MP4_BOX_ESDS);
+        return ok && mp4_parse_esds_cfg(src, esds, out);
+    }
+    if entry.box_type == MP4_BOX_OPUS {
+        let dops, ok = mp4_find_box(src, sub_s, entry.end, MP4_BOX_DOPS);
+        return ok && mp4_parse_dops_cfg(src, dops, out);
+    }
+    if entry.box_type == MP4_BOX_FLAC {
+        let dfla, ok = mp4_find_box(src, sub_s, entry.end, MP4_BOX_DFLA);
+        return ok && mp4_parse_dfla_cfg(src, dfla, out);
+    }
+    if entry.box_type == MP4_BOX_ALAC {
+        let alac, ok = mp4_find_child_audio_box(src, sub_s, entry.end, MP4_BOX_ALAC);
+        return ok && mp4_parse_alac_cfg(src, alac, out);
+    }
+    if entry.box_type == MP4_BOX_AC3 { out.codec = Mp4AudioCodecKind.Ac3; return true; }
+    if entry.box_type == MP4_BOX_EC3 { out.codec = Mp4AudioCodecKind.Eac3; return true; }
+    return false;
+}
+
+fn mp4_find_trak_stbl(
+    src:    const u8[:],
+    trak:   const Mp4Box&,
+    hdlr_a: u32,
+    hdlr_b: u32,
+) -> u32, Mp4Box, Mp4Box, Mp4Box, bool {
+    var empty = Mp4Box { box_type: 0, offset: 0, payload_start: 0, end: 0 };
+    let tkhd, ok_tk = mp4_find_box(src, trak.payload_start, trak.end, MP4_BOX_TKHD);
+    let mdia, ok_md = mp4_find_box(src, trak.payload_start, trak.end, MP4_BOX_MDIA);
+    guard ok_tk && ok_md else { return 0, empty, empty, empty, false; }
+    let hdlr, ok_hd = mp4_find_box(src, mdia.payload_start, mdia.end, MP4_BOX_HDLR);
+    guard ok_hd && hdlr.payload_start + 12 <= hdlr.end else { return 0, empty, empty, empty, false; }
+    let ht = mp4_be_u32(src, hdlr.payload_start + 8);
+    guard ht == hdlr_a || ht == hdlr_b else { return 0, empty, empty, empty, false; }
+    let mdhd, ok_mh = mp4_find_box(src, mdia.payload_start, mdia.end, MP4_BOX_MDHD);
+    let minf, ok_mi = mp4_find_box(src, mdia.payload_start, mdia.end, MP4_BOX_MINF);
+    guard ok_mh && ok_mi else { return 0, empty, empty, empty, false; }
+    let stbl, ok_sb = mp4_find_box(src, minf.payload_start, minf.end, MP4_BOX_STBL);
+    let stsd, ok_sd = mp4_find_box(src, stbl.payload_start, stbl.end, MP4_BOX_STSD);
+    guard ok_sb && ok_sd && stsd.payload_start + 8 <= stsd.end else { return 0, empty, empty, empty, false; }
+    return mp4_parse_tkhd(src, tkhd), mdhd, stbl, stsd, true;
+}
+
+fn mp4_try_push_audio_track(src: const u8[:], trak: const Mp4Box&, out: Mp4AudioTrackInfo[>..]&) {
+    let tid, mdhd, _stbl, stsd, ok = mp4_find_trak_stbl(src, trak, MP4_HANDLER_SOUN, MP4_HANDLER_SOUN);
+    guard ok else { return; }
+    let entry, st_e = mp4_read_box(src, stsd.payload_start + 8, stsd.end);
+    guard st_e.ok() else { return; }
+    var info = Mp4AudioTrackInfo { .. };
+    info.track_id = tid;
+    let ts, dur = mp4_parse_mdhd(src, mdhd);
+    info.timescale = ts;
+    info.duration_us = dur;
+    mp4_parse_mdhd_lang(src, mdhd, info.lang, info.lang_len);
+    if mp4_read_audio_sample_entry(src, entry, info) { out.push(info); }
+}
+
+// Scans `moov` in `src` and appends decoded metadata for every supported audio track into `out`.
+fn mp4_scan_audio_tracks(src: const u8[:], out: Mp4AudioTrackInfo[>..]&, max_tracks: i64 = 8) -> bool {
+    out.clear();
+    let moov, st_m = mp4_find_moov(src);
+    guard st_m.ok() else { return false; }
+    var pos = moov.payload_start;
+    while pos < moov.end {
+        if out.len >= max_tracks { break; }
+        let ch, st = mp4_read_box(src, pos, moov.end);
+        if !st.ok() { break; }
+        if ch.box_type == MP4_BOX_TRAK { mp4_try_push_audio_track(src, ch, out); }
+        if ch.end <= pos { break; }
+        pos = ch.end;
+    }
+    return true;
+}
+
+// Extracts all audio sample spans (`VideoPacket` pts/dts/dur/off/len) for MP4 `track_id`.
+fn mp4_extract_audio_packets(
+    src:      const u8[:],
+    track_id: u32,
+    samples:  VideoPacket[>..]&,
+    out_ts:   u32&,
+) -> bool {
+    samples.clear();
+    out_ts = 0;
+    let moov, st_m = mp4_find_moov(src);
+    guard st_m.ok() else { return false; }
+    var pos = moov.payload_start;
+    while pos < moov.end {
+        let ch, st = mp4_read_box(src, pos, moov.end);
+        if !st.ok() { break; }
+        if ch.box_type == MP4_BOX_TRAK {
+            let tid, mdhd, stbl, _stsd, ok = mp4_find_trak_stbl(src, ch, MP4_HANDLER_SOUN, MP4_HANDLER_SOUN);
+            if ok && tid == track_id {
+                let ts, _dur = mp4_parse_mdhd(src, mdhd);
+                out_ts = ts;
+                return mp4_populate_stbl(src, stbl, ts, samples);
+            }
+        }
+        if ch.end <= pos { break; }
+        pos = ch.end;
+    }
+    return false;
+}
+
+fn mp4_sub_codec_kind(box_type: u32) -> Mp4SubCodecKind {
+    if box_type == MP4_BOX_TX3G { return Mp4SubCodecKind.Tx3g; }
+    if box_type == MP4_BOX_WVTT { return Mp4SubCodecKind.Wvtt; }
+    return Mp4SubCodecKind.Unknown;
+}
+
+fn mp4_try_push_sub_track(src: const u8[:], trak: const Mp4Box&, out: Mp4SubTrackInfo[>..]&) {
+    let tid, mdhd, _stbl, stsd, ok = mp4_find_trak_stbl(src, trak, MP4_HANDLER_SBTL, MP4_HANDLER_TEXT);
+    guard ok else { return; }
+    let entry, st_e = mp4_read_box(src, stsd.payload_start + 8, stsd.end);
+    guard st_e.ok() else { return; }
+    let kind = mp4_sub_codec_kind(entry.box_type);
+    guard kind != Mp4SubCodecKind.Unknown else { return; }
+    var info = Mp4SubTrackInfo { .. };
+    info.track_id = tid;
+    let ts, dur = mp4_parse_mdhd(src, mdhd);
+    info.timescale = ts;
+    info.duration_us = dur;
+    info.codec = kind;
+    mp4_parse_mdhd_lang(src, mdhd, info.lang, info.lang_len);
+    out.push(info);
+}
+
+// Scans `moov` in `src` for embedded `tx3g` / `wvtt` subtitle tracks.
+fn mp4_scan_sub_tracks(src: const u8[:], out: Mp4SubTrackInfo[>..]&, max_tracks: i64 = 8) -> bool {
+    out.clear();
+    let moov, st_m = mp4_find_moov(src);
+    guard st_m.ok() else { return false; }
+    var pos = moov.payload_start;
+    while pos < moov.end {
+        if out.len >= max_tracks { break; }
+        let ch, st = mp4_read_box(src, pos, moov.end);
+        if !st.ok() { break; }
+        if ch.box_type == MP4_BOX_TRAK { mp4_try_push_sub_track(src, ch, out); }
+        if ch.end <= pos { break; }
+        pos = ch.end;
+    }
+    return true;
+}
+
+fn mp4_append_clean_sub(raw: const u8[:], out_text: u8[>..]&) {
+    var in_tag = false;
+    for i in raw.len {
+        let c = raw[i];
+        if c == '<' {
+            in_tag = true;
+        } else if c == '>' {
+            in_tag = false;
+        } else if !in_tag && c != '\r' && c != 0 {
+            out_text.push(c);
+        }
+    }
+}
+
+fn mp4_decode_wvtt_sample(src: const u8[:], off: i64, slen: i64, out_text: u8[>..]&) {
+    let lim = off + slen;
+    guard off >= 0 && lim <= src.len else { return; }
+    var pos = off;
+    while pos < lim {
+        let bx, st = mp4_read_box(src, pos, lim);
+        if !st.ok() { break; }
+        if bx.box_type == MP4_BOX_VTTC {
+            let payl, ok_p = mp4_find_box(src, bx.payload_start, bx.end, MP4_BOX_PAYL);
+            if ok_p && payl.payload_start < payl.end {
+                mp4_append_clean_sub(slice_range(src, payl.payload_start, payl.end - payl.payload_start), out_text);
+            }
+        }
+        if bx.end <= pos { break; }
+        pos = bx.end;
+    }
+}
+
+fn mp4_emit_sub_sample(
+    src:      const u8[:],
+    pkt:      const VideoPacket&,
+    kind:     Mp4SubCodecKind,
+    out_cues: WebmSubCue[>..]&,
+    out_text: u8[>..]&,
+) {
+    let off = pkt.data_off;
+    let end = off + pkt.data_len;
+    guard off >= 0 && pkt.data_len >= 0 && end <= src.len else { return; }
+    let text_off = out_text.len;
+    if kind == Mp4SubCodecKind.Tx3g {
+        guard pkt.data_len >= 2 else { return; }
+        let tlen: i64 = mp4_be_u16(src, off);
+        guard off + 2 + tlen <= end else { return; }
+        mp4_append_clean_sub(slice_range(src, off + 2, tlen), out_text);
+    } else if kind == Mp4SubCodecKind.Wvtt {
+        mp4_decode_wvtt_sample(src, off, pkt.data_len, out_text);
+    }
+    let text_len = out_text.len - text_off;
+    if text_len > 0 {
+        let dur = if pkt.duration_us > 0 { pkt.duration_us } else { 2000000 };
+        out_cues.push(WebmSubCue {
+            start_us: pkt.pts_us,
+            end_us:   pkt.pts_us + dur,
+            text_off: text_off,
+            text_len: text_len,
+        });
+    }
+}
+
+fn mp4_find_sub_track_by_id(src: const u8[:], track_id: u32) -> Mp4SubTrackInfo, bool {
+    var empty = Mp4SubTrackInfo { .. };
+    var tracks: Mp4SubTrackInfo[>..] = [];
+    guard mp4_scan_sub_tracks(src, tracks) && tracks.len > 0 else { return empty, false; }
+    if track_id == 0 { return tracks[0], true; }
+    for i in tracks.len {
+        if tracks[i].track_id == track_id { return tracks[i], true; }
+    }
+    return empty, false;
+}
+
+fn mp4_find_sub_trak_stbl(src: const u8[:], moov: const Mp4Box&, track_id: u32) -> Mp4Box, bool {
+    var empty = Mp4Box { box_type: 0, offset: 0, payload_start: 0, end: 0 };
+    var pos = moov.payload_start;
+    while pos < moov.end {
+        let ch, st = mp4_read_box(src, pos, moov.end);
+        if !st.ok() { break; }
+        if ch.box_type == MP4_BOX_TRAK {
+            let tid, _mh, stbl, _sd, ok = mp4_find_trak_stbl(src, ch, MP4_HANDLER_SBTL, MP4_HANDLER_TEXT);
+            if ok && tid == track_id { return stbl, true; }
+        }
+        if ch.end <= pos { break; }
+        pos = ch.end;
+    }
+    return empty, false;
+}
+
+// Extracts embedded `tx3g` / `wvtt` subtitle cues for `track_id` (`0` = first subtitle track).
+fn mp4_extract_sub_cues(
+    src:      const u8[:],
+    track_id: u32,
+    out_cues: WebmSubCue[>..]&,
+    out_text: u8[>..]&,
+) -> bool {
+    out_cues.clear();
+    out_text.clear();
+    let target, ok_tr = mp4_find_sub_track_by_id(src, track_id);
+    guard ok_tr else { return false; }
+    let moov, st_m = mp4_find_moov(src);
+    guard st_m.ok() else { return false; }
+    let stbl, ok_sb = mp4_find_sub_trak_stbl(src, moov, target.track_id);
+    guard ok_sb else { return false; }
+    var samples: VideoPacket[>..] = [];
+    guard mp4_populate_stbl(src, stbl, target.timescale, samples) else { return false; }
+    for i in samples.len {
+        mp4_emit_sub_sample(src, samples[i], target.codec, out_cues, out_text);
+    }
+    return true;
+}
+
+fn mp4_read_chpl_entry(
+    src:          const u8[:],
+    cur:          i64&,
+    end:          i64,
+    out_chapters: MediaChapter[>..]&,
+) -> bool {
+    guard cur + 9 <= end else { return false; }
+    let start_100ns = mp4_be_u64(src, cur);
+    let tlen: i64 = src[cur + 8];
+    cur += 9;
+    guard cur + tlen <= end else { return false; }
+    var ch = MediaChapter { start_us: (start_100ns / 10) as! i64, .. };
+    media_set_chapter_title(ch, slice_range(src, cur, tlen));
+    out_chapters.push(ch);
+    cur += tlen;
+    return true;
+}
+
+// Extracts Nero `moov/udta/chpl` chapter markers from `src` into `out_chapters`.
+fn mp4_extract_chapters(
+    src:          const u8[:],
+    out_chapters: MediaChapter[>..]&,
+    max_chapters: i64 = MEDIA_MAX_CHAPTERS,
+) -> bool {
+    out_chapters.clear();
+    guard max_chapters > 0 else { return false; }
+    let moov, st_m = mp4_find_moov(src);
+    guard st_m.ok() else { return false; }
+    let udta, ok_u = mp4_find_box(src, moov.payload_start, moov.end, MP4_BOX_UDTA);
+    guard ok_u else { return true; }
+    let chpl, ok_c = mp4_find_box(src, udta.payload_start, udta.end, MP4_BOX_CHPL);
+    guard ok_c else { return true; }
+    let p = chpl.payload_start;
+    let end = chpl.end;
+    guard p >= 0 && end <= src.len && p + 5 <= end else { return false; }
+    let cnt_off = if src[p] != 0 { p + 8 } else { p + 4 };
+    guard cnt_off < end else { return true; }
+    let cnt: i64 = src[cnt_off];
+    var cur = cnt_off + 1;
+    let lim = if cnt < max_chapters { cnt } else { max_chapters };
+    for _ in lim {
+        if !mp4_read_chpl_entry(src, cur, end, out_chapters) { break; }
+    }
+    media_sort_chapters(out_chapters);
+    return true;
+}

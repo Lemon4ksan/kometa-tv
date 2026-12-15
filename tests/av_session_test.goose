@@ -2153,6 +2153,46 @@ fn test_session_telemetry_opt_in() {
     }
 }
 
+fn test_alt_audio_track_real_fixtures() {
+    var alt = kometa_av::AltAudioTrack { .. };
+    var pcm: f32[>..] = [];
+    pcm.resize(kometa_codec::AUDIO_DECODE_CHUNK_MIN_F32, 0.0);
+
+    var path: u8[>..] = [];
+    if find_fixture("sample_av.webm", path) {
+        var raw: u8[>..] = [];
+        assert(read_file(path[..], raw) && raw.len > 0);
+        let winfo, wst = kometa_tv::webm_parse_header(raw[..]);
+        assert(wst.ok() && winfo.audio_track_count >= 1);
+        assert(kometa_av::alt_audio_open_webm(alt, g_audio_dec, raw[..], winfo.audio_tracks[0]));
+        assert(alt.active && alt.sample_rate == 48000 && alt.channels == 2);
+        let nf, ast = kometa_av::alt_audio_step(alt, g_audio_dec, raw[..], pcm[..]);
+        assert(ast == kometa_av::AltAudioStatus.PcmFrame && nf > 0);
+        assert(kometa_av::alt_audio_seek_us(alt, g_audio_dec, raw[..], 1_500_000));
+        let nf2, ast2 = kometa_av::alt_audio_step(alt, g_audio_dec, raw[..], pcm[..]);
+        assert(ast2 == kometa_av::AltAudioStatus.PcmFrame && nf2 > 0);
+        kometa_av::alt_audio_close(alt);
+        assert(!alt.active);
+    }
+
+    path.clear();
+    if find_fixture("sample_av.mp4", path) {
+        var raw: u8[>..] = [];
+        assert(read_file(path[..], raw) && raw.len > 0);
+        var auds: kometa_tv::Mp4AudioTrackInfo[>..] = [];
+        assert(kometa_tv::mp4_scan_audio_tracks(raw[..], auds) && auds.len >= 1);
+        assert(kometa_av::alt_audio_open_mp4(alt, g_audio_dec, raw[..], auds[0]));
+        assert(alt.active && alt.sample_rate == 48000 && alt.channels == 2);
+        let nf, ast = kometa_av::alt_audio_step(alt, g_audio_dec, raw[..], pcm[..]);
+        assert(ast == kometa_av::AltAudioStatus.PcmFrame && nf > 0);
+        assert(kometa_av::alt_audio_seek_us(alt, g_audio_dec, raw[..], 1_000_000));
+        let nf2, ast2 = kometa_av::alt_audio_step(alt, g_audio_dec, raw[..], pcm[..]);
+        assert(ast2 == kometa_av::AltAudioStatus.PcmFrame && nf2 > 0);
+        kometa_av::alt_audio_close(alt);
+        assert(!alt.active);
+    }
+}
+
 fn run_all_tests() {
     test_av_open_memory_errors();
     test_synthetic_ivf_and_video_only();
@@ -2170,6 +2210,7 @@ fn run_all_tests() {
     test_mkv_sync_skip_export_before_us();
     test_anim_image_sessions();
     test_session_telemetry_opt_in();
+    test_alt_audio_track_real_fixtures();
     var real_cnt: i64 = 0;
     if test_real_mp4_clip("sample_av.mp4", false) { real_cnt += 1; }
     if test_real_mp4_clip("sample_moov_end.mp4", true) { real_cnt += 1; }

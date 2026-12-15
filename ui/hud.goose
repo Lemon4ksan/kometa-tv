@@ -139,6 +139,8 @@ struct HudState {
     osd_expire_us:    i64                      = 0,
     osd_len:          i32                      = 0,
     osd_text:         u8[96]                   = [0; 96],
+    chapter_count:    i32                      = 0,
+    chapter_ratios:   f32[64]                  = [0.0; 64],
 }
 
 struct HudLayout {
@@ -978,6 +980,23 @@ fn hud_draw_ab_markers(
     let _ = raven::dl_push_rect(dl, ax - 1.0, tick_y, 2.0, tick_h, 1.0, HUD_COL_AB_MARK);
 }
 
+fn hud_draw_chapter_ticks(
+    dl:     raven::DisplayList&,
+    lay:    const HudLayout&,
+    st:     const HudState&,
+    draw_y: f32,
+    draw_h: f32,
+) {
+    guard st.chapter_count > 0 && lay.track_w > 12.0 else { return; }
+    let limit = if st.chapter_count <= 64 { st.chapter_count } else { 64 };
+    for i in limit {
+        let r = st.chapter_ratios[i];
+        if r <= 0.002 || r >= 0.998 { continue; }
+        let x = lay.track_x + lay.track_w * r;
+        let _ = raven::dl_push_rect(dl, x - 0.75, draw_y - 1.0, 1.5, draw_h + 2.0, 0.0, 0xFFFFFF58);
+    }
+}
+
 fn hud_draw_seek_bar(
     dl:        raven::DisplayList&,
     lay:       const HudLayout&,
@@ -998,6 +1017,7 @@ fn hud_draw_seek_bar(
     if fill_w > 0.5 {
         let _ = raven::dl_push_rect(dl, lay.track_x, draw_y, fill_w, draw_h, 0.0, HUD_COL_TRACK_FILL);
     }
+    hud_draw_chapter_ticks(dl, lay, st, draw_y, draw_h);
     hud_draw_ab_markers(dl, lay, st, eff_dur, draw_y, draw_h);
     let knob_x = lay.track_x + fill_w;
     if seek_active {

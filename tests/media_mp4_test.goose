@@ -865,6 +865,204 @@ fn test_mp4_find_seek_sample_synthetic_and_stride() {
     check_seek_pairs(bcur, B_TARGETS[..], B_EXPECT[..]);
 }
 
+fn make_mdhd_lang(out: u8[>..]&, ts: u32, dur: u32, c0: u8, c1: u8, c2: u8) {
+    var b: u8[>..] = [];
+    push_be32(b, 0);
+    push_be32(b, 0);
+    push_be32(b, 0);
+    push_be32(b, ts);
+    push_be32(b, dur);
+    let p0: u16 = (c0 - 0x60) as! u16;
+    let p1: u16 = (c1 - 0x60) as! u16;
+    let p2: u16 = (c2 - 0x60) as! u16;
+    push_be16(b, (p0 << 10) | (p1 << 5) | p2);
+    push_be16(b, 0);
+    push_box(out, "mdhd", b[..]);
+}
+
+fn make_single_sample_stbl(
+    out:     u8[>..]&,
+    stsd_in: const u8[:],
+    s_off:   u32,
+    s_len:   u32,
+    dur:     u32,
+) {
+    var stbl: u8[>..] = [];
+    push_box(stbl, "stsd", stsd_in);
+    var stts: u8[>..] = [];
+    push_be32(stts, 0);
+    push_be32(stts, 1);
+    push_be32(stts, 1);
+    push_be32(stts, dur);
+    push_box(stbl, "stts", stts[..]);
+    var stsc: u8[>..] = [];
+    push_be32(stsc, 0);
+    push_be32(stsc, 1);
+    push_be32(stsc, 1);
+    push_be32(stsc, 1);
+    push_be32(stsc, 1);
+    push_box(stbl, "stsc", stsc[..]);
+    var stsz: u8[>..] = [];
+    push_be32(stsz, 0);
+    push_be32(stsz, 0);
+    push_be32(stsz, 1);
+    push_be32(stsz, s_len);
+    push_box(stbl, "stsz", stsz[..]);
+    var stco: u8[>..] = [];
+    push_be32(stco, 0);
+    push_be32(stco, 1);
+    push_be32(stco, s_off);
+    push_box(stbl, "stco", stco[..]);
+    push_box(out, "stbl", stbl[..]);
+}
+
+fn make_simple_trak(
+    out:     u8[>..]&,
+    tid:     u32,
+    hdlr_id: const u8[:],
+    ts:      u32,
+    stsd_in: const u8[:],
+    s_off:   u32,
+    s_len:   u32,
+    dur:     u32,
+    c0:      u8,
+    c1:      u8,
+    c2:      u8,
+) {
+    var tkhd: u8[>..] = [];
+    for _ in 12 { tkhd.push(0); }
+    push_be32(tkhd, tid);
+    var hdlr: u8[>..] = [];
+    push_be32(hdlr, 0);
+    push_be32(hdlr, 0);
+    hdlr.append(hdlr_id);
+    var minf: u8[>..] = [];
+    make_single_sample_stbl(minf, stsd_in, s_off, s_len, dur);
+    var mdia: u8[>..] = [];
+    make_mdhd_lang(mdia, ts, dur, c0, c1, c2);
+    push_box(mdia, "hdlr", hdlr[..]);
+    push_box(mdia, "minf", minf[..]);
+    var trak: u8[>..] = [];
+    push_box(trak, "tkhd", tkhd[..]);
+    push_box(trak, "mdia", mdia[..]);
+    push_box(out, "trak", trak[..]);
+}
+
+fn make_opus_stsd(out: u8[>..]&) {
+    var dops: u8[>..] = [];
+    dops.push(0); // ver
+    dops.push(2); // ch
+    push_be16(dops, 312); // pre_skip
+    push_be32(dops, 48000);
+    push_be16(dops, 0);
+    dops.push(0); // map_fam
+    var entry: u8[>..] = [];
+    for _ in 16 { entry.push(0); }
+    push_be16(entry, 2);
+    push_be16(entry, 16);
+    push_be32(entry, 0);
+    push_be16(entry, 48000);
+    push_be16(entry, 0);
+    push_box(entry, "dOps", dops[..]);
+    push_be32(out, 0);
+    push_be32(out, 1);
+    push_box(out, "Opus", entry[..]);
+}
+
+fn make_sub_stsd(out: u8[>..]&, tag: const u8[:]) {
+    var entry: u8[>..] = [];
+    for _ in 8 { entry.push(0); }
+    push_be32(out, 0);
+    push_be32(out, 1);
+    push_box(out, tag, entry[..]);
+}
+
+fn test_mp4_chapters_subs_and_audio_tracks() {
+    var mp4:  u8[>..] = [];
+    var ftyp: u8[>..] = [];
+    ftyp.append("isom");
+    push_be32(ftyp, 0);
+    push_box(mp4, "ftyp", ftyp[..]);
+
+    let mdat_off = mp4.len;
+    var mdat: u8[>..] = [];
+    let tx_off = (mdat_off + 8) as! u32;
+    push_be16(mdat, 11);
+    mdat.append("Hello tx3g!");
+    let tx_len: u32 = 13;
+
+    let wv_off = (mdat_off + 8 + mdat.len) as! u32;
+    var vttc: u8[>..] = [];
+    push_box(vttc, "payl", "<i>Hi</i> wvtt");
+    let wv_start = mdat.len;
+    push_box(mdat, "vttc", vttc[..]);
+    let wv_len = (mdat.len - wv_start) as! u32;
+
+    let aud_off = (mdat_off + 8 + mdat.len) as! u32;
+    mdat.append("OPUS");
+    let aud_len: u32 = 4;
+    push_box(mp4, "mdat", mdat[..]);
+
+    var moov:    u8[>..] = [];
+    var stsd_tx: u8[>..] = [];
+    make_sub_stsd(stsd_tx, "tx3g");
+    make_simple_trak(moov, 2, "sbtl", 1000, stsd_tx[..], tx_off, tx_len, 2500, 'e', 'n', 'g');
+
+    var stsd_wv: u8[>..] = [];
+    make_sub_stsd(stsd_wv, "wvtt");
+    make_simple_trak(moov, 3, "text", 1000, stsd_wv[..], wv_off, wv_len, 1500, 'j', 'p', 'n');
+
+    var stsd_op: u8[>..] = [];
+    make_opus_stsd(stsd_op);
+    make_simple_trak(moov, 4, "soun", 48000, stsd_op[..], aud_off, aud_len, 960, 'r', 'u', 's');
+
+    var chpl: u8[>..] = [];
+    push_be32(chpl, 0x01000000); // ver=1
+    push_be32(chpl, 0);          // reserved
+    chpl.push(2);                // count
+    push_be64(chpl, 50_000_000); // 5.0s in 100ns units
+    chpl.push(6);
+    chpl.append("Second");
+    push_be64(chpl, 0);
+    chpl.push(5);
+    chpl.append("First");
+    var udta: u8[>..] = [];
+    push_box(udta, "chpl", chpl[..]);
+    push_box(moov, "udta", udta[..]);
+    push_box(mp4, "moov", moov[..]);
+
+    var chs: kometa_tv::MediaChapter[>..] = [];
+    assert(kometa_tv::mp4_extract_chapters(mp4[..], chs));
+    assert(chs.len == 2);
+    assert(chs[0].start_us == 0 && kometa_tv::chapter_title(chs[0]) == "First");
+    assert(chs[1].start_us == 5_000_000 && kometa_tv::chapter_title(chs[1]) == "Second");
+
+    var subs: kometa_tv::Mp4SubTrackInfo[>..] = [];
+    assert(kometa_tv::mp4_scan_sub_tracks(mp4[..], subs) && subs.len == 2);
+    assert(subs[0].track_id == 2 && subs[0].codec == kometa_tv::Mp4SubCodecKind.Tx3g);
+    assert(subs[0].lang_len == 3 && subs[0].lang[0..3] == "eng");
+    assert(subs[1].track_id == 3 && subs[1].codec == kometa_tv::Mp4SubCodecKind.Wvtt);
+    assert(subs[1].lang_len == 3 && subs[1].lang[0..3] == "jpn");
+
+    var cues: kometa_tv::WebmSubCue[>..] = [];
+    var pool: u8[>..]                    = [];
+    assert(kometa_tv::mp4_extract_sub_cues(mp4[..], 2, cues, pool) && cues.len == 1);
+    assert(kometa_tv::slice_range(pool[..], cues[0].text_off, cues[0].text_len) == "Hello tx3g!");
+    assert(kometa_tv::mp4_extract_sub_cues(mp4[..], 3, cues, pool) && cues.len == 1);
+    assert(kometa_tv::slice_range(pool[..], cues[0].text_off, cues[0].text_len) == "Hi wvtt");
+
+    var auds: kometa_tv::Mp4AudioTrackInfo[>..] = [];
+    assert(kometa_tv::mp4_scan_audio_tracks(mp4[..], auds) && auds.len == 1);
+    assert(auds[0].track_id == 4 && auds[0].codec == kometa_tv::Mp4AudioCodecKind.Opus);
+    assert(auds[0].cfg_len == 19 && auds[0].cfg_bytes[0..8] == "OpusHead");
+    assert(auds[0].lang_len == 3 && auds[0].lang[0..3] == "rus");
+
+    var pkts: kometa_tv::VideoPacket[>..] = [];
+    var ats:  u32                         = 0;
+    assert(kometa_tv::mp4_extract_audio_packets(mp4[..], 4, pkts, ats) && pkts.len == 1 && ats == 48000);
+    assert(kometa_tv::slice(pkts[0], mp4[..]) == "OPUS");
+}
+
 fn main() {
     test_progressive_mp4_video();
     test_fragmented_mp4_video();
@@ -873,5 +1071,6 @@ fn main() {
     test_fmp4_streaming_av1_and_rebase();
     test_mp4_find_seek_sample_boundaries();
     test_mp4_find_seek_sample_synthetic_and_stride();
+    test_mp4_chapters_subs_and_audio_tracks();
     print("media mp4 tests ok\n");
 }

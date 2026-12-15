@@ -1009,6 +1009,28 @@ fn test_scopes_ui_dock_and_overlay_render() {
     assert(has_text_slice(dl, "F3 BLK"));
 }
 
+fn test_chapter_ticks_render() {
+    var dl = raven::DisplayList { .. };
+    raven::init_display_list(dl);
+    let icons = kometa_tv_ui::HudIcons { .. };
+    let lay = kometa_tv_ui::hud_compute_layout(1280.0, 720.0, 1280, 720);
+    var st = kometa_tv_ui::HudState { .. };
+    st.win_w = 1280.0;
+    st.win_h = 720.0;
+    st.duration_us = 100_000_000;
+    st.pos_us = 20_000_000;
+    st.last_activity_us = 1_000_000;
+    st.now_us = 1_100_000;
+    st.chapter_count = 3;
+    st.chapter_ratios[0] = 0.0;
+    st.chapter_ratios[1] = 0.25;
+    st.chapter_ratios[2] = 0.75;
+    var info = kometa_av::AvMediaInfo { .. };
+    info.duration_us = 100_000_000;
+    kometa_tv_ui::hud_render(dl, 7, icons, lay, st, info, 0, 0, 0, "chap.mkv");
+    assert(count_rect_rgba(dl, 0xFFFFFF58) == 2);
+}
+
 fn main() {
     test_layout_aspect_and_bounds();
     test_layout_letterbox_bounds();
@@ -1024,5 +1046,6 @@ fn main() {
     test_scopes_ui_modes_and_layout();
     test_scopes_ui_dock_and_overlay_render();
     test_headless_null_backend_sdf_icons();
+    test_chapter_ticks_render();
     print("hud tests ok\n");
 }

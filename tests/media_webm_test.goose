@@ -899,6 +899,84 @@ fn test_mkv_multitrack_metadata_and_sub_cues() {
     assert(!kometa_tv::webm_extract_sub_cues(info, mkv[..], 99, cues, text_pool));
 }
 
+fn build_chapter_atom(out: u8[>..]&, start_ns: u64, title: const u8[:]) {
+    var disp: u8[>..] = [];
+    ebml_write_elem(disp, 0x85, title);
+    var atom: u8[>..] = [];
+    var tbuf: u8[8]   = [0; 8];
+    for i in 8 {
+        let shift: u64 = ((7 - i) * 8) as! u64;
+        tbuf[i] = ((start_ns >> shift) & 0xFF) as! u8;
+    }
+    ebml_write_elem(atom, 0x91, tbuf[..]);
+    ebml_write_elem(atom, 0x80, disp[..]);
+    ebml_write_elem(out, 0xB6, atom[..]);
+}
+
+fn test_mkv_chapters_and_open_audio_track() {
+    var info_body: u8[>..] = [];
+    ebml_write_u32_be(info_body, 0x2AD7B1, 1000000);
+
+    var t1: u8[>..] = [];
+    ebml_write_u8(t1, 0xD7, 1);
+    ebml_write_u8(t1, 0x83, 1);
+    ebml_write_elem(t1, 0x86, "V_VP8");
+    var t2: u8[>..] = [];
+    ebml_write_u8(t2, 0xD7, 2);
+    ebml_write_u8(t2, 0x83, 2);
+    ebml_write_elem(t2, 0x86, "A_OPUS");
+    var tracks: u8[>..] = [];
+    ebml_write_elem(tracks, 0xAE, t1[..]);
+    ebml_write_elem(tracks, 0xAE, t2[..]);
+
+    var ed: u8[>..] = [];
+    build_chapter_atom(ed, 10_000_000_000, "Act Two");
+    build_chapter_atom(ed, 0, "Intro");
+    var chaps: u8[>..] = [];
+    ebml_write_elem(chaps, 0x45B9, ed[..]);
+
+    var c1: u8[>..] = [];
+    ebml_write_u16_be(c1, 0xE7, 250);
+    var vblk: u8[>..] = [];
+    const VP8_KF: u8[3] = [0x10, 0x9D, 0x01];
+    build_block_payload(vblk, 1, 0, 0x80, VP8_KF[..]);
+    ebml_write_elem(c1, 0xA3, vblk[..]);
+    var ablk: u8[>..] = [];
+    const AUD_PKT: u8[4] = [0xAA, 0xBB, 0xCC, 0xDD];
+    build_block_payload(ablk, 2, 20, 0x80, AUD_PKT[..]);
+    ebml_write_elem(c1, 0xA3, ablk[..]);
+
+    var seg: u8[>..] = [];
+    ebml_write_elem(seg, 0x1549A966, info_body[..]);
+    ebml_write_elem(seg, 0x1654AE6B, tracks[..]);
+    ebml_write_elem(seg, 0x1043A770, chaps[..]);
+    ebml_write_elem(seg, 0x1F43B675, c1[..]);
+
+    var mkv:       u8[>..] = [];
+    var ebml_body: u8[>..] = [];
+    ebml_write_elem(ebml_body, 0x4282, "matroska");
+    ebml_write_elem(mkv, 0x1A45DFA3, ebml_body[..]);
+    ebml_write_elem(mkv, 0x18538067, seg[..]);
+
+    let info, st = kometa_tv::webm_parse_header(mkv[..]);
+    assert(st.ok() && info.chapters_off >= 0 && info.chapters_len > 0);
+
+    var out_ch: kometa_tv::MediaChapter[>..] = [];
+    assert(kometa_tv::webm_extract_chapters(info, mkv[..], out_ch));
+    assert(out_ch.len == 2);
+    assert(out_ch[0].start_us == 0 && kometa_tv::chapter_title(out_ch[0]) == "Intro");
+    assert(out_ch[1].start_us == 10_000_000 && kometa_tv::chapter_title(out_ch[1]) == "Act Two");
+
+    var acur, ast = kometa_tv::webm_open_track(mkv[..], 2);
+    assert(ast.ok());
+    let pkt, pst = kometa_tv::next(acur, mkv[..]);
+    assert(pst.ok() && pkt.pts_us == 270_000 && pkt.data_len == 4);
+    let pay = kometa_tv::slice(pkt, mkv[..]);
+    assert(pay[0] == 0xAA && pay[3] == 0xDD);
+    let _, est = kometa_tv::next(acur, mkv[..]);
+    assert(est == kometa_tv::DemuxStatus.End);
+}
+
 fn main() {
     test_webm_video_mux_and_demux();
     test_mkv_avc_codec_private_and_trunc();
@@ -911,5 +989,6 @@ fn main() {
     test_mkv_video_lacing_xiph_fixed_ebml();
     test_mkv_seekhead_and_parse_cues();
     test_mkv_multitrack_metadata_and_sub_cues();
+    test_mkv_chapters_and_open_audio_track();
     print("media webm tests ok\n");
 }
