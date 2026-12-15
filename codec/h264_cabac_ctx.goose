@@ -52,10 +52,6 @@ fn h264_cabac_ctx_prepare_ex(ctx: H264FrameCtx&, mb_w: i64, mb_h: i64, need_l1: 
     return true;
 }
 
-fn h264_cabac_ctx_prepare(ctx: H264FrameCtx&, mb_w: i64, mb_h: i64) -> bool {
-    return h264_cabac_ctx_prepare_ex(ctx, mb_w, mb_h, true);
-}
-
 fn h264_cabac_ensure_slice_ctx(ctx: H264FrameCtx&, mb_addr: i64, need_l1: bool) -> bool {
     ctx.prev_qp_delta_nz = false;
     if mb_addr == 0 || !ctx.cabac_prepared || ctx.cabac_mb_w != ctx.mb_w || ctx.cabac_mb_h != ctx.mb_h {

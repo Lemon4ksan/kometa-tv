@@ -10,7 +10,7 @@ import os;
 import av from "../av";
 import kometa_tv from "..";
 import kometa from "../vendor/kometa-fm";
-import etch from "../vendor/goose-etch";
+import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
 
 var g_pcm:         f32[34560]                   = [0.0; 34560];
 var g_vp8:         kometa_video::Vp8Decoder     = kometa_video::Vp8Decoder { .. };
@@ -2193,6 +2193,33 @@ fn test_alt_audio_track_real_fixtures() {
     }
 }
 
+fn test_av_engine_ergonomics() {
+    var sess = kometa_av::AvSession { .. };
+    var vid = kometa_tv::default_codec_work();
+    var work = kometa_av::default_av_work();
+    var mp4: u8[>..] = [];
+    build_h264_b_mp4(mp4);
+    assert(kometa_av::open_video_bytes(sess, vid, mp4[..]) == kometa_av::AvStatus.Ready);
+    let info = kometa_av::av_info(sess);
+    assert(info.has_video && info.width == 64 && info.height == 48);
+    var rgba: u8[>..] = [];
+    assert(kometa_av::decode_next_rgba(sess, vid, work.frame, mp4[..], rgba) == kometa_av::AvStatus.VideoFrame);
+    assert(rgba.len == 64 * 48 * 4 && rgba[3] == 255);
+    assert(kometa_av::av_seek_ms(sess, vid, work, mp4[..], 200) == kometa_av::AvStatus.Ok);
+    assert(kometa_av::decode_next_rgba(sess, vid, work.frame, mp4[..], rgba) == kometa_av::AvStatus.VideoFrame);
+    assert(work.frame.pts_us >= 200_000);
+
+    var path: u8[>..] = [];
+    if find_fixture("sample_av.mp4", path) {
+        var raw: u8[>..] = [];
+        assert(kometa_av::open_av_file(sess, vid, work, path[..], raw) == kometa_av::AvStatus.Ready);
+        let finfo = kometa_av::av_info(sess);
+        assert(finfo.has_video && finfo.has_audio);
+        assert(kometa_av::decode_next_rgba(sess, vid, work.frame, raw[..], rgba) == kometa_av::AvStatus.VideoFrame);
+        assert(rgba.len == finfo.width * finfo.height * 4 && rgba[3] == 255);
+    }
+}
+
 fn run_all_tests() {
     test_av_open_memory_errors();
     test_synthetic_ivf_and_video_only();
@@ -2211,6 +2238,7 @@ fn run_all_tests() {
     test_anim_image_sessions();
     test_session_telemetry_opt_in();
     test_alt_audio_track_real_fixtures();
+    test_av_engine_ergonomics();
     var real_cnt: i64 = 0;
     if test_real_mp4_clip("sample_av.mp4", false) { real_cnt += 1; }
     if test_real_mp4_clip("sample_moov_end.mp4", true) { real_cnt += 1; }

@@ -8,7 +8,7 @@ import av from "../av";
 import kometa_tv from "..";
 import ui from "../ui";
 import kometa from "../vendor/kometa-fm";
-import etch from "../vendor/goose-etch";
+import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
 import kometa_audio from "../vendor/kometa-fm/audio";
 import raven from "../vendor/goose-raven";
 

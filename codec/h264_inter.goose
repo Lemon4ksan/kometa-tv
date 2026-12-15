@@ -59,12 +59,6 @@ fn h264_median3_i32(a: i32, b: i32, c: i32) -> i32 {
     return a + b + c - hi - lo;
 }
 
-fn h264_clamp_coord(v: i64, limit: i64) -> i64 {
-    if v < 0 { return 0; }
-    if v >= limit { return limit - 1; }
-    return v;
-}
-
 fn h264_mc_valid_args(
     dst:       const u8[:],
     dst_off:   i64,

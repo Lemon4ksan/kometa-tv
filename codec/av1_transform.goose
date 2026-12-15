@@ -74,7 +74,10 @@ fn av1_last_col_lut_init(lut: Av1LastColLut&) {
             let rc:  i64 = av1_scan_pos(tx as! i32, n);
             let rcx: i32 = (rc & mask) as! i32;
             max_col = imax(max_col, rcx);
-            lut.data[lut_off + n] = max_col as! u8;
+            let pos = lut_off + n;
+            if pos >= 0 && pos < 3344 {
+                lut.data[pos] = max_col as! u8;
+            }
         }
     }
 }

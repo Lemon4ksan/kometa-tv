@@ -8,7 +8,7 @@
 import std;
 import kometa_tv from "..";
 import kometa from "../vendor/kometa-fm";
-import etch from "../vendor/goose-etch";
+import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
 import av from "../av";
 
 var g_vp8:         kometa_video::Vp8Decoder     = kometa_video::Vp8Decoder { .. };

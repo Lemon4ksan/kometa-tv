@@ -75,73 +75,11 @@ fn av1_tap8_u8(src: const u8[:], off: i64, s: i64, foff: i64) -> i32 {
            AV1_MC_SUBPEL_FILTERS[foff + 7] * (src[off + 4 * s] as! i32);
 }
 
-fn av1_tap8_i16(src: const i16[:], off: i64, s: i64, foff: i64) -> i32 {
-    return AV1_MC_SUBPEL_FILTERS[foff] * (src[off - 3 * s] as! i32) +
-           AV1_MC_SUBPEL_FILTERS[foff + 1] * (src[off - 2 * s] as! i32) +
-           AV1_MC_SUBPEL_FILTERS[foff + 2] * (src[off - s] as! i32) +
-           AV1_MC_SUBPEL_FILTERS[foff + 3] * (src[off] as! i32) +
-           AV1_MC_SUBPEL_FILTERS[foff + 4] * (src[off + s] as! i32) +
-           AV1_MC_SUBPEL_FILTERS[foff + 5] * (src[off + 2 * s] as! i32) +
-           AV1_MC_SUBPEL_FILTERS[foff + 6] * (src[off + 3 * s] as! i32) +
-           AV1_MC_SUBPEL_FILTERS[foff + 7] * (src[off + 4 * s] as! i32);
-}
-
-fn av1_mc_put_8tap_hv(
-    dst:        u8[:],
-    dst_off:    i64,
-    dst_stride: i64,
-    src:        const u8[:],
-    src_off:    i64,
-    src_stride: i64,
-    w:          i64,
-    h:          i64,
-    fh_off:     i64,
-    fv_off:     i64,
-    mid:        i16[:],
-) {
-    var so = src_off - src_stride * 3;
-    var m_off: i64 = 0;
-    for _ in h + 7 {
-        for x in w { mid[m_off + x] = ((av1_tap8_u8(src, so + x, 1, fh_off) + 2) >> 2) as! i16; }
-        m_off += 128;
-        so += src_stride;
-    }
-    m_off = 128 * 3;
-    var doff = dst_off;
-    for _ in h {
-        for x in w { dst[doff + x] = clamp_u8((av1_tap8_i16(mid, m_off + x, 128, fv_off) + 512) >> 10); }
-        m_off += 128;
-        doff += dst_stride;
-    }
-}
-
 fn av1_mc_put_copy(dst: u8[:], dst_off: i64, ds: i64, src: const u8[:], src_off: i64, ss: i64, w: i64, h: i64) {
     var doff = dst_off;
     var soff = src_off;
     for _ in h {
         for x in w { dst[doff + x] = src[soff + x]; }
-        doff += ds;
-        soff += ss;
-    }
-}
-
-fn av1_mc_put_1d(
-    dst:     u8[:],
-    dst_off: i64,
-    ds:      i64,
-    src:     const u8[:],
-    src_off: i64,
-    ss:      i64,
-    w:       i64,
-    h:       i64,
-    foff:    i64,
-    tap_s:   i64,
-    rnd:     i32,
-) {
-    var doff = dst_off;
-    var soff = src_off;
-    for _ in h {
-        for x in w { dst[doff + x] = clamp_u8((av1_tap8_u8(src, soff + x, tap_s, foff) + rnd) >> 6); }
         doff += ds;
         soff += ss;
     }
@@ -234,33 +172,6 @@ fn av1_mc_put(
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
     let fv_off = av1_subpel_tap_off(flt_v, my, h);
     ktv_av1_mc_put_u8(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, fh_off, fv_off, mid);
-}
-
-fn av1_mc_prep_hv(tmp: i16[:], src: const u8[:], src_off: i64, ss: i64, w: i64, h: i64, fh_off: i64, fv_off: i64, mid: i16[:]) {
-    var soff = src_off - ss * 3;
-    var m_off: i64 = 0;
-    for _ in h + 7 {
-        for x in w { mid[m_off + x] = ((av1_tap8_u8(src, soff + x, 1, fh_off) + 2) >> 2) as! i16; }
-        m_off += 128;
-        soff += ss;
-    }
-    m_off = 128 * 3;
-    var toff: i64 = 0;
-    for _ in h {
-        for x in w { tmp[toff + x] = ((av1_tap8_i16(mid, m_off + x, 128, fv_off) + 32) >> 6) as! i16; }
-        m_off += 128;
-        toff += w;
-    }
-}
-
-fn av1_mc_prep_1d(tmp: i16[:], src: const u8[:], src_off: i64, ss: i64, w: i64, h: i64, foff: i64, tap_s: i64) {
-    var soff = src_off;
-    var toff: i64 = 0;
-    for _ in h {
-        for x in w { tmp[toff + x] = ((av1_tap8_u8(src, soff + x, tap_s, foff) + 2) >> 2) as! i16; }
-        toff += w;
-        soff += ss;
-    }
 }
 
 fn av1_mc_prep_copy(tmp: i16[:], src: const u8[:], src_off: i64, ss: i64, w: i64, h: i64) {
@@ -1003,16 +914,6 @@ fn av1_tap8_u16(src: const u16[:], off: i64, s: i64, foff: i64) -> i32 {
            AV1_MC_SUBPEL_FILTERS[foff + 7] * (src[off + 4 * s] as! i32);
 }
 
-fn av1_mc_hv_mid_u16(mid: i16[:], src: const u16[:], src_off: i64, ss: i64, w: i64, h: i64, fh_off: i64) {
-    var soff = src_off - ss * 3;
-    var m_off: i64 = 0;
-    for _ in h + 7 {
-        for x in w { mid[m_off + x] = ((av1_tap8_u16(src, soff + x, 1, fh_off) + 2) >> 2) as! i16; }
-        m_off += 128;
-        soff += ss;
-    }
-}
-
 fn av1_mc_bilin_hv_mid_u16(mid: i16[:], src: const u16[:], src_off: i64, ss: i64, w: i64, h: i64, mx: i32) {
     var soff = src_off;
     var m_off: i64 = 0;
@@ -1027,32 +928,11 @@ fn av1_mc_bilin_hv_mid_u16(mid: i16[:], src: const u16[:], src_off: i64, ss: i64
     }
 }
 
-fn av1_mc_put_8tap_hv_u16(dst: u16[:], dst_off: i64, ds: i64, src: const u16[:], src_off: i64, ss: i64, w: i64, h: i64, fh_off: i64, fv_off: i64, mid: i16[:], max_px: i32) {
-    av1_mc_hv_mid_u16(mid, src, src_off, ss, w, h, fh_off);
-    var m_off: i64 = 128 * 3;
-    var doff = dst_off;
-    for _ in h {
-        for x in w { dst[doff + x] = iclip((av1_tap8_i16(mid, m_off + x, 128, fv_off) + 512) >> 10, 0, max_px) as! u16; }
-        m_off += 128;
-        doff += ds;
-    }
-}
-
 fn av1_mc_put_copy_u16(dst: u16[:], dst_off: i64, ds: i64, src: const u16[:], src_off: i64, ss: i64, w: i64, h: i64, max_px: i32) {
     var doff = dst_off;
     var soff = src_off;
     for _ in h {
         for x in w { dst[doff + x] = iclip(src[soff + x], 0, max_px) as! u16; }
-        doff += ds;
-        soff += ss;
-    }
-}
-
-fn av1_mc_put_1d_u16(dst: u16[:], dst_off: i64, ds: i64, src: const u16[:], src_off: i64, ss: i64, w: i64, h: i64, foff: i64, tap_s: i64, rnd: i32, max_px: i32) {
-    var doff = dst_off;
-    var soff = src_off;
-    for _ in h {
-        for x in w { dst[doff + x] = iclip((av1_tap8_u16(src, soff + x, tap_s, foff) + rnd) >> 6, 0, max_px) as! u16; }
         doff += ds;
         soff += ss;
     }
@@ -1114,27 +994,6 @@ fn av1_mc_put_u16(
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
     let fv_off = av1_subpel_tap_off(flt_v, my, h);
     ktv_av1_mc_put_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, fh_off, fv_off, mid, max_px);
-}
-
-fn av1_mc_prep_hv_u16(tmp: i16[:], src: const u16[:], src_off: i64, ss: i64, w: i64, h: i64, fh_off: i64, fv_off: i64, mid: i16[:], bias: i32) {
-    av1_mc_hv_mid_u16(mid, src, src_off, ss, w, h, fh_off);
-    var m_off: i64 = 128 * 3;
-    var toff:  i64 = 0;
-    for _ in h {
-        for x in w { tmp[toff + x] = (((av1_tap8_i16(mid, m_off + x, 128, fv_off) + 32) >> 6) - bias) as! i16; }
-        m_off += 128;
-        toff += w;
-    }
-}
-
-fn av1_mc_prep_1d_u16(tmp: i16[:], src: const u16[:], src_off: i64, ss: i64, w: i64, h: i64, foff: i64, tap_s: i64, bias: i32) {
-    var soff = src_off;
-    var toff: i64 = 0;
-    for _ in h {
-        for x in w { tmp[toff + x] = (((av1_tap8_u16(src, soff + x, tap_s, foff) + 2) >> 2) - bias) as! i16; }
-        toff += w;
-        soff += ss;
-    }
 }
 
 fn av1_mc_prep_copy_u16(tmp: i16[:], src: const u16[:], src_off: i64, ss: i64, w: i64, h: i64, bias: i32) {

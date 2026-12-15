@@ -105,17 +105,6 @@ fn av1_fix_int_mv_precision(mv: Av1Mv&) {
     mv.y = ((y - (y >> 15) + 3) & ~7) as! i16;
 }
 
-fn av1_fix_mv_precision(hdr: const Av1FrameHeader&, mv: Av1Mv&) {
-    if hdr.force_integer_mv {
-        av1_fix_int_mv_precision(mv);
-    } else if !hdr.hp {
-        let x: i32 = mv.x;
-        let y: i32 = mv.y;
-        mv.x = ((x - (x >> 15)) & ~1) as! i16;
-        mv.y = ((y - (y >> 15)) & ~1) as! i16;
-    }
-}
-
 fn av1_get_gmv_2d(gmv: const Av1WarpedParams&, bx4: i32, by4: i32, bw4: i32, bh4: i32, hdr: const Av1FrameHeader&) -> Av1Mv {
     if gmv.wm_type == AV1_WM_IDENTITY { return av1_mv_zero(); }
     if gmv.wm_type == AV1_WM_TRANSLATION {
@@ -1272,11 +1261,4 @@ fn av1_find_affine_int(
     wm.matrix[5] = av1_get_mult_shift((a00 as! i64) * by1 - (a01 as! i64) * by0, idet, shift, 57345, 73727);
     av1_set_affine_mv2d(bw4, bh4, mv, wm, bx4, by4);
     return false;
-}
-
-fn av1_get_drl_context(mvstack: const Av1RefMvCand[:], ref_idx: i32) -> i32 {
-    if mvstack[ref_idx].weight >= 640 {
-        return if mvstack[ref_idx + 1].weight < 640 { 1 } else { 0 };
-    }
-    return if mvstack[ref_idx + 1].weight < 640 { 2 } else { 0 };
 }

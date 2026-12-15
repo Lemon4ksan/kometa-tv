@@ -54,10 +54,6 @@ fn h264_br_more_rbsp_data(br: const H264BitReader&) -> bool {
     return !br.overread && br.bit_pos < br.stop_bit_pos;
 }
 
-fn h264_br_byte_aligned(br: const H264BitReader&) -> bool {
-    return (br.bit_pos & 7) == 0;
-}
-
 fn h264_br_align(br: H264BitReader&) {
     let rem = br.bit_pos & 7;
     if rem != 0 { br.bit_pos += 8 - rem; }

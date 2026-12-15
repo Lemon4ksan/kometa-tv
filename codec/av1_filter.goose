@@ -100,111 +100,6 @@ fn av1_lf_calc_eih(lut: Av1FilterLUT&, sharpness: i32) {
     }
 }
 
-fn av1_lf_filter4_tap(buf: u8[:], off: i64, step: i64, hev_thr: i32) {
-    let p1: i32 = buf[off - 2 * step];
-    let p0: i32 = buf[off - step];
-    let q0: i32 = buf[off];
-    let q1: i32 = buf[off + step];
-    let hev = iabs(p1 - p0) > hev_thr || iabs(q1 - q0) > hev_thr;
-    var f: i32 = if hev { iclip(p1 - q1, -128, 127) } else { 0 };
-    f = iclip(3 * (q0 - p0) + f, -128, 127);
-    let f1 = imin(f + 4, 127) >> 3;
-    let f2 = imin(f + 3, 127) >> 3;
-    buf[off - step] = clamp_u8(p0 + f2);
-    buf[off] = clamp_u8(q0 - f1);
-    if !hev {
-        let fo = (f1 + 1) >> 1;
-        buf[off - 2 * step] = clamp_u8(p1 + fo);
-        buf[off + step] = clamp_u8(q1 - fo);
-    }
-}
-
-fn av1_lf_filter6_wide(buf: u8[:], off: i64, step: i64) {
-    let p2: i32 = buf[off - 3 * step];
-    let p1: i32 = buf[off - 2 * step];
-    let p0: i32 = buf[off - step];
-    let q0: i32 = buf[off];
-    let q1: i32 = buf[off + step];
-    let q2: i32 = buf[off + 2 * step];
-    buf[off - 2 * step] = ((3 * p2 + 2 * p1 + 2 * p0 + q0 + 4) >> 3) as! u8;
-    buf[off - step] = ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3) as! u8;
-    buf[off] = ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3) as! u8;
-    buf[off + step] = ((p0 + 2 * q0 + 2 * q1 + 3 * q2 + 4) >> 3) as! u8;
-}
-
-fn av1_lf_filter8_wide(buf: u8[:], off: i64, step: i64) {
-    let p3: i32 = buf[off - 4 * step];
-    let p2: i32 = buf[off - 3 * step];
-    let p1: i32 = buf[off - 2 * step];
-    let p0: i32 = buf[off - step];
-    let q0: i32 = buf[off];
-    let q1: i32 = buf[off + step];
-    let q2: i32 = buf[off + 2 * step];
-    let q3: i32 = buf[off + 3 * step];
-    buf[off - 3 * step] = ((3 * p3 + 2 * p2 + p1 + p0 + q0 + 4) >> 3) as! u8;
-    buf[off - 2 * step] = ((2 * p3 + p2 + 2 * p1 + p0 + q0 + q1 + 4) >> 3) as! u8;
-    buf[off - step] = ((p3 + p2 + p1 + 2 * p0 + q0 + q1 + q2 + 4) >> 3) as! u8;
-    buf[off] = ((p2 + p1 + p0 + 2 * q0 + q1 + q2 + q3 + 4) >> 3) as! u8;
-    buf[off + step] = ((p1 + p0 + q0 + 2 * q1 + q2 + 2 * q3 + 4) >> 3) as! u8;
-    buf[off + 2 * step] = ((p0 + q0 + q1 + 2 * q2 + 3 * q3 + 4) >> 3) as! u8;
-}
-
-fn av1_lf_filter14_wide(buf: u8[:], off: i64, step: i64) {
-    let p6: i32 = buf[off - 7 * step]; let p5: i32 = buf[off - 6 * step];
-    let p4: i32 = buf[off - 5 * step]; let p3: i32 = buf[off - 4 * step];
-    let p2: i32 = buf[off - 3 * step]; let p1: i32 = buf[off - 2 * step];
-    let p0: i32 = buf[off - step];     let q0: i32 = buf[off];
-    let q1: i32 = buf[off + step];     let q2: i32 = buf[off + 2 * step];
-    let q3: i32 = buf[off + 3 * step]; let q4: i32 = buf[off + 4 * step];
-    let q5: i32 = buf[off + 5 * step]; let q6: i32 = buf[off + 6 * step];
-    buf[off - 6 * step] = ((7 * p6 + 2 * p5 + 2 * p4 + p3 + p2 + p1 + p0 + q0 + 8) >> 4) as! u8;
-    buf[off - 5 * step] = ((5 * p6 + 2 * p5 + 2 * p4 + 2 * p3 + p2 + p1 + p0 + q0 + q1 + 8) >> 4) as! u8;
-    buf[off - 4 * step] = ((4 * p6 + p5 + 2 * p4 + 2 * p3 + 2 * p2 + p1 + p0 + q0 + q1 + q2 + 8) >> 4) as! u8;
-    buf[off - 3 * step] = ((3 * p6 + p5 + p4 + 2 * p3 + 2 * p2 + 2 * p1 + p0 + q0 + q1 + q2 + q3 + 8) >> 4) as! u8;
-    buf[off - 2 * step] = ((2 * p6 + p5 + p4 + p3 + 2 * p2 + 2 * p1 + 2 * p0 + q0 + q1 + q2 + q3 + q4 + 8) >> 4) as! u8;
-    buf[off - step] = ((p6 + p5 + p4 + p3 + p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + q2 + q3 + q4 + q5 + 8) >> 4) as! u8;
-    buf[off] = ((p5 + p4 + p3 + p2 + p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + q3 + q4 + q5 + q6 + 8) >> 4) as! u8;
-    buf[off + step] = ((p4 + p3 + p2 + p1 + p0 + 2 * q0 + 2 * q1 + 2 * q2 + q3 + q4 + q5 + 2 * q6 + 8) >> 4) as! u8;
-    buf[off + 2 * step] = ((p3 + p2 + p1 + p0 + q0 + 2 * q1 + 2 * q2 + 2 * q3 + q4 + q5 + 3 * q6 + 8) >> 4) as! u8;
-    buf[off + 3 * step] = ((p2 + p1 + p0 + q0 + q1 + 2 * q2 + 2 * q3 + 2 * q4 + q5 + 4 * q6 + 8) >> 4) as! u8;
-    buf[off + 4 * step] = ((p1 + p0 + q0 + q1 + q2 + 2 * q3 + 2 * q4 + 2 * q5 + 5 * q6 + 8) >> 4) as! u8;
-    buf[off + 5 * step] = ((p0 + q0 + q1 + q2 + q3 + 2 * q4 + 2 * q5 + 7 * q6 + 8) >> 4) as! u8;
-}
-
-fn av1_lf_mask_ok(buf: const u8[:], off: i64, step: i64, lim: i32, blim: i32, wd: i32) -> bool {
-    let p1: i32 = buf[off - 2 * step]; let p0: i32 = buf[off - step];
-    let q0: i32 = buf[off];            let q1: i32 = buf[off + step];
-    var ok = iabs(p1 - p0) <= blim && iabs(q1 - q0) <= blim &&
-             (iabs(p0 - q0) * 2 + (iabs(p1 - q1) >> 1)) <= lim;
-    if !ok || wd <= 4 { return ok; }
-    let p2: i32 = buf[off - 3 * step]; let q2: i32 = buf[off + 2 * step];
-    ok = iabs(p2 - p1) <= blim && iabs(q2 - q1) <= blim;
-    if !ok || wd <= 6 { return ok; }
-    let p3: i32 = buf[off - 4 * step]; let q3: i32 = buf[off + 3 * step];
-    return iabs(p3 - p2) <= blim && iabs(q3 - q2) <= blim;
-}
-
-fn av1_lf_flat_le1(buf: const u8[:], off: i64, step: i64, k: i64, ref_p: i32, ref_q: i32) -> bool {
-    let p: i32 = buf[off - (k + 1) * step];
-    let q: i32 = buf[off + k * step];
-    return iabs(p - ref_p) <= 1 && iabs(q - ref_q) <= 1;
-}
-
-fn av1_lf_flat8in(buf: const u8[:], off: i64, step: i64, wd: i32) -> bool {
-    if wd < 6 { return false; }
-    let p0: i32 = buf[off - step]; let q0: i32 = buf[off];
-    if !av1_lf_flat_le1(buf, off, step, 1, p0, q0) { return false; }
-    if !av1_lf_flat_le1(buf, off, step, 2, p0, q0) { return false; }
-    return wd < 8 || av1_lf_flat_le1(buf, off, step, 3, p0, q0);
-}
-
-fn av1_lf_flat8out(buf: const u8[:], off: i64, step: i64) -> bool {
-    let p0: i32 = buf[off - step]; let q0: i32 = buf[off];
-    return av1_lf_flat_le1(buf, off, step, 4, p0, q0) &&
-           av1_lf_flat_le1(buf, off, step, 5, p0, q0) &&
-           av1_lf_flat_le1(buf, off, step, 6, p0, q0);
-}
-
 fn av1_loop_filter_edge(buf: u8[:], off: i64, sa: i64, sb: i64, e: i32, i: i32, h: i32, wd: i32) {
     ktv_av1_loop_filter_edge_u8(buf, off, sa, sb, e, i, h, wd);
 }
@@ -1098,83 +993,12 @@ fn av1_cdef_constrain(diff: i32, threshold: i32, shift: i32) -> i32 {
     return av1_apply_sign_i32(m, diff);
 }
 
-fn av1_cdef_padding(tmp: i16[:], src: const u8[:], stride: i64, x0: i32, y0: i32, bw: i32, bh: i32, pw: i32, ph: i32) {
-    let ye = bh + 2;
-    let xe = bw + 2;
-    for dy in -2..ye {
-        let py = y0 + dy;
-        let row_off = (dy + 2) * 12;
-        for dx in -2..xe {
-            let px = x0 + dx;
-            if py >= 0 && py < ph && px >= 0 && px < pw {
-                tmp[row_off + dx + 2] = src[py * stride + px];
-            } else {
-                tmp[row_off + dx + 2] = -32768;
-            }
-        }
-    }
-}
-
 fn av1_cdef_accum_tap(tmp: const i16[:], idx: i64, px: i32, tap: i32, thr: i32, sh: i32, sum: i32&, mn: i32&, mx: i32&) {
     let p: i32 = tmp[idx];
     if p < 0 { return; }
     sum += tap * av1_cdef_constrain(p - px, thr, sh);
     mn = imin(mn, p);
     mx = imax(mx, p);
-}
-
-fn av1_cdef_filt_px_both(tmp: const i16[:], base: i64, px: i32, dir: i32, pri: i32, sec: i32, psh: i32, ssh: i32, ptap: i32) -> u8 {
-    var sum: i32 = 0;
-    var mn = px;
-    var mx = px;
-    var pk = ptap;
-    for k in 0..2 {
-        let off1 = AV1_CDEF_DIRS[(dir + 2) * 2 + k] as! i64;
-        av1_cdef_accum_tap(tmp, base + off1, px, pk, pri, psh, sum, mn, mx);
-        av1_cdef_accum_tap(tmp, base - off1, px, pk, pri, psh, sum, mn, mx);
-        pk = (pk & 3) | 2;
-        let off2 = AV1_CDEF_DIRS[(dir + 4) * 2 + k] as! i64;
-        let off3 = AV1_CDEF_DIRS[dir * 2 + k] as! i64;
-        let sk: i32 = 2 - (k as! i32);
-        av1_cdef_accum_tap(tmp, base + off2, px, sk, sec, ssh, sum, mn, mx);
-        av1_cdef_accum_tap(tmp, base - off2, px, sk, sec, ssh, sum, mn, mx);
-        av1_cdef_accum_tap(tmp, base + off3, px, sk, sec, ssh, sum, mn, mx);
-        av1_cdef_accum_tap(tmp, base - off3, px, sk, sec, ssh, sum, mn, mx);
-    }
-    let sign_fix: i32 = if sum < 0 { 1 } else { 0 };
-    return iclip(px + ((sum - sign_fix + 8) >> 4), mn, mx) as! u8;
-}
-
-fn av1_cdef_filt_px_pri(tmp: const i16[:], base: i64, px: i32, dir: i32, pri: i32, psh: i32, ptap: i32) -> u8 {
-    var sum: i32 = 0;
-    var pk = ptap;
-    for k in 0..2 {
-        let off = AV1_CDEF_DIRS[(dir + 2) * 2 + k] as! i64;
-        let p0: i32 = tmp[base + off];
-        let p1: i32 = tmp[base - off];
-        if p0 >= 0 { sum += pk * av1_cdef_constrain(p0 - px, pri, psh); }
-        if p1 >= 0 { sum += pk * av1_cdef_constrain(p1 - px, pri, psh); }
-        pk = (pk & 3) | 2;
-    }
-    let sign_fix: i32 = if sum < 0 { 1 } else { 0 };
-    return (px + ((sum - sign_fix + 8) >> 4)) as! u8;
-}
-
-fn av1_cdef_filt_px_sec(tmp: const i16[:], base: i64, px: i32, dir: i32, sec: i32, ssh: i32) -> u8 {
-    var sum: i32 = 0;
-    for k in 0..2 {
-        let off1 = AV1_CDEF_DIRS[(dir + 4) * 2 + k] as! i64;
-        let off2 = AV1_CDEF_DIRS[dir * 2 + k] as! i64;
-        let sk: i32 = 2 - (k as! i32);
-        let s0: i32 = tmp[base + off1]; let s1: i32 = tmp[base - off1];
-        let s2: i32 = tmp[base + off2]; let s3: i32 = tmp[base - off2];
-        if s0 >= 0 { sum += sk * av1_cdef_constrain(s0 - px, sec, ssh); }
-        if s1 >= 0 { sum += sk * av1_cdef_constrain(s1 - px, sec, ssh); }
-        if s2 >= 0 { sum += sk * av1_cdef_constrain(s2 - px, sec, ssh); }
-        if s3 >= 0 { sum += sk * av1_cdef_constrain(s3 - px, sec, ssh); }
-    }
-    let sign_fix: i32 = if sum < 0 { 1 } else { 0 };
-    return (px + ((sum - sign_fix + 8) >> 4)) as! u8;
 }
 
 fn av1_cdef_filter_block(

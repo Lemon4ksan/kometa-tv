@@ -1075,6 +1075,37 @@ fn check_ebml_and_pull_seek() {
     check_mp4_moov_at_and_seek();
 }
 
+fn test_video_work_ergonomics() {
+    var pipe1 = kometa_tv::VideoStreamPipeline { work: kometa_tv::default_codec_work() };
+    var frm1 = kometa_video::VideoFrame { .. };
+    var ivf: u8[>..] = [];
+    var pkt: u8[>..] = [];
+    ivf_write_hdr(ivf, "VP90", 32, 32, 25, 1, 2);
+    for i in 2 {
+        load_vp9_pkt(i, pkt);
+        ivf_write_pkt(ivf, i as! u64, pkt[..]);
+    }
+    assert(kometa_tv::open_video_bytes(pipe1, ivf[..]) == kometa_tv::PipelineStatus.Ok);
+    let info = kometa_tv::stream_info(pipe1);
+    assert(info.ready && info.codec == kometa_tv::VideoCodec.Vp9 && info.width == 32 && info.height == 32);
+    var rgba: u8[>..] = [];
+    assert(kometa_tv::decode_next_rgba(pipe1, frm1, rgba) == kometa_tv::PipelineStatus.FrameReady);
+    assert(rgba.len == 32 * 32 * 4 && rgba[3] == 255);
+    assert(kometa_tv::pipeline_seek_ms(pipe1, 40) == kometa_tv::PipelineStatus.Ok);
+    assert(kometa_tv::decode_next_rgba(pipe1, frm1, rgba) == kometa_tv::PipelineStatus.FrameReady);
+    assert(frm1.pts_us == 40_000 && rgba[3] == 255);
+
+    var mp4:      u8[>..] = [];
+    var mp4_rgba: u8[>..] = [];
+    build_h264_mp4_clip(mp4);
+    assert(kometa_tv::open_video_bytes(pipe1, mp4[..]) == kometa_tv::PipelineStatus.Ok);
+    assert(kometa_tv::decode_next_rgba(pipe1, frm1, mp4_rgba) == kometa_tv::PipelineStatus.FrameReady);
+    assert(frm1.width == 32 && frm1.height == 24 && mp4_rgba.len == 32 * 24 * 4 && mp4_rgba[3] == 255);
+    assert(kometa_tv::pipeline_seek_ms(pipe1, 0) == kometa_tv::PipelineStatus.Ok);
+    assert(kometa_tv::decode_next_rgba(pipe1, frm1, mp4_rgba) == kometa_tv::PipelineStatus.FrameReady);
+    assert(frm1.pts_us == 0 && mp4_rgba[3] == 255);
+}
+
 fn main() {
     test_decoder_vp8_vp9();
     test_decoder_av1_and_errors();
@@ -1083,5 +1114,6 @@ fn main() {
     test_pipeline_webm_and_fmp4_av1();
     test_pipeline_mp4_h264_and_errors();
     check_ebml_and_pull_seek();
+    test_video_work_ergonomics();
     print("player tests ok\n");
 }

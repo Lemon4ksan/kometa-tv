@@ -66,20 +66,6 @@ fn yuv_coeffs_for_format(fmt: PixelFormat, cs: ColorSpace, range: ColorRange) ->
     return yuv_coeffs(cs, range);
 }
 
-// Converts one YCbCr pixel to `(r, g, b)` using Q14 integer math.
-fn yuv_pixel_to_rgb(c: YuvCoeffs, y_u8: u8, u_u8: u8, v_u8: u8) -> u8, u8, u8 {
-    let y_i: i32 = y_u8;
-    let u_i: i32 = u_u8;
-    let v_i: i32 = v_u8;
-    let yy:  i32 = (y_i - c.y_off) * c.cy + 8192;
-    let du:  i32 = u_i - 128;
-    let dv:  i32 = v_i - 128;
-    let r = clamp_u8((yy + c.rv * dv) >> 14);
-    let g = clamp_u8((yy - c.gu * du - c.gv * dv) >> 14);
-    let b = clamp_u8((yy + c.bu * du) >> 14);
-    return r, g, b;
-}
-
 inline fn read_u10_le(row: const u8[:], byte_off: i64) -> i32 {
     let lo: i32 = row[byte_off];
     let hi: i32 = row[byte_off + 1];
@@ -135,15 +121,6 @@ inline fn write_px4_pair_raw(
     dst[d + 7] = 255;
 }
 
-fn write_px4(dst: u8[:], off: i64, r: u8, g: u8, b: u8, order: RgbaOrder) {
-    guard off >= 0 && off + 4 <= dst.len else { return; }
-    if order == RgbaOrder.Bgra {
-        write_px4_raw(dst, off, b, g, r);
-    } else {
-        write_px4_raw(dst, off, r, g, b);
-    }
-}
-
 simd fn convert_gray_row_fast(
     y_row: const u8[:],
     dst:   u8[:],
@@ -176,17 +153,6 @@ simd fn convert_gray10_row_fast(
         let luma = clamp_u8(((y_i - c.y_off) * c.cy + 32768) >> 16);
         write_px4_raw(dst, x * 4, luma, luma, luma);
     }
-}
-
-fn convert_gray_row(
-    y_row: const u8[:],
-    dst:   u8[:],
-    width: i64,
-    c:     YuvCoeffs,
-    order: RgbaOrder,
-) {
-    let _ = order;
-    convert_gray_row_fast(y_row, dst, width, c);
 }
 
 inline fn convert_yuv_row_subx_pairs(

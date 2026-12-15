@@ -10,17 +10,20 @@ Pure-Goose video codecs, container demuxers, Sans-IO A/V playback engine, and de
 
 `kometa_video` and `kometa_tv` are strictly video-only for embedders such as the [`anser`](https://github.com/anser-web/anser) browser engine that route audio independently. `kometa_av` (`av/`) and the desktop player (`app/main.goose`) pair them with [`kometa-fm`](https://github.com/Lemon4ksan/kometa-fm) for audio decoding, clock synchronization, and audio DSP metering.
 
-## Architecture
+## Architecture (v0.2.0)
 
-- `codec/` (`namespace kometa_video`): freestanding Sans-IO video decoders for H.264 (CAVLC/CABAC, Main/High B-slices), VP8, VP9 (8-bit Profiles 0/1 and 10-bit Profiles 2/3), and AV1 (8-bit and 10-bit), image codecs (GIF LZW, Deflate, WebP VP8L), and opt-in per-frame `FrameTelemetry` and `BitrateHistory`.
+`kometa-tv` v0.2.0 keeps **100% of container demuxing, bitstream parsing, entropy decoding (CABAC/CAVLC, VP8/VP9/AV1 bool/symbol entropy), and DPB state management in pure Goose**, paired with thin, zero-malloc, stateless AVX2/SSSE3 numeric leaf shims (`shim/*.c`) for transforms, intra/inter prediction, loop/deblock/CDEF filtering, and YUV/HDR-to-RGBA8 color conversion:
+
+- `codec/` (`namespace kometa_video`): freestanding Sans-IO video decoders for H.264 (CAVLC/CABAC, Main/High B-slices), VP8, VP9 (8-bit Profiles 0/1 and 10-bit Profiles 2/3), and AV1 (8-bit and 10-bit), image codecs (GIF LZW, Deflate, WebP VP8L), runtime SIMD dispatch bridge (`codec/simd_bridge.goose`), and opt-in per-frame `FrameTelemetry` and `BitrateHistory`.
+- `shim/` (`video_simd.h`, `video_simd.c`, `video_simd_vp89.c`, `video_simd_h264.c`, `video_simd_av1.c`): zero-malloc (`malloc`/`calloc`/`realloc`/`free` free), stateless C11 AVX2/SSSE3 leaf kernels with runtime CPUID detection, `KOMETA_SIMD_DISABLE=1` scalar parity, and UBSan + adversarial bounds verification via `tests/shim_safety_test.c`.
 - `render/` (`namespace kometa_video`): planar `VideoFrame` buffers (8-bit and 10-bit YUV 4:2:0, 4:2:2, 4:4:4, Gray, RGBA8), BT.601/BT.709/BT.2020 color conversion (`to_rgba8`), and HDR10 PQ (ST 2084) / HLG (ARIB STD-B67) tone mapping with BT.2020-to-BT.709 gamut mapping to sRGB.
 - `media/` (`namespace kometa_tv`): Sans-IO container demuxers for MP4/fMP4 and MKV/WebM (with chapter extraction plus multi-audio and embedded subtitle track inspection), IVF, H.264 Annex B, and animated GIF/APNG/WebP.
-- `player/` (`namespace kometa_tv`): unified `VideoDecoder` facade and progressive/streaming `VideoStreamPipeline`.
-- `av/` (`namespace kometa_av`): Sans-IO `AvSession`, `AvClock`, `KeyCache` / `VideoWorkerCtrl`, H.264 seek checkpoints (`SeekCkptStore`), `MediaPlaylist`, SRT/WebVTT subtitle parser, `AbLoopState` / `VideoViewTransform` / `ResumeStore` / `PersistedPrefs`, video signal scopes (`av_scopes.goose`), `AudioAnalyzer` (`av_audio_meter.goose`), PNG encoder (`av_png.goose`), and telemetry ring buffer CSV/JSON exporter (`av_export.goose`).
+- `player/` (`namespace kometa_tv`): unified `VideoDecoder` facade, `default_codec_work()` single-call codec workspace builder, and progressive/streaming `VideoStreamPipeline` (`open_video_bytes`, `decode_next_rgba`, `pipeline_seek_ms`).
+- `av/` (`namespace kometa_av`): Sans-IO `AvSession`, workspace helpers (`default_av_work()`, `open_video_bytes`, `open_av_bytes`, `open_video_file`, `open_av_file`, `decode_next_frame`, `decode_next_rgba`, `av_seek_ms`), `AvClock`, `KeyCache` / `VideoWorkerCtrl`, H.264 seek checkpoints (`SeekCkptStore`), `MediaPlaylist`, SRT/WebVTT subtitle parser, `AbLoopState` / `VideoViewTransform` / `ResumeStore` / `PersistedPrefs`, video signal scopes (`av_scopes.goose`), `AudioAnalyzer` (`av_audio_meter.goose`), PNG encoder (`av_png.goose`), and telemetry ring buffer CSV/JSON exporter (`av_export.goose`).
 - `ui/` (`namespace kometa_tv_ui`): Raven DisplayList HUD, 4x4 supersampled SDF vector icons, and Signal & Codec Analyzer dock (`scopes_ui.goose`).
 - `app/`: desktop A/V player binary (`main.goose`), native Win32 OLE drop/clipboard/icon/console bridge (`win32_shell.c`), build sidecar (`main.build`), and Win32 icon/manifest assets (`kometa_tv.ico`, `kometa_tv.manifest`).
-- `mt/`: multi-threaded AV1 tile decode workers.
-- `tests/`, `benches/`, `tools/`: LIT unit tests, `benches/codec_bench.goose`, `tools/diff_oracle.py` (`ffmpeg` pixel-exactness oracle), `tools/setup_vendor.py`, `tools/gen_win32_assets.py`, `tools/stamp_win32_exe.py`, `tools/register_windows_assoc.ps1`, and `tools/package_dist.py`.
+- `mt/`: multi-threaded VP9 and AV1 tile decode workers (`mt/vp9_mt.goose`, `mt/av1_mt.goose`).
+- `tests/`, `benches/`, `tools/`: LIT unit tests, `tests/shim_safety_test.c`, `benches/codec_bench.goose`, `tools/diff_oracle.py` (`ffmpeg` pixel-exactness oracle), `tools/bench_vs_ref.py`, `tools/setup_vendor.py`, `tools/gen_win32_assets.py`, `tools/stamp_win32_exe.py`, `tools/register_windows_assoc.ps1`, and `tools/package_dist.py`.
 
 ## Supported formats
 
@@ -96,10 +99,48 @@ Analyzer hotkeys:
 
 ## Headless embedding (`anser`)
 
-All modules outside `ui/` and `app/` (`kometa_video.goose`, `kometa_tv.goose`, `av/av.goose`, `codec/`, `media/`, `player/`, `render/`, `mt/`) are Sans-IO and have no dependency on `raven` or windowing APIs.
+All modules outside `ui/` and `app/` (`kometa_video.goose`, `kometa_tv.goose`, `av/av.goose`, `codec/`, `media/`, `player/`, `render/`, `mt/`) are Sans-IO (except optional `open_video_file`/`open_av_file` helpers in `av/`) and have no dependency on `raven` or windowing APIs.
 
-- Video-only chunked streaming (`player/pipeline.goose`): initialize a `VideoStreamPipeline` with `pipeline_init`, append arbitrary byte chunks with `feed_bytes`, call `mark_eos` at end-of-stream, advance with `decode_step` or `decode_step_rgba8` until `PipelineStatus.NeedMoreInput` or `PipelineStatus.Eos`, query `stream_info`, and reclaim consumed bytes with `compact`.
-- Dual-track A/V and headless inspection (`av/av_session.goose`): initialize `AvSession` with `av_reset` or `av_reset_video`, satisfy `av_need` byte-range requests via `av_feed_read` / `av_feed_video_read` (or use `av_open_memory` / `av_open_video_memory`), step frames with `av_step_video_with_telemetry` and `av_step_audio_with_analyzer`, seek via `av_seek_us`, render scopes headlessly via `compute_frame_luma_stats`, `render_luma_waveform`, `render_rgb_parade`, `render_vectorscope`, and `apply_channel_view`, and export telemetry via `telem_export_csv` / `telem_export_json`.
+- **Video-only pipeline (`kometa_tv`)**: pair `VideoStreamPipeline { work: kometa_tv::default_codec_work() }` with a `VideoFrame`, open bytes via `open_video_bytes` (or stream chunks via `pipeline_init` / `feed_bytes` / `mark_eos` / `compact`), and decode packed RGBA8/BGRA8 frames with `decode_next_rgba` (or `decode_step` / `decode_step_rgba8`).
+- **Dual-track A/V and headless inspection (`kometa_av`)**: pair `AvSession` with `kometa_tv::default_codec_work()` and `kometa_av::default_av_work()`, open streams via `open_video_bytes` / `open_av_bytes` / `open_video_file` / `open_av_file` (or pump `av_need` byte-range requests via `av_feed_read` / `av_feed_video_read`), decode frames via `decode_next_frame` / `decode_next_rgba` (or `av_step_video_with_telemetry` / `av_step_audio_with_analyzer`), seek via `av_seek_ms` / `av_seek_us`, render scopes headlessly via `compute_frame_luma_stats`, `render_luma_waveform`, `render_rgb_parade`, `render_vectorscope`, and `apply_channel_view`, and export telemetry via `telem_export_csv` / `telem_export_json`.
+
+```goose
+import kometa_tv from "kometa-tv";
+
+fn decode_clip(raw: const u8[:]) {
+    var pipe = kometa_tv::VideoStreamPipeline { work: kometa_tv::default_codec_work() };
+    var frm  = kometa_video::VideoFrame { .. };
+    var rgba: u8[>..] = [];
+
+    if kometa_tv::open_video_bytes(pipe, raw) == kometa_tv::PipelineStatus.Ok {
+        while kometa_tv::decode_next_rgba(pipe, frm, rgba) == kometa_tv::PipelineStatus.FrameReady {
+            // `rgba[0 .. frm.width * frm.height * 4]` holds packed RGBA8 pixels at `frm.pts_us`.
+        }
+    }
+}
+```
+
+Setting `KOMETA_SIMD_DISABLE=1` in the environment (or calling `kometa_video::simd_set_enabled(false)`) forces pure scalar execution with bit-identical output across all codecs and color converters.
+
+## 1080p performance (v0.2.0)
+
+Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 Model 151 Stepping 5`, i5-12400F, 12 logical cores) comparing v0.1.0 baseline (`465ee0f`) -> v0.2.0 (`3059a8e`) against `ffmpeg 9.0.2`:
+
+| Case | Mode | T | Baseline (fps) | v0.2.0 (fps) | Speedup | Current (MPix/s) | FFmpeg (fps) | Kometa/FFmpeg |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `h264_1080p_1t` | `h264_decode` | 1 | 51.17 | 58.79 | 1.15x | 121.90 | 205.41 | 0.286x |
+| `vp8_1080p_1t` | `vp8_decode` | 1 | 56.90 | 145.62 | 2.56x | 301.97 | 250.47 | 0.581x |
+| `vp9_8bit_1080p_1t` | `vp9_decode` | 1 | 20.76 | 65.11 | 3.14x | 135.02 | 144.36 | 0.451x |
+| `vp9_8bit_1080p_mt` | `vp9_decode` | 6 | 22.53 | 135.71 | 6.02x | 281.42 | 328.03 | 0.414x |
+| `vp9_10bit_1080p_1t` | `vp9_decode` | 1 | 22.56 | 75.12 | 3.33x | 155.77 | 144.81 | 0.519x |
+| `vp9_10bit_1080p_mt` | `vp9_decode` | 6 | 23.30 | 119.36 | 5.12x | 247.50 | 240.14 | 0.497x |
+| `av1_8bit_1080p_1t` | `av1_decode` | 1 | 16.87 | 23.92 | 1.42x | 49.60 | 219.68 | 0.109x |
+| `av1_8bit_1080p_mt` | `av1_decode` | 6 | 11.34 | 28.03 | 2.47x | 58.13 | 671.30 | 0.042x |
+| `av1_10bit_1080p_1t` | `av1_decode` | 1 | 23.72 | 23.29 | 0.98x | 48.29 | 155.98 | 0.149x |
+| `av1_10bit_1080p_mt` | `av1_decode` | 6 | 8.13 | 26.55 | 3.27x | 55.04 | 659.92 | 0.040x |
+| `yuv8_rgba_1080p` | `yuv8_rgba` | 1 | 609.88 | 1121.16 | 1.84x | 2324.84 | 257.96 | 4.346x |
+| `yuv10_rgba_1080p` | `yuv10_rgba` | 1 | 680.00 | 1089.14 | 1.60x | 2258.45 | 184.81 | 5.893x |
+| `hdr10_rgba_1080p` | `hdr10_rgba` | 1 | 30.11 | 180.10 | 5.98x | 373.46 | 76.40 | 2.357x |
 
 ## Build, Windows assets, and packaging
 

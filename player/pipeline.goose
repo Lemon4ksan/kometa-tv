@@ -67,6 +67,7 @@ root struct VideoStreamPipeline {
     header_duration_us:     i64                  = 0,
     dropped_bytes:          i64                  = 0,
     auto_compact_threshold: i64                  = 65536,
+    seek_preroll_us:        i64                  = -1,
 }
 
 fn pipeline_map_video_err(err: kometa_video::VideoError) -> PipelineStatus {
@@ -131,6 +132,7 @@ fn pipeline_reset(p: VideoStreamPipeline&) {
     p.draining_h264 = false;
     p.flushing_eos = false;
     p.dropped_bytes = 0;
+    p.seek_preroll_us = -1;
     pipeline_reset_cursors(p);
     p.dec.clear(p.work);
 }
@@ -387,7 +389,18 @@ fn pipeline_step_once(p: VideoStreamPipeline&, out: kometa_video::VideoFrame&) -
 fn decode_step(p: VideoStreamPipeline&, out: kometa_video::VideoFrame&) -> PipelineStatus {
     loop {
         let done, st = pipeline_step_once(p, out);
-        if done { return st; }
+        if done {
+            if st == PipelineStatus.FrameReady && p.seek_preroll_us >= 0 {
+                if out.pts_us < p.seek_preroll_us { continue; }
+                p.seek_preroll_us = -1;
+                p.dec.skip_export_before_us = -1;
+            }
+            if st == PipelineStatus.Eos {
+                p.seek_preroll_us = -1;
+                p.dec.skip_export_before_us = -1;
+            }
+            return st;
+        }
     }
 }
 
@@ -404,4 +417,59 @@ fn decode_step_rgba8(
     let rerr = kometa_video::to_rgba8(frame_tmp, rgba_out, out_stride, order);
     if !kometa_video::ok(rerr) { return pipeline_map_video_err(rerr); }
     return PipelineStatus.FrameReady;
+}
+
+// Opens an in-memory encoded stream (`IVF`, `WebM`/`MKV`, `MP4`/`fMP4`, or H.264 Annex B) and probes its header.
+fn open_video_bytes(
+    p:         VideoStreamPipeline&,
+    raw:       const u8[:],
+    container: VideoStreamContainer = VideoStreamContainer.Auto,
+) -> PipelineStatus {
+    pipeline_init(p, container, VideoInputMode.Progressive);
+    feed_bytes(p, raw);
+    mark_eos(p);
+    if raw.len == 0 { return PipelineStatus.InvalidHeader; }
+    return pipeline_open_header(p);
+}
+
+// Decodes the next visible frame and writes packed RGBA8/BGRA8 pixels into `rgba_out`, growing it as needed.
+fn decode_next_rgba(
+    p:         VideoStreamPipeline&,
+    frame_tmp: kometa_video::VideoFrame&,
+    rgba_out:  u8[>..]&,
+    order:     kometa_video::RgbaOrder = kometa_video::RgbaOrder.Rgba,
+) -> PipelineStatus {
+    let st = decode_step(p, frame_tmp);
+    if st != PipelineStatus.FrameReady { return st; }
+    let need = frame_tmp.width * frame_tmp.height * 4;
+    guard frame_tmp.width > 0 && frame_tmp.height > 0 && need > 0 else {
+        return PipelineStatus.Corrupted;
+    }
+    if rgba_out.len < need {
+        rgba_out.resize(need, 0);
+    }
+    let rerr = kometa_video::to_rgba8(frame_tmp, rgba_out[0..need], 0, order);
+    if !kometa_video::ok(rerr) { return pipeline_map_video_err(rerr); }
+    return PipelineStatus.FrameReady;
+}
+
+// Seeks a progressive in-memory `VideoStreamPipeline` to `target_ms` milliseconds.
+fn pipeline_seek_ms(p: VideoStreamPipeline&, target_ms: i64) -> PipelineStatus {
+    guard p.header_parsed else { return PipelineStatus.InvalidHeader; }
+    let tgt_us: i64 = if target_ms > 0 { target_ms * 1000 } else { 0 };
+    p.draining_h264 = false;
+    p.flushing_eos = false;
+    p.seek_preroll_us = if tgt_us > 0 { tgt_us } else { -1 };
+    p.dec.skip_export_before_us = -1;
+    if p.container == VideoStreamContainer.Mp4 && !p.mp4.is_fragmented {
+        let kidx = mp4_find_seek_sample(p.mp4, tgt_us);
+        guard kidx >= 0 else { return PipelineStatus.Corrupted; }
+        p.dec.reset(p.work);
+        p.mp4.pos = kidx;
+        return PipelineStatus.Ok;
+    }
+    p.header_parsed = false;
+    pipeline_reset_cursors(p);
+    p.dec.clear(p.work);
+    return pipeline_open_header(p);
 }

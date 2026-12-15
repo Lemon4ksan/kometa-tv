@@ -1822,3 +1822,133 @@ fn av_open_memory(
     }
     return st;
 }
+
+var g_default_av_frame:     kometa_video::VideoFrame   = kometa_video::VideoFrame { .. };
+var g_default_av_audio_ds:  kometa::DeckSource         = kometa::DeckSource { .. };
+var g_default_av_audio_dec: kometa_codec::AudioDecoder = kometa_codec::AudioDecoder { .. };
+
+// Returns an `AvWork` wired to module-owned default frame and audio workspaces.
+fn default_av_work() -> AvWork {
+    return AvWork {
+        frame:     g_default_av_frame,
+        audio_ds:  g_default_av_audio_ds,
+        audio_dec: g_default_av_audio_dec,
+    };
+}
+
+fn av_pump_mem(
+    s:       AvSession&,
+    vid:     kometa_tv::VideoCodecWork&,
+    work:    AvWork&,
+    raw:     const u8[:],
+    init_st: AvStatus,
+) -> AvStatus {
+    var st = init_st;
+    while st == AvStatus.NeedRead {
+        let off, take, ok = av_memory_next_slice(s, raw);
+        guard ok else { return av_fail(s); }
+        let chunk = kometa_tv::slice_range(raw, off, take);
+        guard chunk.len == take else { return av_fail(s); }
+        st = av_feed_read(s, vid, work, off, chunk);
+    }
+    return st;
+}
+
+// Opens an in-memory container slice for video-only playback using `vid`.
+fn open_video_bytes(s: AvSession&, vid: kometa_tv::VideoCodecWork&, raw: const u8[:]) -> AvStatus {
+    return av_open_video_memory(s, vid, raw);
+}
+
+// Opens an in-memory container slice for dual-track A/V playback using `vid` and `work`.
+fn open_av_bytes(
+    s:              AvSession&,
+    vid:            kometa_tv::VideoCodecWork&,
+    work:           AvWork&,
+    raw:            const u8[:],
+    downmix_stereo: bool = true,
+) -> AvStatus {
+    return av_open_memory(s, vid, work, raw, downmix_stereo);
+}
+
+// Reads `path` into `raw_out` and opens it for video-only playback using `vid`.
+fn open_video_file(s: AvSession&, vid: kometa_tv::VideoCodecWork&, path: const u8[:], raw_out: u8[>..]&) -> AvStatus {
+    raw_out.clear();
+    guard read_file(path, raw_out) && raw_out.len > 0 else { return av_fail(s); }
+    return av_open_video_memory(s, vid, raw_out[..]);
+}
+
+// Reads `path` into `raw_out` and opens it for dual-track A/V playback using `vid` and `work`.
+fn open_av_file(
+    s:              AvSession&,
+    vid:            kometa_tv::VideoCodecWork&,
+    work:           AvWork&,
+    path:           const u8[:],
+    raw_out:        u8[>..]&,
+    downmix_stereo: bool = true,
+) -> AvStatus {
+    raw_out.clear();
+    guard read_file(path, raw_out) && raw_out.len > 0 else { return av_fail(s); }
+    return av_open_memory(s, vid, work, raw_out[..], downmix_stereo);
+}
+
+// Advances video decoding on `s`/`vid` (fulfilling `NeedRead` from `raw`) until a frame is in `frm`, EOS, or error.
+fn decode_next_frame(
+    s:   AvSession&,
+    vid: kometa_tv::VideoCodecWork&,
+    frm: kometa_video::VideoFrame&,
+    raw: const u8[:],
+) -> AvStatus {
+    loop {
+        let st = av_step_video(s, vid, frm);
+        if st == AvStatus.NeedRead {
+            var w = AvWork {
+                frame:     frm,
+                audio_ds:  g_default_av_audio_ds,
+                audio_dec: g_default_av_audio_dec,
+            };
+            let fst = av_pump_mem(s, vid, w, raw, st);
+            guard fst == AvStatus.Ok else { return fst; }
+            continue;
+        }
+        return st;
+    }
+}
+
+// Advances video decoding on `s`/`vid` into `frm` and writes packed RGBA8/BGRA8 pixels into `rgba_out`, growing it as needed.
+fn decode_next_rgba(
+    s:        AvSession&,
+    vid:      kometa_tv::VideoCodecWork&,
+    frm:      kometa_video::VideoFrame&,
+    raw:      const u8[:],
+    rgba_out: u8[>..]&,
+    order:    kometa_video::RgbaOrder = kometa_video::RgbaOrder.Rgba,
+) -> AvStatus {
+    let st = decode_next_frame(s, vid, frm, raw);
+    if st != AvStatus.VideoFrame { return st; }
+    let w = frm.width;
+    let h = frm.height;
+    let need = w * h * 4;
+    guard w > 0 && h > 0 && need > 0 else { return av_fail(s); }
+    if rgba_out.len < need {
+        rgba_out.resize(need, 0);
+    }
+    let rerr = kometa_video::to_rgba8(frm, rgba_out[0..need], 0, order);
+    guard kometa_video::ok(rerr) else { return av_fail_video(s, rerr); }
+    return AvStatus.VideoFrame;
+}
+
+// Seeks `s`/`vid`/`work` to `target_ms` milliseconds, fulfilling any audio seek reads from `raw`.
+fn av_seek_ms(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    work:      AvWork&,
+    raw:       const u8[:],
+    target_ms: i64,
+) -> AvStatus {
+    let tgt_us: i64 = if target_ms > 0 { target_ms * 1000 } else { 0 };
+    let st = av_seek_us(s, vid, work, tgt_us);
+    if st == AvStatus.NeedRead {
+        return av_pump_mem(s, vid, work, raw, st);
+    }
+    return st;
+}
