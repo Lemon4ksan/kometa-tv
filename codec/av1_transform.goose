@@ -4,6 +4,41 @@
 // AV1 2D inverse transforms and coefficient-scan last-row lookup tables.
 namespace kometa_video;
 
+extern fn ktv_av1_inv_txfm_add_u8(
+    dst:     u8[:],
+    dst_off: i64,
+    stride:  i64,
+    coeff:   i32[:],
+    tmp:     i32[:],
+    w:       i64,
+    h:       i64,
+    lw:      i32,
+    lh:      i32,
+    r1d:     i32,
+    c1d:     i32,
+    shift:   i32,
+    rect2:   i32,
+    lcol:    i64,
+) = "ktv_av1_inv_txfm_add_u8";
+
+extern fn ktv_av1_inv_txfm_add_u16(
+    dst:     u16[:],
+    dst_off: i64,
+    stride:  i64,
+    coeff:   i32[:],
+    tmp:     i32[:],
+    w:       i64,
+    h:       i64,
+    lw:      i32,
+    lh:      i32,
+    r1d:     i32,
+    c1d:     i32,
+    shift:   i32,
+    rect2:   i32,
+    lcol:    i64,
+    bd:      i32,
+) = "ktv_av1_inv_txfm_add_u16";
+
 const AV1_TX_SHIFT: u8[19] = [
     0, 1, 2, 2, 2, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2,
 ];
@@ -231,6 +266,14 @@ fn av1_inv_txfm_add(
         av1_inv_txfm_dc_only(dst, dst_off, stride, coeff, w, h, shift, rect2);
         return;
     }
+    if w <= 32 && h <= 32 {
+        let r1d:  i32 = AV1_TX_ROW_1D[txtp];
+        let c1d:  i32 = AV1_TX_COL_1D[txtp];
+        let lcol: i64 = av1_last_nonzero_col(lut, tx, eob, r1d, c1d, lw, h as! i32);
+        let r2:   i32 = if rect2 { 1 } else { 0 };
+        ktv_av1_inv_txfm_add_u8(dst, dst_off, stride, coeff, tmp, w, h, lw, lh, r1d, c1d, shift, r2, lcol);
+        return;
+    }
     av1_inv_txfm_2d_core(
         coeff, eob, tx, txtp, lut, tmp,
         w, h, lw, lh, shift, rect2,
@@ -265,6 +308,14 @@ fn av1_inv_txfm_add_u16(
     let w, h, lw, lh, shift, rect2 = av1_txfm_dims(tx);
     if txtp == AV1_DCT_DCT && eob < 1 {
         av1_inv_txfm_dc_only_u16(dst, dst_off, stride, coeff, w, h, shift, rect2, bd);
+        return;
+    }
+    if w <= 32 && h <= 32 {
+        let r1d:  i32 = AV1_TX_ROW_1D[txtp];
+        let c1d:  i32 = AV1_TX_COL_1D[txtp];
+        let lcol: i64 = av1_last_nonzero_col(lut, tx, eob, r1d, c1d, lw, h as! i32);
+        let r2:   i32 = if rect2 { 1 } else { 0 };
+        ktv_av1_inv_txfm_add_u16(dst, dst_off, stride, coeff, tmp, w, h, lw, lh, r1d, c1d, shift, r2, lcol, bd);
         return;
     }
     let one:    i32 = 1;

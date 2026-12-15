@@ -4,6 +4,60 @@
 // AV1 inter motion compensation, warped affine MC, compound/OBMC/interintra blending, wedge masks, and resize.
 namespace kometa_video;
 
+extern fn ktv_av1_mc_put_u8(
+    dst:        u8[:],
+    dst_off:    i64,
+    dst_stride: i64,
+    src:        const u8[:],
+    src_off:    i64,
+    src_stride: i64,
+    w:          i64,
+    h:          i64,
+    fh_off:     i64,
+    fv_off:     i64,
+    mid:        i16[:],
+) = "ktv_av1_mc_put_u8";
+
+extern fn ktv_av1_mc_prep_u8(
+    tmp:        i16[:],
+    src:        const u8[:],
+    src_off:    i64,
+    src_stride: i64,
+    w:          i64,
+    h:          i64,
+    fh_off:     i64,
+    fv_off:     i64,
+    mid:        i16[:],
+) = "ktv_av1_mc_prep_u8";
+
+extern fn ktv_av1_mc_put_u16(
+    dst:        u16[:],
+    dst_off:    i64,
+    dst_stride: i64,
+    src:        const u16[:],
+    src_off:    i64,
+    src_stride: i64,
+    w:          i64,
+    h:          i64,
+    fh_off:     i64,
+    fv_off:     i64,
+    mid:        i16[:],
+    max_px:     i32,
+) = "ktv_av1_mc_put_u16";
+
+extern fn ktv_av1_mc_prep_u16(
+    tmp:        i16[:],
+    src:        const u16[:],
+    src_off:    i64,
+    src_stride: i64,
+    w:          i64,
+    h:          i64,
+    fh_off:     i64,
+    fv_off:     i64,
+    mid:        i16[:],
+    bias:       i32,
+) = "ktv_av1_mc_prep_u16";
+
 fn av1_subpel_tap_off(flt: i32, subpel: i32, sz: i64) -> i64 {
     if subpel == 0 { return -1; }
     let set_idx: i32 = if sz > 4 { flt } else { 3 + (flt & 1) };
@@ -179,15 +233,7 @@ fn av1_mc_put(
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
     let fv_off = av1_subpel_tap_off(flt_v, my, h);
-    if fh_off >= 0 && fv_off >= 0 {
-        av1_mc_put_8tap_hv(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, fh_off, fv_off, mid);
-    } else if fh_off >= 0 {
-        av1_mc_put_1d(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, fh_off, 1, 34);
-    } else if fv_off >= 0 {
-        av1_mc_put_1d(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, fv_off, src_stride, 32);
-    } else {
-        av1_mc_put_copy(dst, dst_off, dst_stride, src, src_off, src_stride, w, h);
-    }
+    ktv_av1_mc_put_u8(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, fh_off, fv_off, mid);
 }
 
 fn av1_mc_prep_hv(tmp: i16[:], src: const u8[:], src_off: i64, ss: i64, w: i64, h: i64, fh_off: i64, fv_off: i64, mid: i16[:]) {
@@ -291,10 +337,7 @@ fn av1_mc_prep(
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
     let fv_off = av1_subpel_tap_off(flt_v, my, h);
-    if fh_off >= 0 && fv_off >= 0 { av1_mc_prep_hv(tmp, src, src_off, src_stride, w, h, fh_off, fv_off, mid); }
-    else if fh_off >= 0 { av1_mc_prep_1d(tmp, src, src_off, src_stride, w, h, fh_off, 1); }
-    else if fv_off >= 0 { av1_mc_prep_1d(tmp, src, src_off, src_stride, w, h, fv_off, src_stride); }
-    else { av1_mc_prep_copy(tmp, src, src_off, src_stride, w, h); }
+    ktv_av1_mc_prep_u8(tmp, src, src_off, src_stride, w, h, fh_off, fv_off, mid);
 }
 
 fn av1_scaled_fill_row(mid: i16[:], row_i: i64, src: const u8[:], soff: i64, w: i64, mx: i32, dx: i32, flt_h: i32) {
@@ -1070,15 +1113,7 @@ fn av1_mc_put_u16(
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
     let fv_off = av1_subpel_tap_off(flt_v, my, h);
-    if fh_off >= 0 && fv_off >= 0 {
-        av1_mc_put_8tap_hv_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, fh_off, fv_off, mid, max_px);
-    } else if fh_off >= 0 {
-        av1_mc_put_1d_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, fh_off, 1, 34, max_px);
-    } else if fv_off >= 0 {
-        av1_mc_put_1d_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, fv_off, src_stride, 32, max_px);
-    } else {
-        av1_mc_put_copy_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, max_px);
-    }
+    ktv_av1_mc_put_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, fh_off, fv_off, mid, max_px);
 }
 
 fn av1_mc_prep_hv_u16(tmp: i16[:], src: const u16[:], src_off: i64, ss: i64, w: i64, h: i64, fh_off: i64, fv_off: i64, mid: i16[:], bias: i32) {
@@ -1168,10 +1203,7 @@ fn av1_mc_prep_u16(
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
     let fv_off = av1_subpel_tap_off(flt_v, my, h);
-    if fh_off >= 0 && fv_off >= 0 { av1_mc_prep_hv_u16(tmp, src, src_off, src_stride, w, h, fh_off, fv_off, mid, bias); }
-    else if fh_off >= 0 { av1_mc_prep_1d_u16(tmp, src, src_off, src_stride, w, h, fh_off, 1, bias); }
-    else if fv_off >= 0 { av1_mc_prep_1d_u16(tmp, src, src_off, src_stride, w, h, fv_off, src_stride, bias); }
-    else { av1_mc_prep_copy_u16(tmp, src, src_off, src_stride, w, h, bias); }
+    ktv_av1_mc_prep_u16(tmp, src, src_off, src_stride, w, h, fh_off, fv_off, mid, bias);
 }
 
 fn av1_scaled_fill_row_u16(mid: i16[:], row_i: i64, src: const u16[:], soff: i64, w: i64, mx: i32, dx: i32, flt_h: i32) {

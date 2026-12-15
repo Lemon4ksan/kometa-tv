@@ -540,6 +540,7 @@ struct Av1TileState {
 
 root struct Av1TileWork {
     inited:          bool                = false,
+    mt_ctx_id:       i64                 = -1,
     tree128:         Av1EdgeNode[>..]    = [],
     tree64:          Av1EdgeNode[>..]    = [],
     last_col_lut:    Av1LastColLut       = av1_last_col_lut_new(),

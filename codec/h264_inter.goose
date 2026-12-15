@@ -7,6 +7,38 @@
 // - 1/8-pel chroma bilinear motion compensation for 4:2:0
 namespace kometa_video;
 
+extern fn ktv_h264_mc_luma(
+    dst:       u8[:],
+    dst_off:   i64,
+    dst_str:   i64,
+    ref_plane: const u8[:],
+    ref_w:     i64,
+    ref_h:     i64,
+    ref_str:   i64,
+    ix:        i64,
+    iy:        i64,
+    dx:        i64,
+    dy:        i64,
+    w:         i64,
+    h:         i64,
+) = "ktv_h264_mc_luma";
+
+extern fn ktv_h264_mc_chroma(
+    dst:       u8[:],
+    dst_off:   i64,
+    dst_str:   i64,
+    ref_plane: const u8[:],
+    ref_w:     i64,
+    ref_h:     i64,
+    ref_str:   i64,
+    ix:        i64,
+    iy:        i64,
+    dx:        i32,
+    dy:        i32,
+    w:         i64,
+    h:         i64,
+) = "ktv_h264_mc_chroma";
+
 // Partition geometry tags for directional MV prediction (Section 8.4.1.3.1).
 const H264_PART_OTHER:    i32 = 0;
 const H264_PART_16X8_TOP: i32 = 1;
@@ -494,6 +526,10 @@ fn h264_mc_luma(
     let iy = blk_y + (mv_y >> 2);
     let dx: i64 = mv_x & 3;
     let dy: i64 = mv_y & 3;
+    if simd_enabled() {
+        ktv_h264_mc_luma(dst, dst_off, dst_str, ref_plane, ref_w, ref_h, ref_str, ix, iy, dx, dy, w, h);
+        return;
+    }
     if h264_mc_luma_try_inbounds(dst, dst_off, dst_str, ref_plane, ref_w, ref_h, ref_str, ix, iy, dx, dy, w, h) {
         return;
     }
@@ -770,6 +806,10 @@ fn h264_mc_chroma(
     let iy = blk_y + (mv_y >> 3);
     let dx: i32 = mv_x & 7;
     let dy: i32 = mv_y & 7;
+    if simd_enabled() {
+        ktv_h264_mc_chroma(dst, dst_off, dst_str, ref_plane, ref_w, ref_h, ref_str, ix, iy, dx, dy, w, h);
+        return;
+    }
     if h264_mc_chroma_try_inbounds(dst, dst_off, dst_str, ref_plane, ref_w, ref_h, ref_str, ix, iy, dx, dy, w, h) {
         return;
     }

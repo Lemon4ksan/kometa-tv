@@ -7,6 +7,78 @@
 // - Macroblock raster deblocking respecting disable_deblocking_filter_idc (0, 1, 2)
 namespace kometa_video;
 
+extern fn ktv_h264_deblock_v_luma_normal(
+    plane: u8[:],
+    base:  i64,
+    str:   i64,
+    rows:  i64,
+    alpha: i32,
+    beta:  i32,
+    tc0:   i32,
+) = "ktv_h264_deblock_v_luma_normal";
+
+extern fn ktv_h264_deblock_v_luma_strong(
+    plane: u8[:],
+    base:  i64,
+    str:   i64,
+    rows:  i64,
+    alpha: i32,
+    beta:  i32,
+) = "ktv_h264_deblock_v_luma_strong";
+
+extern fn ktv_h264_deblock_v_chroma_rows(
+    plane:     u8[:],
+    base:      i64,
+    str:       i64,
+    rows:      i64,
+    alpha:     i32,
+    beta:      i32,
+    tc0:       i32,
+    is_strong: i32,
+) = "ktv_h264_deblock_v_chroma_rows";
+
+extern fn ktv_h264_deblock_h_luma_normal_span(
+    rm3:   const u8[:],
+    rm2:   u8[:],
+    rm1:   u8[:],
+    r0:    u8[:],
+    rp1:   u8[:],
+    rp2:   const u8[:],
+    start: i64,
+    len:   i64,
+    alpha: i32,
+    beta:  i32,
+    tc0:   i32,
+) = "ktv_h264_deblock_h_luma_normal_span";
+
+extern fn ktv_h264_deblock_h_luma_strong_span(
+    rm4:   const u8[:],
+    rm3:   u8[:],
+    rm2:   u8[:],
+    rm1:   u8[:],
+    r0:    u8[:],
+    rp1:   u8[:],
+    rp2:   u8[:],
+    rp3:   const u8[:],
+    start: i64,
+    len:   i64,
+    alpha: i32,
+    beta:  i32,
+) = "ktv_h264_deblock_h_luma_strong_span";
+
+extern fn ktv_h264_deblock_h_chroma_span(
+    rm2:       const u8[:],
+    rm1:       u8[:],
+    r0:        u8[:],
+    rp1:       const u8[:],
+    start:     i64,
+    len:       i64,
+    alpha:     i32,
+    beta:      i32,
+    tc0:       i32,
+    is_strong: i32,
+) = "ktv_h264_deblock_h_chroma_span";
+
 // Per-macroblock metadata needed by the H.264 deblocking filter pass.
 struct H264MbDeblockInfo {
     slice_id:      i32  = 0,
@@ -130,6 +202,10 @@ fn h264_deblock_v_luma_normal(
     tc0:   i32,
 ) {
     guard alpha > 0 && beta > 0 && rows > 0 else { return; }
+    if simd_enabled() {
+        ktv_h264_deblock_v_luma_normal(plane, base, str, rows, alpha, beta, tc0);
+        return;
+    }
     var ro = base - 3;
     for _ in rows {
         guard ro >= 0 && ro + 6 <= plane.len else { return; }
@@ -152,6 +228,10 @@ fn h264_deblock_v_luma_normal(
 // Filters `rows` vertical luma edge taps (`bS = 4`) using one 8-byte window slice per row.
 fn h264_deblock_v_luma_strong(plane: u8[:], base: i64, str: i64, rows: i64, alpha: i32, beta: i32) {
     guard alpha > 0 && beta > 0 && rows > 0 else { return; }
+    if simd_enabled() {
+        ktv_h264_deblock_v_luma_strong(plane, base, str, rows, alpha, beta);
+        return;
+    }
     var ro = base - 4;
     for _ in rows {
         guard ro >= 0 && ro + 8 <= plane.len else { return; }
@@ -183,8 +263,7 @@ fn h264_deblock_v_luma_strong(plane: u8[:], base: i64, str: i64, rows: i64, alph
     }
 }
 
-// Filters `rows` vertical chroma edge taps using one 4-byte window slice per row.
-fn h264_deblock_v_chroma_rows(
+fn h264_deblock_v_chroma_rows_scalar(
     plane:     u8[:],
     base:      i64,
     str:       i64,
@@ -194,7 +273,6 @@ fn h264_deblock_v_chroma_rows(
     tc0:       i32,
     is_strong: bool,
 ) {
-    guard alpha > 0 && beta > 0 && rows > 0 else { return; }
     var ro = base - 2;
     for _ in rows {
         guard ro >= 0 && ro + 4 <= plane.len else { return; }
@@ -210,6 +288,25 @@ fn h264_deblock_v_chroma_rows(
         w[1] = np0;
         w[2] = nq0;
     }
+}
+
+// Filters `rows` vertical chroma edge taps using one 4-byte window slice per row.
+fn h264_deblock_v_chroma_rows(
+    plane:     u8[:],
+    base:      i64,
+    str:       i64,
+    rows:      i64,
+    alpha:     i32,
+    beta:      i32,
+    tc0:       i32,
+    is_strong: bool,
+) {
+    guard alpha > 0 && beta > 0 && rows > 0 else { return; }
+    if simd_enabled() {
+        ktv_h264_deblock_v_chroma_rows(plane, base, str, rows, alpha, beta, tc0, if is_strong { 1 } else { 0 });
+        return;
+    }
+    h264_deblock_v_chroma_rows_scalar(plane, base, str, rows, alpha, beta, tc0, is_strong);
 }
 
 // Filters a horizontal luma span (`bS = 1..3`) across pre-sliced rows with zero inner bounds checks.
@@ -229,6 +326,10 @@ fn h264_deblock_h_luma_normal_span(
     let end = start + len;
     guard start >= 0 && len >= 1 && start <= end && end <= rm3.len && end <= rm2.len && end <= rm1.len else { return; }
     guard end <= r0.len && end <= rp1.len && end <= rp2.len else { return; }
+    if simd_enabled() {
+        ktv_h264_deblock_h_luma_normal_span(rm3, rm2, rm1, r0, rp1, rp2, start, len, alpha, beta, tc0);
+        return;
+    }
     for x in start..end {
         let p0_u = rm1[x];
         let q0_u = r0[x];
@@ -262,6 +363,10 @@ fn h264_deblock_h_luma_strong_span(
     let end = start + len;
     guard start >= 0 && len >= 1 && start <= end && end <= rm4.len && end <= rm3.len && end <= rm2.len else { return; }
     guard end <= rm1.len && end <= r0.len && end <= rp1.len && end <= rp2.len && end <= rp3.len else { return; }
+    if simd_enabled() {
+        ktv_h264_deblock_h_luma_strong_span(rm4, rm3, rm2, rm1, r0, rp1, rp2, rp3, start, len, alpha, beta);
+        return;
+    }
     for x in start..end {
         let p0_u = rm1[x];
         let q0_u = r0[x];
@@ -374,6 +479,10 @@ fn h264_deblock_h_chroma_span(
     let end = start + len;
     guard start >= 0 && len >= 1 && start <= end && end <= rm2.len && end <= rm1.len && end <= r0.len
         && end <= rp1.len else {
+        return;
+    }
+    if simd_enabled() {
+        ktv_h264_deblock_h_chroma_span(rm2, rm1, r0, rp1, start, len, alpha, beta, tc0, if is_strong { 1 } else { 0 });
         return;
     }
     for x in start..end {

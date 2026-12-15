@@ -4,6 +4,40 @@
 // AV1 in-loop deblocking (4/6/8/14-tap + masks), CDEF, Loop Restoration (Wiener/SGR), and SuperRes.
 namespace kometa_video;
 
+extern fn ktv_av1_loop_filter_edge_u8(
+    buf: u8[:],
+    off: i64,
+    sa:  i64,
+    sb:  i64,
+    e:   i32,
+    i:   i32,
+    h:   i32,
+    wd:  i32,
+) = "ktv_av1_loop_filter_edge_u8";
+
+extern fn ktv_av1_cdef_find_dir_u8(
+    src:     const u8[:],
+    off:     i64,
+    stride:  i64,
+    out_var: i32[:],
+) -> i32 = "ktv_av1_cdef_find_dir_u8";
+
+extern fn ktv_av1_cdef_filter_block_u8(
+    dst:     u8[:],
+    pre:     const u8[:],
+    stride:  i64,
+    x0:      i32,
+    y0:      i32,
+    bw:      i32,
+    bh:      i32,
+    pw:      i32,
+    ph:      i32,
+    pri:     i32,
+    sec:     i32,
+    dir:     i32,
+    damping: i32,
+) = "ktv_av1_cdef_filter_block_u8";
+
 const AV1_CDEF_DIV_TABLE: u16[7] = [840, 420, 280, 210, 168, 140, 120];
 const AV1_UV_DIRS_422:    u8[8]  = [7, 0, 2, 4, 5, 6, 6, 6];
 const AV1_LR_STRIDE:      i64    = 392; // >= 256*1.5 + 8
@@ -172,20 +206,7 @@ fn av1_lf_flat8out(buf: const u8[:], off: i64, step: i64) -> bool {
 }
 
 fn av1_loop_filter_edge(buf: u8[:], off: i64, sa: i64, sb: i64, e: i32, i: i32, h: i32, wd: i32) {
-    for idx in 0..4 {
-        let o = off + idx * sa;
-        if !av1_lf_mask_ok(buf, o, sb, e, i, wd) { continue; }
-        let fl_in = av1_lf_flat8in(buf, o, sb, wd);
-        if wd >= 16 && fl_in && av1_lf_flat8out(buf, o, sb) {
-            av1_lf_filter14_wide(buf, o, sb);
-        } else if wd >= 8 && fl_in {
-            av1_lf_filter8_wide(buf, o, sb);
-        } else if wd == 6 && fl_in {
-            av1_lf_filter6_wide(buf, o, sb);
-        } else {
-            av1_lf_filter4_tap(buf, o, sb, h);
-        }
-    }
+    ktv_av1_loop_filter_edge_u8(buf, off, sa, sb, e, i, h, wd);
 }
 
 fn av1_calc_lf_one(
@@ -1171,28 +1192,7 @@ fn av1_cdef_filter_block(
     dir:     i32,
     damping: i32,
 ) {
-    if pri == 0 && sec == 0 { return; }
-    var tmp: i16[144] = [0; 144];
-    av1_cdef_padding(tmp[..], pre, stride, x0, y0, bw, bh, pw, ph);
-    let psh = if pri > 0 { imax(0, damping - (floor_log2_u64(pri as! u64) as! i32)) } else { 0 };
-    let ssh = if sec > 0 { imax(0, damping - (floor_log2_u64(sec as! u64) as! i32)) } else { 0 };
-    let ptap = 4 - (pri & 1);
-    let max_h = imin(bh, ph - y0);
-    let max_w = imin(bw, pw - x0);
-    for row in 0..max_h {
-        let doff = (y0 + row) * stride + x0;
-        let toff: i64 = (row + 2) * 12 + 2;
-        for col in 0..max_w {
-            let px: i32 = pre[doff + col];
-            if pri != 0 && sec != 0 {
-                dst[doff + col] = av1_cdef_filt_px_both(tmp[..], toff + col, px, dir, pri, sec, psh, ssh, ptap);
-            } else if pri != 0 {
-                dst[doff + col] = av1_cdef_filt_px_pri(tmp[..], toff + col, px, dir, pri, psh, ptap);
-            } else {
-                dst[doff + col] = av1_cdef_filt_px_sec(tmp[..], toff + col, px, dir, sec, ssh);
-            }
-        }
-    }
+    ktv_av1_cdef_filter_block_u8(dst, pre, stride, x0, y0, bw, bh, pw, ph, pri, sec, dir, damping);
 }
 
 fn av1_cdef_dir_score_sums(hv: const i32[16]&, dg: const i32[30]&, alt: const i32[44]&, cost: i32[8]&) {
@@ -1222,34 +1222,10 @@ fn av1_cdef_dir_score_sums(hv: const i32[16]&, dg: const i32[30]&, alt: const i3
 }
 
 fn av1_cdef_find_dir(src: const u8[:], off: i64, stride: i64, variance: i32&) -> i32 {
-    var hv:  i32[16] = [0; 16];
-    var dg:  i32[30] = [0; 30];
-    var alt: i32[44] = [0; 44];
-    for yi in 0..8 {
-        let y = yi as! i32;
-        let r = off + yi * stride;
-        for xi in 0..8 {
-            let x = xi as! i32;
-            let px: i32 = (src[r + xi] as! i32) - 128;
-            dg[y + x] += px;
-            alt[y + (x >> 1)] += px;
-            hv[y] += px;
-            alt[11 + 3 + y - (x >> 1)] += px;
-            dg[15 + 7 + y - x] += px;
-            alt[22 + 3 - (y >> 1) + x] += px;
-            hv[8 + x] += px;
-            alt[33 + (y >> 1) + x] += px;
-        }
-    }
-    var cost: i32[8] = [0; 8];
-    av1_cdef_dir_score_sums(hv, dg, alt, cost);
-    var best_dir: i32 = 0;
-    var best_cost = cost[0];
-    for ni in 0..8 {
-        if cost[ni] > best_cost { best_cost = cost[ni]; best_dir = ni as! i32; }
-    }
-    variance = (best_cost - cost[best_dir ^ 4]) >> 10;
-    return best_dir;
+    var out_v: i32[1] = [0];
+    let d = ktv_av1_cdef_find_dir_u8(src, off, stride, out_v[..]);
+    variance = out_v[0];
+    return d;
 }
 
 fn av1_cdef_adjust_strength(strength: i32, variance: i32) -> i32 {

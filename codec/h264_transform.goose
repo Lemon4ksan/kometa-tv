@@ -6,6 +6,20 @@
 // and LevelScale4x4/LevelScale8x8 dequantization (Section 8.5.9 - 8.5.13).
 namespace kometa_video;
 
+extern fn ktv_h264_idct4x4_add_inplace(
+    plane:  u8[:],
+    off:    i64,
+    stride: i64,
+    c:      const i32[:],
+) = "ktv_h264_idct4x4_add_inplace";
+
+extern fn ktv_h264_idct8x8_add_inplace(
+    plane:  u8[:],
+    off:    i64,
+    stride: i64,
+    c:      const i32[:],
+) = "ktv_h264_idct8x8_add_inplace";
+
 // Derives chroma quantization parameter QPc (0..39) from luma QPy and offset (Table 8-15).
 fn h264_chroma_qp(qp_y: i32, offset: i32) -> i32 {
     var qpi = qp_y + offset;
@@ -201,6 +215,10 @@ fn h264_idct4x4_residuals(c: const i32[:], out_res: i32[:]) {
 // Adds 4x4 residual from raster-order dequantized `c[0..16]` directly onto prediction pixels in `plane`.
 fn h264_idct4x4_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]) {
     guard c.len >= 16 && stride >= 4 && off >= 0 && off + 3 * stride + 4 <= plane.len else { return; }
+    if simd_enabled() {
+        ktv_h264_idct4x4_add_inplace(plane, off, stride, c);
+        return;
+    }
     var res: i32[16] = [0; 16];
     h264_idct4x4_residuals(c, res[..]);
     for r in 4 {
@@ -297,6 +315,10 @@ fn h264_idct8x8_residuals(c: const i32[:], out_res: i32[:]) {
 // Adds 8x8 residual from raster-order dequantized `c[0..64]` directly onto prediction pixels in `plane`.
 fn h264_idct8x8_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]) {
     guard c.len >= 64 && stride >= 8 && off >= 0 && off + 7 * stride + 8 <= plane.len else { return; }
+    if simd_enabled() {
+        ktv_h264_idct8x8_add_inplace(plane, off, stride, c);
+        return;
+    }
     var res: i32[64] = [0; 64];
     h264_idct8x8_residuals(c, res[..]);
     for r in 8 {

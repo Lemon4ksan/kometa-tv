@@ -1,37 +1,61 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Opt-in multi-threaded AV1 tile decoder using Goose thread_fn workers and flat qput/qget queues.
+// Opt-in multi-threaded AV1 tile decoder using Goose thread_fn workers and zero-copy shared C context.
 namespace kometa_av1_mt;
 
 import std;
 import kometa_video from "..";
 
-struct Av1MtRefMeta {
-    slot_idx: i32  = -1,
-    is_16:    bool = false,
-    w:        i64  = 0,
-    h:        i64  = 0,
-    cw:       i64  = 0,
-    ch:       i64  = 0,
-    y_off:    i64  = 0,
-    uv_off:   i64  = 0,
-}
+extern fn ktv_av1_mt_alloc_ctx() -> i64 = "ktv_av1_mt_alloc_ctx";
+extern fn ktv_av1_mt_free_ctx(id: i64) = "ktv_av1_mt_free_ctx";
+extern fn ktv_av1_mt_begin_frame(
+    id:          i64,
+    pool_y:      u8[:],
+    pool_u:      u8[:],
+    pool_v:      u8[:],
+    pool_y16:    u16[:],
+    pool_u16:    u16[:],
+    pool_v16:    u16[:],
+    y_slot_cap:  i64,
+    uv_slot_cap: i64,
+    cur_slot:    i64,
+    y_stride:    i64,
+    uv_stride:   i64,
+    bd:          i32,
+    has_chroma:  i32,
+) = "ktv_av1_mt_begin_frame";
+extern fn ktv_av1_mt_commit_tile_rect_u8(
+    id:         i64,
+    pl:         i32,
+    src:        const u8[:],
+    src_base:   i64,
+    src_stride: i64,
+    x0:         i64,
+    y0:         i64,
+    w:          i64,
+    h:          i64,
+) = "ktv_av1_mt_commit_tile_rect_u8";
+extern fn ktv_av1_mt_commit_tile_rect_u16(
+    id:         i64,
+    pl:         i32,
+    src:        const u16[:],
+    src_base:   i64,
+    src_stride: i64,
+    x0:         i64,
+    y0:         i64,
+    w:          i64,
+    h:          i64,
+) = "ktv_av1_mt_commit_tile_rect_u16";
 
 root struct Av1MtFramePack {
-    ref_meta:    Av1MtRefMeta[>..]                 = [],
-    ref_y8:      u8[>..]                           = [],
-    ref_u8:      u8[>..]                           = [],
-    ref_v8:      u8[>..]                           = [],
-    ref_y16:     u16[>..]                          = [],
-    ref_u16:     u16[>..]                          = [],
-    ref_v16:     u16[>..]                          = [],
     rp_slot_idx: i32[>..]                          = [],
     rp_blocks:   kometa_video::Av1TempMvBlock[>..] = [],
 }
 
 struct Av1MtTileJob {
     quit:                 bool                           = false,
+    mt_ctx_id:            i64                            = -1,
     seq_gen:              i64                            = 0,
     tidx:                 i64                            = 0,
     dec:                  kometa_video::Av1Decoder       = kometa_video::Av1Decoder {},
@@ -73,13 +97,6 @@ struct Av1MtTileJob {
     rf_ref_rp_slot:       i32[7]                         = [-1; 7],
     rf_rp_stride:         i64                            = 0,
     rf_rp_frame_len:      i64                            = 0,
-    ref_meta:             Av1MtRefMeta[]                 = [],
-    ref_y8:               u8[]                           = [],
-    ref_u8:               u8[]                           = [],
-    ref_v8:               u8[]                           = [],
-    ref_y16:              u16[]                          = [],
-    ref_u16:              u16[]                          = [],
-    ref_v16:              u16[]                          = [],
     rp_slots:             i32[]                          = [],
     rp_blocks:            kometa_video::Av1TempMvBlock[] = [],
 }
@@ -99,21 +116,6 @@ struct Av1MtTileResult {
     tidx:      i64                            = 0,
     ok:        bool                           = false,
     ts:        kometa_video::Av1TileState     = kometa_video::Av1TileState {},
-    bd:        i32                            = 8,
-    px0:       i64                            = 0,
-    py0:       i64                            = 0,
-    pw:        i64                            = 0,
-    ph:        i64                            = 0,
-    cpx0:      i64                            = 0,
-    cpy0:      i64                            = 0,
-    cpw:       i64                            = 0,
-    cph:       i64                            = 0,
-    y8:        u8[]                           = [],
-    u8_:       u8[]                           = [],
-    v8:        u8[]                           = [],
-    y16:       u16[]                          = [],
-    u16_:      u16[]                          = [],
-    v16:       u16[]                          = [],
     mi_x0:     i32                            = 0,
     mi_y0:     i32                            = 0,
     mi_w:      i32                            = 0,
@@ -136,6 +138,7 @@ root struct Av1MtPool {
     workers:     i64[>..] = [],
     num_workers: i64      = 0,
     seq_gen:     i64      = 0,
+    mt_ctx_id:   i64      = -1,
 }
 
 fn mt_copy_u8_arr(src: const u8[:]) -> u8[] {
@@ -143,18 +146,8 @@ fn mt_copy_u8_arr(src: const u8[:]) -> u8[] {
     return out;
 }
 
-fn mt_copy_u16_arr(src: const u16[:]) -> u16[] {
-    let out: u16[] = src;
-    return out;
-}
-
 fn mt_copy_i32_arr(src: const i32[:]) -> i32[] {
     let out: i32[] = src;
-    return out;
-}
-
-fn mt_copy_ref_meta(src: const Av1MtRefMeta[:]) -> Av1MtRefMeta[] {
-    let out: Av1MtRefMeta[] = src;
     return out;
 }
 
@@ -178,32 +171,7 @@ fn mt_pack_u8_rect(src: const u8[:], base: i64, stride: i64, x0: i64, y0: i64, w
     return copy(out);
 }
 
-fn mt_pack_u16_rect(src: const u16[:], base: i64, stride: i64, x0: i64, y0: i64, w: i64, h: i64) -> u16[] {
-    if w <= 0 || h <= 0 { return []; }
-    var out: u16[>..] = [];
-    out.resize(w * h, 0);
-    guard base >= 0 && stride >= x0 + w && base + (y0 + h - 1) * stride + x0 + w <= src.len else {
-        return copy(out);
-    }
-    for r in 0..h {
-        let srow = base + (y0 + r) * stride + x0;
-        let drow = r * w;
-        out[drow..drow + w].move_from(src[srow..srow + w]);
-    }
-    return copy(out);
-}
-
 fn mt_unpack_u8_rect(dst: u8[:], base: i64, stride: i64, x0: i64, y0: i64, w: i64, h: i64, src: const u8[:], src_off: i64) {
-    guard w > 0 && h > 0 && src_off >= 0 && src_off + w * h <= src.len else { return; }
-    guard base >= 0 && stride >= x0 + w && base + (y0 + h - 1) * stride + x0 + w <= dst.len else { return; }
-    for r in 0..h {
-        let drow = base + (y0 + r) * stride + x0;
-        let srow = src_off + r * w;
-        dst[drow..drow + w].move_from(src[srow..srow + w]);
-    }
-}
-
-fn mt_unpack_u16_rect(dst: u16[:], base: i64, stride: i64, x0: i64, y0: i64, w: i64, h: i64, src: const u16[:], src_off: i64) {
     guard w > 0 && h > 0 && src_off >= 0 && src_off + w * h <= src.len else { return; }
     guard base >= 0 && stride >= x0 + w && base + (y0 + h - 1) * stride + x0 + w <= dst.len else { return; }
     for r in 0..h {
@@ -242,82 +210,6 @@ fn mt_unpack_lf_pair(dst: u8[:], b4_stride: i64, x0: i64, y0: i64, w: i64, h: i6
             let di = (drow + c) * 4 + slot;
             dst[di] = src[srow + c * 2];
             dst[di + 1] = src[srow + c * 2 + 1];
-        }
-    }
-}
-
-fn mt_append_u8_rect(out: u8[>..]&, src: const u8[:], base: i64, stride: i64, w: i64, h: i64) -> i64 {
-    let off = out.len;
-    guard w > 0 && h > 0 else { return off; }
-    out.resize(off + w * h, 0);
-    guard base >= 0 && stride >= w && base + (h - 1) * stride + w <= src.len else { return off; }
-    for r in 0..h {
-        let srow = base + r * stride;
-        let drow = off + r * w;
-        out[drow..drow + w].move_from(src[srow..srow + w]);
-    }
-    return off;
-}
-
-fn mt_append_u16_rect(out: u16[>..]&, src: const u16[:], base: i64, stride: i64, w: i64, h: i64) -> i64 {
-    let off = out.len;
-    guard w > 0 && h > 0 else { return off; }
-    out.resize(off + w * h, 0);
-    guard base >= 0 && stride >= w && base + (h - 1) * stride + w <= src.len else { return off; }
-    for r in 0..h {
-        let srow = base + r * stride;
-        let drow = off + r * w;
-        out[drow..drow + w].move_from(src[srow..srow + w]);
-    }
-    return off;
-}
-
-fn mt_pack_ref_8(w: const kometa_video::Av1TileWork&, s: i64, rw: i64, rh: i64, cw: i64, ch: i64, pack: Av1MtFramePack&) {
-    let sy = s * w.slot_cap_y;
-    let suv = s * w.slot_cap_uv;
-    let y_off = mt_append_u8_rect(pack.ref_y8, w.pool_y[..], sy, w.y_stride, rw, rh);
-    let u_off = mt_append_u8_rect(pack.ref_u8, w.pool_u[..], suv, w.uv_stride, cw, ch);
-    let _ = mt_append_u8_rect(pack.ref_v8, w.pool_v[..], suv, w.uv_stride, cw, ch);
-    pack.ref_meta.push(Av1MtRefMeta { slot_idx: s as! i32, is_16: false, w: rw, h: rh, cw: cw, ch: ch, y_off: y_off, uv_off: u_off });
-}
-
-fn mt_pack_ref_16(w: const kometa_video::Av1TileWork&, s: i64, rw: i64, rh: i64, cw: i64, ch: i64, pack: Av1MtFramePack&) {
-    let sy = s * w.slot_cap_y;
-    let suv = s * w.slot_cap_uv;
-    let y_off = mt_append_u16_rect(pack.ref_y16, w.pool_y16[..], sy, w.y_stride, rw, rh);
-    let u_off = mt_append_u16_rect(pack.ref_u16, w.pool_u16[..], suv, w.uv_stride, cw, ch);
-    let _ = mt_append_u16_rect(pack.ref_v16, w.pool_v16[..], suv, w.uv_stride, cw, ch);
-    pack.ref_meta.push(Av1MtRefMeta { slot_idx: s as! i32, is_16: true, w: rw, h: rh, cw: cw, ch: ch, y_off: y_off, uv_off: u_off });
-}
-
-fn mt_pack_ref_slot(dec: const kometa_video::Av1Decoder&, w: const kometa_video::Av1TileWork&, slot: i32, pack: Av1MtFramePack&) {
-    let s: i64 = slot;
-    guard s >= 0 && s < kometa_video::AV1_POOL_SLOTS else { return; }
-    let meta = dec.pool_refs[s];
-    let rw: i64 = meta.width;
-    let rh: i64 = meta.height;
-    var cw: i64 = 0;
-    var ch: i64 = 0;
-    if !dec.slot_mono[s] {
-        cw = (meta.width + dec.slot_ss_hor[s]) >> (dec.slot_ss_hor[s] as! u32);
-        ch = (meta.height + dec.slot_ss_ver[s]) >> (dec.slot_ss_ver[s] as! u32);
-    }
-    if dec.slot_bit_depth[s] > 8 {
-        mt_pack_ref_16(w, s, rw, rh, cw, ch, pack);
-    } else {
-        mt_pack_ref_8(w, s, rw, rh, cw, ch, pack);
-    }
-}
-
-fn mt_pack_frame_refs(dec: const kometa_video::Av1Decoder&, w: const kometa_video::Av1TileWork&, pack: Av1MtFramePack&) {
-    let ftype = dec.hdr.frame_type;
-    if ftype != kometa_video::AV1_FRAME_INTER && ftype != kometa_video::AV1_FRAME_SWITCH { return; }
-    var seen: bool[10] = [false; 10];
-    for i in 7 {
-        let s = w.ref_slot[i];
-        if s >= 0 && s < 10 && !seen[s] {
-            seen[s] = true;
-            mt_pack_ref_slot(dec, w, s, pack);
         }
     }
 }
@@ -362,13 +254,14 @@ fn mt_init_job_rf(job: Av1MtTileJob&, rf: const kometa_video::Av1RefMvFrame&) {
 }
 
 fn mt_make_tile_job(
-    dec:     const kometa_video::Av1Decoder&,
-    w:       const kometa_video::Av1TileWork&,
-    rf:      const kometa_video::Av1RefMvFrame&,
-    pack:    const Av1MtFramePack&,
-    pkt:     const u8[:],
-    tidx:    i64,
-    seq_gen: i64,
+    mt_ctx_id: i64,
+    dec:       const kometa_video::Av1Decoder&,
+    w:         const kometa_video::Av1TileWork&,
+    rf:        const kometa_video::Av1RefMvFrame&,
+    pack:      const Av1MtFramePack&,
+    pkt:       const u8[:],
+    tidx:      i64,
+    seq_gen:   i64,
 ) -> Av1MtTileJob {
     var ts = w.ts[tidx];
     let tile_len = ts.data_end - ts.data_start;
@@ -376,7 +269,7 @@ fn mt_make_tile_job(
     ts.data_start = 0;
     ts.data_end = tile_len;
     var job = Av1MtTileJob {
-        quit:         false, seq_gen: seq_gen, tidx: tidx, dec: dec, ts: ts,
+        quit:         false, mt_ctx_id: mt_ctx_id, seq_gen: seq_gen, tidx: tidx, dec: dec, ts: ts,
         tile_bytes:   mt_copy_u8_arr(pkt[(w.ts[tidx].data_start)..(w.ts[tidx].data_end)]),
         cur_slot:     w.cur_slot, sr_slot: w.sr_slot, y_stride: w.y_stride, uv_stride: w.uv_stride,
         slot_cap_y:   w.slot_cap_y, slot_cap_uv: w.slot_cap_uv, restore_planes: w.restore_planes,
@@ -387,13 +280,6 @@ fn mt_make_tile_job(
         ref_poc:      w.ref_poc, ref_slot: w.ref_slot, in_cdf: w.in_cdf,
         prev_seg:     if w.prev_seg.len > 0 { mt_copy_u8_arr(w.prev_seg[..]) } else { copy(no_u8) },
         cur_seg:      if w.cur_seg.len > 0 { mt_copy_u8_arr(w.cur_seg[..]) } else { copy(no_u8) },
-        ref_meta:     mt_copy_ref_meta(pack.ref_meta[..]),
-        ref_y8:       mt_copy_u8_arr(pack.ref_y8[..]),
-        ref_u8:       mt_copy_u8_arr(pack.ref_u8[..]),
-        ref_v8:       mt_copy_u8_arr(pack.ref_v8[..]),
-        ref_y16:      mt_copy_u16_arr(pack.ref_y16[..]),
-        ref_u16:      mt_copy_u16_arr(pack.ref_u16[..]),
-        ref_v16:      mt_copy_u16_arr(pack.ref_v16[..]),
         rp_slots:     mt_copy_i32_arr(pack.rp_slot_idx[..]),
         rp_blocks:    mt_copy_tmv_arr(pack.rp_blocks[..]),
     };
@@ -402,53 +288,25 @@ fn mt_make_tile_job(
 }
 
 fn mt_worker_ensure_pools(lw: kometa_video::Av1TileWork&, job: const Av1MtTileJob&) {
+    lw.mt_ctx_id = job.mt_ctx_id;
     lw.y_stride = job.y_stride;
     lw.uv_stride = job.uv_stride;
     lw.slot_cap_y = job.slot_cap_y;
     lw.slot_cap_uv = job.slot_cap_uv;
-    lw.cur_slot = job.cur_slot;
-    lw.sr_slot = job.sr_slot;
-    let total_y = kometa_video::AV1_POOL_SLOTS * job.slot_cap_y;
-    let total_uv = kometa_video::AV1_POOL_SLOTS * job.slot_cap_uv;
+    lw.cur_slot = 0;
+    lw.sr_slot = 0;
     if job.dec.seq.bit_depth > 8 {
-        if lw.pool_y16.len < total_y { lw.pool_y16.resize(total_y, 0); }
-        if total_uv > 0 && lw.pool_u16.len < total_uv {
-            lw.pool_u16.resize(total_uv, 0);
-            lw.pool_v16.resize(total_uv, 0);
+        if lw.pool_y16.len < job.slot_cap_y { lw.pool_y16.resize(job.slot_cap_y, 0); }
+        if job.slot_cap_uv > 0 && lw.pool_u16.len < job.slot_cap_uv {
+            lw.pool_u16.resize(job.slot_cap_uv, 0);
+            lw.pool_v16.resize(job.slot_cap_uv, 0);
         }
         return;
     }
-    if lw.pool_y.len < total_y { lw.pool_y.resize(total_y, 0); }
-    if total_uv > 0 && lw.pool_u.len < total_uv {
-        lw.pool_u.resize(total_uv, 0);
-        lw.pool_v.resize(total_uv, 0);
-    }
-}
-
-fn mt_worker_copy_one_ref(lw: kometa_video::Av1TileWork&, m: const Av1MtRefMeta&, job: const Av1MtTileJob&) {
-    let s: i64 = m.slot_idx;
-    guard s >= 0 && s < kometa_video::AV1_POOL_SLOTS else { return; }
-    let sy = s * lw.slot_cap_y;
-    let suv = s * lw.slot_cap_uv;
-    if m.is_16 {
-        mt_unpack_u16_rect(lw.pool_y16[..], sy, lw.y_stride, 0, 0, m.w, m.h, job.ref_y16, m.y_off);
-        if m.cw > 0 && m.ch > 0 {
-            mt_unpack_u16_rect(lw.pool_u16[..], suv, lw.uv_stride, 0, 0, m.cw, m.ch, job.ref_u16, m.uv_off);
-            mt_unpack_u16_rect(lw.pool_v16[..], suv, lw.uv_stride, 0, 0, m.cw, m.ch, job.ref_v16, m.uv_off);
-        }
-        return;
-    }
-    mt_unpack_u8_rect(lw.pool_y[..], sy, lw.y_stride, 0, 0, m.w, m.h, job.ref_y8, m.y_off);
-    if m.cw > 0 && m.ch > 0 {
-        mt_unpack_u8_rect(lw.pool_u[..], suv, lw.uv_stride, 0, 0, m.cw, m.ch, job.ref_u8, m.uv_off);
-        mt_unpack_u8_rect(lw.pool_v[..], suv, lw.uv_stride, 0, 0, m.cw, m.ch, job.ref_v8, m.uv_off);
-    }
-}
-
-fn mt_worker_copy_refs(lw: kometa_video::Av1TileWork&, job: const Av1MtTileJob&) {
-    for i in 0..job.ref_meta.len {
-        let m .= job.ref_meta[i];
-        mt_worker_copy_one_ref(lw, m, job);
+    if lw.pool_y.len < job.slot_cap_y { lw.pool_y.resize(job.slot_cap_y, 0); }
+    if job.slot_cap_uv > 0 && lw.pool_u.len < job.slot_cap_uv {
+        lw.pool_u.resize(job.slot_cap_uv, 0);
+        lw.pool_v.resize(job.slot_cap_uv, 0);
     }
 }
 
@@ -533,7 +391,6 @@ fn mt_worker_setup(
     lw.bd = job.dec.seq.bit_depth;
     kometa_video::av1_dec_alloc_frame_buffers(lw, job.dec.seq, job.dec.hdr);
     mt_worker_ensure_pools(lw, job);
-    mt_worker_copy_refs(lw, job);
     mt_worker_clear_cur(lw);
     lw.restore_planes = job.restore_planes;
     lw.lf_sharpness = job.lf_sharpness;
@@ -646,52 +503,46 @@ fn mt_extract_tmv(
     return copy(rp);
 }
 
-fn mt_extract_planes_8(
+fn mt_commit_tile_pixels(
     lw:   const kometa_video::Av1TileWork&,
-    px0:  i64, py0: i64, pw: i64, ph: i64,
-    cpx0: i64, cpy0: i64, cpw: i64, cph: i64,
-) -> u8[], u8[], u8[] {
-    let sy = lw.cur_slot * lw.slot_cap_y;
-    let suv = lw.cur_slot * lw.slot_cap_uv;
-    let y8 = mt_pack_u8_rect(lw.pool_y[..], sy, lw.y_stride, px0, py0, pw, ph);
-    if !lw.has_chroma {
-        let eu: u8[] = [];
-        let ev: u8[] = [];
-        return y8, eu, ev;
-    }
-    let u8_ = mt_pack_u8_rect(lw.pool_u[..], suv, lw.uv_stride, cpx0, cpy0, cpw, cph);
-    let v8 = mt_pack_u8_rect(lw.pool_v[..], suv, lw.uv_stride, cpx0, cpy0, cpw, cph);
-    return y8, u8_, v8;
-}
-
-fn mt_extract_planes_16(
-    lw:   const kometa_video::Av1TileWork&,
-    px0:  i64, py0: i64, pw: i64, ph: i64,
-    cpx0: i64, cpy0: i64, cpw: i64, cph: i64,
-) -> u16[], u16[], u16[] {
-    let sy = lw.cur_slot * lw.slot_cap_y;
-    let suv = lw.cur_slot * lw.slot_cap_uv;
-    let y16 = mt_pack_u16_rect(lw.pool_y16[..], sy, lw.y_stride, px0, py0, pw, ph);
-    if !lw.has_chroma {
-        let eu: u16[] = [];
-        let ev: u16[] = [];
-        return y16, eu, ev;
-    }
-    let u16_ = mt_pack_u16_rect(lw.pool_u16[..], suv, lw.uv_stride, cpx0, cpy0, cpw, cph);
-    let v16 = mt_pack_u16_rect(lw.pool_v16[..], suv, lw.uv_stride, cpx0, cpy0, cpw, cph);
-    return y16, u16_, v16;
-}
-
-fn mt_finish_tile_result(
-    lw:   const kometa_video::Av1TileWork&,
-    lrf:  const kometa_video::Av1RefMvFrame&,
     job:  const Av1MtTileJob&,
-    ts:   const kometa_video::Av1TileState&,
     px0:  i64, py0: i64, pw: i64, ph: i64,
     cpx0: i64, cpy0: i64, cpw: i64, cph: i64,
-    y8:   u8[], u8_: u8[], v8: u8[],
-    y16:  u16[], u16_: u16[], v16: u16[],
+) {
+    let sy = lw.cur_slot * lw.slot_cap_y;
+    let suv = lw.cur_slot * lw.slot_cap_uv;
+    if lw.bd > 8 {
+        ktv_av1_mt_commit_tile_rect_u16(job.mt_ctx_id, 0, lw.pool_y16[..], sy, lw.y_stride, px0, py0, pw, ph);
+        if lw.has_chroma {
+            ktv_av1_mt_commit_tile_rect_u16(job.mt_ctx_id, 1, lw.pool_u16[..], suv, lw.uv_stride, cpx0, cpy0, cpw, cph);
+            ktv_av1_mt_commit_tile_rect_u16(job.mt_ctx_id, 2, lw.pool_v16[..], suv, lw.uv_stride, cpx0, cpy0, cpw, cph);
+        }
+        return;
+    }
+    ktv_av1_mt_commit_tile_rect_u8(job.mt_ctx_id, 0, lw.pool_y[..], sy, lw.y_stride, px0, py0, pw, ph);
+    if lw.has_chroma {
+        ktv_av1_mt_commit_tile_rect_u8(job.mt_ctx_id, 1, lw.pool_u[..], suv, lw.uv_stride, cpx0, cpy0, cpw, cph);
+        ktv_av1_mt_commit_tile_rect_u8(job.mt_ctx_id, 2, lw.pool_v[..], suv, lw.uv_stride, cpx0, cpy0, cpw, cph);
+    }
+}
+
+fn mt_extract_result(
+    lw:  const kometa_video::Av1TileWork&,
+    lrf: const kometa_video::Av1RefMvFrame&,
+    job: const Av1MtTileJob&,
+    ok:  bool,
 ) -> Av1MtTileResult {
+    let ts = lw.ts[0];
+    if !ok { return Av1MtTileResult { seq_gen: job.seq_gen, tidx: job.tidx, ok: false, ts: ts }; }
+    let px0 = (ts.col_start as! i64) * 4;
+    let py0 = (ts.row_start as! i64) * 4;
+    let pw = ((ts.col_end - ts.col_start) as! i64) * 4;
+    let ph = ((ts.row_end - ts.row_start) as! i64) * 4;
+    let cpx0 = px0 >> (lw.ss_hor as! u32);
+    let cpy0 = py0 >> (lw.ss_ver as! u32);
+    let cpw = pw >> (lw.ss_hor as! u32);
+    let cph = ph >> (lw.ss_ver as! u32);
+    mt_commit_tile_pixels(lw, job, px0, py0, pw, ph, cpx0, cpy0, cpw, cph);
     let hdr = job.dec.hdr;
     let mi_w = ts.col_end - ts.col_start;
     let mi_h = ts.row_end - ts.row_start;
@@ -725,46 +576,12 @@ fn mt_finish_tile_result(
     let no_tmv: kometa_video::Av1TempMvBlock[] = [];
     let tmv_rp = if do_tmv { mt_extract_tmv(lrf, ts) } else { copy(no_tmv) };
     return Av1MtTileResult {
-        seq_gen:  job.seq_gen, tidx: job.tidx, ok: true, ts: ts, bd: lw.bd,
-        px0:      px0, py0: py0, pw: pw, ph: ph, cpx0: cpx0, cpy0: cpy0, cpw: cpw, cph: cph,
-        y8:       copy(y8), u8_: copy(u8_), v8: copy(v8), y16: copy(y16), u16_: copy(u16_), v16: copy(v16),
+        seq_gen:  job.seq_gen, tidx: job.tidx, ok: true, ts: ts,
         mi_x0:    ts.col_start, mi_y0: ts.row_start, mi_w: mi_w, mi_h: mi_h,
         seg_mi:   copy(seg_mi), lf_lvl: copy(lf_lvl), lf_lvl_uv: copy(lf_lvl_uv), actx_tx_y: copy(ay), actx_tx_u: copy(au),
         tx_re_y:  copy(tx_re_y), tx_re_uv: copy(tx_re_uv), lf_sb: copy(lf_sb), lr_sb: copy(lr_sb),
         save_tmv: do_tmv, tmv_rp: copy(tmv_rp),
     };
-}
-
-fn mt_extract_result(
-    lw:  const kometa_video::Av1TileWork&,
-    lrf: const kometa_video::Av1RefMvFrame&,
-    job: const Av1MtTileJob&,
-    ok:  bool,
-) -> Av1MtTileResult {
-    let ts = lw.ts[0];
-    if !ok { return Av1MtTileResult { seq_gen: job.seq_gen, tidx: job.tidx, ok: false, ts: ts, bd: lw.bd }; }
-    let px0 = (ts.col_start as! i64) * 4;
-    let py0 = (ts.row_start as! i64) * 4;
-    let pw = ((ts.col_end - ts.col_start) as! i64) * 4;
-    let ph = ((ts.row_end - ts.row_start) as! i64) * 4;
-    let cpx0 = px0 >> (lw.ss_hor as! u32);
-    let cpy0 = py0 >> (lw.ss_ver as! u32);
-    let cpw = pw >> (lw.ss_hor as! u32);
-    let cph = ph >> (lw.ss_ver as! u32);
-    if lw.bd > 8 {
-        let y16, u16_, v16 = mt_extract_planes_16(lw, px0, py0, pw, ph, cpx0, cpy0, cpw, cph);
-        let no_u8: u8[] = [];
-        return mt_finish_tile_result(
-            lw, lrf, job, ts, px0, py0, pw, ph, cpx0, cpy0, cpw, cph,
-            copy(no_u8), copy(no_u8), copy(no_u8), copy(y16), copy(u16_), copy(v16),
-        );
-    }
-    let y8, u8_, v8 = mt_extract_planes_8(lw, px0, py0, pw, ph, cpx0, cpy0, cpw, cph);
-    let no_u16: u16[] = [];
-    return mt_finish_tile_result(
-        lw, lrf, job, ts, px0, py0, pw, ph, cpx0, cpy0, cpw, cph,
-        copy(y8), copy(u8_), copy(v8), copy(no_u16), copy(no_u16), copy(no_u16),
-    );
 }
 
 thread_fn av1_mt_worker() {
@@ -829,48 +646,6 @@ fn mt_merge_tmv(rf: kometa_video::Av1RefMvFrame&, res: const Av1MtTileResult&) {
     }
 }
 
-fn mt_merge_tile_pixels(w: kometa_video::Av1TileWork&, res: const Av1MtTileResult&) {
-    let sy = w.cur_slot * w.slot_cap_y;
-    let suv = w.cur_slot * w.slot_cap_uv;
-    if res.bd > 8 {
-        mt_unpack_u16_rect(w.pool_y16[..], sy, w.y_stride, res.px0, res.py0, res.pw, res.ph, res.y16, 0);
-        if w.has_chroma {
-            mt_unpack_u16_rect(w.pool_u16[..], suv, w.uv_stride, res.cpx0, res.cpy0, res.cpw, res.cph, res.u16_, 0);
-            mt_unpack_u16_rect(w.pool_v16[..], suv, w.uv_stride, res.cpx0, res.cpy0, res.cpw, res.cph, res.v16, 0);
-        }
-        return;
-    }
-    mt_unpack_u8_rect(w.pool_y[..], sy, w.y_stride, res.px0, res.py0, res.pw, res.ph, res.y8, 0);
-    if w.has_chroma {
-        mt_unpack_u8_rect(w.pool_u[..], suv, w.uv_stride, res.cpx0, res.cpy0, res.cpw, res.cph, res.u8_, 0);
-        mt_unpack_u8_rect(w.pool_v[..], suv, w.uv_stride, res.cpx0, res.cpy0, res.cpw, res.cph, res.v8, 0);
-    }
-}
-
-fn mt_merge_tile_lf(
-    w:   kometa_video::Av1TileWork&,
-    hdr: const kometa_video::Av1FrameHeader&,
-    res: const Av1MtTileResult&,
-) {
-    mt_unpack_lf_pair(w.lf_level[..], w.b4_stride, res.mi_x0, res.mi_y0, res.mi_w, res.mi_h, 0, res.lf_lvl);
-    if w.has_chroma && res.lf_lvl_uv.len > 0 {
-        let cx0: i64 = res.mi_x0 >> (w.ss_hor as! u32);
-        let cx1: i64 = (res.mi_x0 + res.mi_w + w.ss_hor) >> (w.ss_hor as! u32);
-        let cy0: i64 = res.mi_y0 >> (w.ss_ver as! u32);
-        let cy1: i64 = (res.mi_y0 + res.mi_h + w.ss_ver) >> (w.ss_ver as! u32);
-        mt_unpack_lf_pair(w.lf_level[..], w.b4_stride, cx0, cy0, cx1 - cx0, cy1 - cy0, 2, res.lf_lvl_uv);
-    }
-    let align_h = ((w.bh as! i64) + 31) & ~31;
-    let tc64: i64 = res.ts.col;
-    mt_unpack_u8_rect(w.tx_lpf_re_y[..], tc64 * align_h, align_h, res.mi_y0, 0, res.mi_h, 1, res.tx_re_y, 0);
-    if (hdr.lf.level_u != 0 || hdr.lf.level_v != 0) && res.tx_re_uv.len > 0 {
-        let uv_h = align_h >> (w.ss_ver as! u32);
-        let uv_y0: i64 = res.mi_y0 >> (w.ss_ver as! u32);
-        let uv_y1: i64 = (res.mi_y0 + res.mi_h + w.ss_ver) >> (w.ss_ver as! u32);
-        mt_unpack_u8_rect(w.tx_lpf_re_uv[..], tc64 * uv_h, uv_h, uv_y0, 0, uv_y1 - uv_y0, 1, res.tx_re_uv, 0);
-    }
-}
-
 fn mt_merge_tile_result(
     w:   kometa_video::Av1TileWork&,
     rf:  kometa_video::Av1RefMvFrame&,
@@ -878,7 +653,6 @@ fn mt_merge_tile_result(
     res: const Av1MtTileResult&,
 ) {
     if res.tidx >= 0 && res.tidx < w.ts.len { w.ts[res.tidx] = res.ts; }
-    mt_merge_tile_pixels(w, res);
     if hdr.seg.enabled && res.seg_mi.len > 0 {
         mt_unpack_u8_rect(w.cur_seg[..], 0, w.b4_stride, res.mi_x0, res.mi_y0, res.mi_w, res.mi_h, res.seg_mi, 0);
     }
@@ -909,6 +683,30 @@ fn mt_decode_inline(
     return true;
 }
 
+fn mt_merge_tile_lf(
+    w:   kometa_video::Av1TileWork&,
+    hdr: const kometa_video::Av1FrameHeader&,
+    res: const Av1MtTileResult&,
+) {
+    mt_unpack_lf_pair(w.lf_level[..], w.b4_stride, res.mi_x0, res.mi_y0, res.mi_w, res.mi_h, 0, res.lf_lvl);
+    if w.has_chroma && res.lf_lvl_uv.len > 0 {
+        let cx0: i64 = res.mi_x0 >> (w.ss_hor as! u32);
+        let cx1: i64 = (res.mi_x0 + res.mi_w + w.ss_hor) >> (w.ss_hor as! u32);
+        let cy0: i64 = res.mi_y0 >> (w.ss_ver as! u32);
+        let cy1: i64 = (res.mi_y0 + res.mi_h + w.ss_ver) >> (w.ss_ver as! u32);
+        mt_unpack_lf_pair(w.lf_level[..], w.b4_stride, cx0, cy0, cx1 - cx0, cy1 - cy0, 2, res.lf_lvl_uv);
+    }
+    let align_h = ((w.bh as! i64) + 31) & ~31;
+    let tc64: i64 = res.ts.col;
+    mt_unpack_u8_rect(w.tx_lpf_re_y[..], tc64 * align_h, align_h, res.mi_y0, 0, res.mi_h, 1, res.tx_re_y, 0);
+    if (hdr.lf.level_u != 0 || hdr.lf.level_v != 0) && res.tx_re_uv.len > 0 {
+        let uv_h = align_h >> (w.ss_ver as! u32);
+        let uv_y0: i64 = res.mi_y0 >> (w.ss_ver as! u32);
+        let uv_y1: i64 = (res.mi_y0 + res.mi_h + w.ss_ver) >> (w.ss_ver as! u32);
+        mt_unpack_u8_rect(w.tx_lpf_re_uv[..], tc64 * uv_h, uv_h, uv_y0, 0, uv_y1 - uv_y0, 1, res.tx_re_uv, 0);
+    }
+}
+
 fn mt_decode_parallel(
     pool: Av1MtPool&,
     dec:  kometa_video::Av1Decoder&,
@@ -919,11 +717,16 @@ fn mt_decode_parallel(
     pool.seq_gen += 1;
     let gen = pool.seq_gen;
     let nt = dec.n_tiles_exp as! i64;
+    ktv_av1_mt_begin_frame(
+        pool.mt_ctx_id, w.pool_y[..], w.pool_u[..], w.pool_v[..],
+        w.pool_y16[..], w.pool_u16[..], w.pool_v16[..],
+        w.slot_cap_y, w.slot_cap_uv, w.cur_slot, w.y_stride, w.uv_stride,
+        w.bd, if w.has_chroma { 1 } else { 0 },
+    );
     var pack = Av1MtFramePack {};
-    mt_pack_frame_refs(dec, w, pack);
     mt_pack_frame_rps(rf, pack);
     for tidx in 0..nt {
-        let _ = qput(mt_make_tile_job(dec, w, rf, pack, pkt, tidx, gen));
+        let _ = qput(mt_make_tile_job(pool.mt_ctx_id, dec, w, rf, pack, pkt, tidx, gen));
     }
     var all_ok = true;
     for _ in 0..nt {
@@ -941,6 +744,9 @@ fn mt_decode_parallel(
 fn av1_mt_init(pool: Av1MtPool&, n_workers: i64) {
     av1_mt_shutdown(pool);
     let cnt = if n_workers > 16 { 16 } else if n_workers > 1 { n_workers } else { 0 };
+    if cnt > 1 {
+        pool.mt_ctx_id = ktv_av1_mt_alloc_ctx();
+    }
     for _ in 0..cnt {
         pool.workers.push(thread_spawn(av1_mt_worker));
     }
@@ -957,6 +763,10 @@ fn av1_mt_shutdown(pool: Av1MtPool&) {
     }
     pool.workers.clear();
     pool.num_workers = 0;
+    if pool.mt_ctx_id >= 0 {
+        ktv_av1_mt_free_ctx(pool.mt_ctx_id);
+        pool.mt_ctx_id = -1;
+    }
 }
 
 fn mt_run_tile_frame(
@@ -970,7 +780,7 @@ fn mt_run_tile_frame(
     out:       kometa_video::VideoFrame&,
     shown_any: bool&,
 ) -> kometa_video::VideoError {
-    let ok_tiles = if dec.n_tiles_exp > 1 && pool.num_workers > 1 {
+    let ok_tiles = if dec.n_tiles_exp > 1 && pool.num_workers > 1 && pool.mt_ctx_id >= 0 {
         mt_decode_parallel(pool, dec, w, rf, pkt)
     } else {
         mt_decode_inline(dec, w, rf, wm, pkt)

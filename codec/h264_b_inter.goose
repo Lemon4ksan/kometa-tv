@@ -5,6 +5,42 @@
 // Software implementation of ITU-T H.264; no patent licenses are implied or granted.
 namespace kometa_video;
 
+extern fn ktv_h264_blend_bi_unweighted(
+    dst:   u8[:],
+    d_off: i64,
+    d_str: i64,
+    s0:    const u8[:],
+    s1:    const u8[:],
+    w:     i64,
+    h:     i64,
+) = "ktv_h264_blend_bi_unweighted";
+
+extern fn ktv_h264_blend_bi_weighted(
+    dst:    u8[:],
+    d_off:  i64,
+    d_str:  i64,
+    s0:     const u8[:],
+    s1:     const u8[:],
+    w:      i64,
+    h:      i64,
+    log_wd: i32,
+    w0:     i32,
+    o0:     i32,
+    w1:     i32,
+    o1:     i32,
+) = "ktv_h264_blend_bi_weighted";
+
+extern fn ktv_h264_weight_plane_inplace(
+    plane:    u8[:],
+    off:      i64,
+    str:      i64,
+    w:        i64,
+    h:        i64,
+    log_wd:   i32,
+    wt:       i32,
+    bias_off: i32,
+) = "ktv_h264_weight_plane_inplace";
+
 struct H264BDirectBase {
     r0:          i8     = -1,
     r1:          i8     = -1,
@@ -69,6 +105,10 @@ fn h264_b_blend_bi_unweighted(
     h:     i64,
 ) {
     guard w >= 1 && h >= 1 && h264_b_blend_ok(dst.len, d_off, d_str, s0.len, s1.len, w, h) else { return; }
+    if simd_enabled() {
+        ktv_h264_blend_bi_unweighted(dst, d_off, d_str, s0, s1, w, h);
+        return;
+    }
     for r in h {
         let doff = d_off + r * d_str;
         let soff = r * w;
@@ -114,6 +154,10 @@ fn h264_b_blend_bi_weighted(
     o1:     i32,
 ) {
     guard w >= 1 && h >= 1 && h264_b_blend_ok(dst.len, d_off, d_str, s0.len, s1.len, w, h) else { return; }
+    if simd_enabled() {
+        ktv_h264_blend_bi_weighted(dst, d_off, d_str, s0, s1, w, h, log_wd, w0, o0, w1, o1);
+        return;
+    }
     let one:    i32 = 1;
     let bias:   i32 = one << (log_wd as! u32);
     let sh_amt: u32 = (log_wd + 1) as! u32;
@@ -309,6 +353,10 @@ fn h264_b_blend_bi_rect(
 
 fn h264_weight_plane_inplace(plane: u8[:], off: i64, str: i64, w: i64, h: i64, log_wd: i32, wt: i32, bias_off: i32) {
     guard w >= 1 && h >= 1 && off >= 0 && str >= w && off + (h - 1) * str + w <= plane.len else { return; }
+    if simd_enabled() {
+        ktv_h264_weight_plane_inplace(plane, off, str, w, h, log_wd, wt, bias_off);
+        return;
+    }
     let one:    i32 = 1;
     let bias:   i32 = if log_wd >= 1 { one << ((log_wd - 1) as! u32) } else { 0 };
     let sh_amt: u32 = log_wd as! u32;

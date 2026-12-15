@@ -4,6 +4,35 @@
 // AV1 palette decoding, coefficient entropy decoding, dequantization, and intra/inter reconstruction.
 namespace kometa_video;
 
+extern fn ktv_av1_mt_emu_edge_u8(
+    id:         i64,
+    ref_slot:   i64,
+    pl:         i32,
+    bw:         i64,
+    bh:         i64,
+    pw:         i64,
+    ph:         i64,
+    x0:         i64,
+    y0:         i64,
+    dst:        u8[:],
+    dst_stride: i64,
+) = "ktv_av1_mt_emu_edge_u8";
+
+extern fn ktv_av1_mt_emu_edge_u16(
+    id:         i64,
+    ref_slot:   i64,
+    pl:         i32,
+    bw:         i64,
+    bh:         i64,
+    pw:         i64,
+    ph:         i64,
+    x0:         i64,
+    y0:         i64,
+    dst:        u16[:],
+    dst_stride: i64,
+    bd:         i32,
+) = "ktv_av1_mt_emu_edge_u16";
+
 fn av1_decode_eob(ts: Av1TileState&, src: const u8[:], tx_ctx: i64, sz_ctx: i64, chroma: i64, is_1d: i64) -> i32 {
     var eob: i32 = 0;
     if sz_ctx == 0 {
@@ -1213,7 +1242,12 @@ fn av1_mc_unscaled_u16(
     var src_px = ref_px;
     var soff = ref_base + dy * rstride + dx;
     var ss = rstride;
-    if need_emu {
+    if w.mt_ctx_id >= 0 {
+        ktv_av1_mt_emu_edge_u16(w.mt_ctx_id, ref_slot, pl, bw + hmx * (pre + post), bh + hmy * (pre + post), pw, ph, dx - hmx * pre, dy - hmy * pre, w.emu16[..], 192, w.bd);
+        src_px = w.emu16[..];
+        soff = 192 * hmy * pre + hmx * pre;
+        ss = 192;
+    } else if need_emu {
         av1_emu_edge_u16(bw + hmx * (pre + post), bh + hmy * (pre + post), pw, ph, dx - hmx * pre, dy - hmy * pre, w.emu16[..], 192, ref_px, ref_base, rstride, w.bd);
         src_px = w.emu16[..];
         soff = 192 * hmy * pre + hmx * pre;
@@ -1255,7 +1289,12 @@ fn av1_mc_unscaled_8(
     var src_px = ref_px;
     var soff = ref_base + dy * rstride + dx;
     var ss = rstride;
-    if need_emu {
+    if w.mt_ctx_id >= 0 {
+        ktv_av1_mt_emu_edge_u8(w.mt_ctx_id, ref_slot, pl, bw + hmx * (pre + post), bh + hmy * (pre + post), pw, ph, dx - hmx * pre, dy - hmy * pre, w.emu[..], 192);
+        src_px = w.emu[..];
+        soff = 192 * hmy * pre + hmx * pre;
+        ss = 192;
+    } else if need_emu {
         av1_emu_edge(bw + hmx * (pre + post), bh + hmy * (pre + post), pw, ph, dx - hmx * pre, dy - hmy * pre, w.emu[..], 192, ref_px, ref_base, rstride);
         src_px = w.emu[..];
         soff = 192 * hmy * pre + hmx * pre;
@@ -1364,7 +1403,12 @@ fn av1_mc_do_scaled(
         var src_px = ref_px;
         var soff = ref_base + top * rstride + left;
         var ss = rstride;
-        if left < 3 || top < 3 || right + 4 > pw || bottom + 4 > ph {
+        if w.mt_ctx_id >= 0 {
+            ktv_av1_mt_emu_edge_u16(w.mt_ctx_id, ref_slot, pl, right - left + 7, bottom - top + 7, pw, ph, left - 3, top - 3, w.emu16[..], 320, w.bd);
+            src_px = w.emu16[..];
+            soff = 320 * 3 + 3;
+            ss = 320;
+        } else if left < 3 || top < 3 || right + 4 > pw || bottom + 4 > ph {
             av1_emu_edge_u16(right - left + 7, bottom - top + 7, pw, ph, left - 3, top - 3, w.emu16[..], 320, ref_px, ref_base, rstride, w.bd);
             src_px = w.emu16[..];
             soff = 320 * 3 + 3;
@@ -1377,7 +1421,12 @@ fn av1_mc_do_scaled(
     var src_px = ref_px;
     var soff = ref_base + top * rstride + left;
     var ss = rstride;
-    if left < 3 || top < 3 || right + 4 > pw || bottom + 4 > ph {
+    if w.mt_ctx_id >= 0 {
+        ktv_av1_mt_emu_edge_u8(w.mt_ctx_id, ref_slot, pl, right - left + 7, bottom - top + 7, pw, ph, left - 3, top - 3, w.emu[..], 320);
+        src_px = w.emu[..];
+        soff = 320 * 3 + 3;
+        ss = 320;
+    } else if left < 3 || top < 3 || right + 4 > pw || bottom + 4 > ph {
         av1_emu_edge(right - left + 7, bottom - top + 7, pw, ph, left - 3, top - 3, w.emu[..], 320, ref_px, ref_base, rstride);
         src_px = w.emu[..];
         soff = 320 * 3 + 3;
@@ -1469,7 +1518,12 @@ fn av1_warp_affine_u16(
             var src_px = ref_px;
             var soff = ref_base + dy * rstride + dx;
             var ss = rstride;
-            if dx < 3 || dx + 12 > pw || dy < 3 || dy + 12 > ph {
+            if w.mt_ctx_id >= 0 {
+                ktv_av1_mt_emu_edge_u16(w.mt_ctx_id, ref_slot, pl, 15, 15, pw, ph, dx - 3, dy - 3, w.emu16[..], 32, w.bd);
+                src_px = w.emu16[..];
+                soff = 32 * 3 + 3;
+                ss = 32;
+            } else if dx < 3 || dx + 12 > pw || dy < 3 || dy + 12 > ph {
                 av1_emu_edge_u16(15, 15, pw, ph, dx - 3, dy - 3, w.emu16[..], 32, ref_px, ref_base, rstride, w.bd);
                 src_px = w.emu16[..];
                 soff = 32 * 3 + 3;
@@ -1523,7 +1577,12 @@ fn av1_warp_affine(
             var src_px = ref_px;
             var soff = ref_base + dy * rstride + dx;
             var ss = rstride;
-            if dx < 3 || dx + 12 > pw || dy < 3 || dy + 12 > ph {
+            if w.mt_ctx_id >= 0 {
+                ktv_av1_mt_emu_edge_u8(w.mt_ctx_id, ref_slot, pl, 15, 15, pw, ph, dx - 3, dy - 3, w.emu[..], 32);
+                src_px = w.emu[..];
+                soff = 32 * 3 + 3;
+                ss = 32;
+            } else if dx < 3 || dx + 12 > pw || dy < 3 || dy + 12 > ph {
                 av1_emu_edge(15, 15, pw, ph, dx - 3, dy - 3, w.emu[..], 32, ref_px, ref_base, rstride);
                 src_px = w.emu[..];
                 soff = 32 * 3 + 3;

@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // kometa_tv core video demuxing and pipeline build sidecar.
-c_sources_windows = ["shim/video_simd.c", "shim/video_simd_vp89.c"];
-c_sources_linux = ["shim/video_simd.c", "shim/video_simd_vp89.c"];
-c_sources_macos = ["shim/video_simd.c", "shim/video_simd_vp89.c"];
+c_sources_windows = ["shim/video_simd.c", "shim/video_simd_vp89.c", "shim/video_simd_h264.c", "shim/video_simd_av1.c"];
+c_sources_linux = ["shim/video_simd.c", "shim/video_simd_vp89.c", "shim/video_simd_h264.c", "shim/video_simd_av1.c"];
+c_sources_macos = ["shim/video_simd.c", "shim/video_simd_vp89.c", "shim/video_simd_h264.c", "shim/video_simd_av1.c"];
 c_libs_linux = ["m"];
-c_flags_cc = ["-std=c11", "-Wall", "-Wextra", "-mstackrealign"];
-c_flags_cc_windows = ["-std=c11", "-Wall", "-Wextra", "-mstackrealign", "-Wl,--stack,33554432"];
+c_flags_cc = ["-O3", "-std=c11", "-Wall", "-Wextra", "-mstackrealign"];
+c_flags_cc_windows = ["-O3", "-std=c11", "-Wall", "-Wextra", "-mstackrealign", "-Wl,--stack,33554432"];
 c_flags_msvc = ["/std:c11"];
 exclude = ["scratch", "vendor", "tools", "docs", "tests", "av", "ui", "app"];
