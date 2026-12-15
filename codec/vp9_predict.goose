@@ -4,6 +4,38 @@
 // VP9 spatial intra prediction (10 modes across 4x4..32x32) and 8-tap subpel inter prediction.
 namespace kometa_video;
 
+extern fn ktv_vp9_predict_inter_unscaled_u16(
+    ref_plane:  const u16[:],
+    ref_stride: i64,
+    ref_w:      i64,
+    ref_h:      i64,
+    dst:        u16[:],
+    dst_off:    i64,
+    dst_stride: i64,
+    px0:        i64,
+    py0:        i64,
+    flt:        i32,
+    subpel_x:   i32,
+    subpel_y:   i32,
+    w:          i64,
+    h:          i64,
+    avg:        i32,
+    bd:         i32,
+) = "ktv_vp9_predict_inter_unscaled_u16";
+
+extern fn ktv_vp9_pred_intra_basic_u16(
+    dst:       u16[:],
+    off:       i64,
+    stride:    i64,
+    bs:        i64,
+    above:     const u16[:],
+    left:      const u16[:],
+    mode:      i32,
+    have_top:  i32,
+    have_left: i32,
+    bd:        i32,
+) = "ktv_vp9_pred_intra_basic_u16";
+
 fn vp9_clamp_bd(v: i32, bd: i32) -> u16 {
     let max_v: i32 = (1 << bd) - 1;
     return iclip(v, 0, max_v) as! u16;
@@ -353,6 +385,41 @@ fn vp9_load_intra_borders(
     }
 }
 
+fn vp9_predict_intra_fallback_u16(
+    dst:       u16[:],
+    off:       i64,
+    stride:    i64,
+    bs:        i64,
+    above:     const u16[:],
+    left:      const u16[:],
+    mode:      i32,
+    have_top:  bool,
+    have_left: bool,
+    bd:        i32,
+) {
+    if mode == VP9_DC_PRED {
+        vp9_pred_dc(dst, off, stride, bs, above, left, have_top, have_left, bd);
+    } else if mode == VP9_V_PRED {
+        vp9_pred_v(dst, off, stride, bs, above);
+    } else if mode == VP9_H_PRED {
+        vp9_pred_h(dst, off, stride, bs, left);
+    } else if mode == VP9_D45_PRED {
+        vp9_pred_d45(dst, off, stride, bs, above);
+    } else if mode == VP9_D135_PRED {
+        vp9_pred_d135(dst, off, stride, bs, above, left);
+    } else if mode == VP9_D117_PRED {
+        vp9_pred_d117(dst, off, stride, bs, above, left);
+    } else if mode == VP9_D153_PRED {
+        vp9_pred_d153(dst, off, stride, bs, above, left);
+    } else if mode == VP9_D207_PRED {
+        vp9_pred_d207(dst, off, stride, bs, left);
+    } else if mode == VP9_D63_PRED {
+        vp9_pred_d63(dst, off, stride, bs, above);
+    } else {
+        vp9_pred_tm(dst, off, stride, bs, above, left, bd);
+    }
+}
+
 // Computes VP9 spatial intra prediction for one transform block at `dst[off]` (`bs = 4 << tx_size`).
 fn vp9_predict_intra_block_u16(
     dst:       u16[:],
@@ -375,27 +442,17 @@ fn vp9_predict_intra_block_u16(
     var left:  u16[32] = [0; 32];
     vp9_load_intra_borders(dst, off, stride, x0, y0, frame_w, frame_h, bs, mode, have_top, have_left, have_tr, bd, above[..], left[..]);
 
-    if mode == VP9_DC_PRED {
-        vp9_pred_dc(dst, off, stride, bs, above[..], left[..], have_top, have_left, bd);
-    } else if mode == VP9_V_PRED {
-        vp9_pred_v(dst, off, stride, bs, above[..]);
-    } else if mode == VP9_H_PRED {
-        vp9_pred_h(dst, off, stride, bs, left[..]);
-    } else if mode == VP9_D45_PRED {
-        vp9_pred_d45(dst, off, stride, bs, above[..]);
-    } else if mode == VP9_D135_PRED {
-        vp9_pred_d135(dst, off, stride, bs, above[..], left[..]);
-    } else if mode == VP9_D117_PRED {
-        vp9_pred_d117(dst, off, stride, bs, above[..], left[..]);
-    } else if mode == VP9_D153_PRED {
-        vp9_pred_d153(dst, off, stride, bs, above[..], left[..]);
-    } else if mode == VP9_D207_PRED {
-        vp9_pred_d207(dst, off, stride, bs, left[..]);
-    } else if mode == VP9_D63_PRED {
-        vp9_pred_d63(dst, off, stride, bs, above[..]);
-    } else {
-        vp9_pred_tm(dst, off, stride, bs, above[..], left[..], bd);
+    if simd_enabled() && (mode == VP9_DC_PRED || mode == VP9_V_PRED || mode == VP9_H_PRED || mode == VP9_TM_PRED) {
+        ktv_vp9_pred_intra_basic_u16(
+            dst, off, stride, bs, above[..], left[..], mode,
+            if have_top { 1 } else { 0 }, if have_left { 1 } else { 0 }, bd,
+        );
+        return;
     }
+
+    vp9_predict_intra_fallback_u16(
+        dst, off, stride, bs, above[..], left[..], mode, have_top, have_left, bd,
+    );
 }
 
 // 8-bit `u8[:]` wrapper preserved for unit tests.
@@ -698,6 +755,14 @@ fn vp9_predict_inter_plane_u16(
     let py0: i64 = y0 + (scaled_r >> 4);
     let need_x = subpel_x != 0 || xs != 16;
     let need_y = subpel_y != 0 || ys != 16;
+
+    if simd_enabled() && !sf.scaled {
+        ktv_vp9_predict_inter_unscaled_u16(
+            ref_plane, ref_stride, ref_w, ref_h, dst, dst_off, dst_stride,
+            px0, py0, flt, subpel_x, subpel_y, w, h, if avg { 1 } else { 0 }, bd,
+        );
+        return;
+    }
 
     if !need_x && !need_y {
         vp9_convolve_copy_avg(ref_plane, ref_stride, ref_w, ref_h, dst, dst_off, dst_stride, px0, py0, w, h, avg);

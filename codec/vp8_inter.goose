@@ -3,6 +3,24 @@
 
 namespace kometa_video;
 
+extern fn ktv_vp8_inter_pred_block(
+    dst:         u8[:],
+    dst_off:     i64,
+    dst_stride:  i64,
+    ref_plane:   const u8[:],
+    ref_origin:  i64,
+    ref_stride:  i64,
+    ref_w:       i64,
+    ref_h:       i64,
+    bx:          i64,
+    by:          i64,
+    mv_x:        i32,
+    mv_y:        i32,
+    w:           i64,
+    h:           i64,
+    is_bilinear: i32,
+) = "ktv_vp8_inter_pred_block";
+
 struct Vp8PlaneView {
     origin: i64,
     stride: i64,
@@ -207,6 +225,14 @@ fn vp8_inter_pred_4x4(
     mv_y:       i32,
     filters:    const i32[:],
 ) {
+    if simd_enabled() {
+        let is_bilin: i32 = if filters.len >= 8 && filters[7] == 0 { 1 } else { 0 };
+        ktv_vp8_inter_pred_block(
+            dst, dst_off, dst_stride, ref_plane, view.origin, view.stride, view.w, view.h,
+            bx, by, mv_x, mv_y, 4, 4, is_bilin,
+        );
+        return;
+    }
     let full_x = vp8_mv_full(mv_x);
     let full_y = vp8_mv_full(mv_y);
     let mx = mv_x - full_x * 8;
@@ -223,4 +249,41 @@ fn vp8_inter_pred_4x4(
     vp8_filter_block_4x4(
         dst, dst_off, dst_stride, ref_plane, ref_off, view.stride, mx, my, filters,
     );
+}
+
+// Inter-predict a `w x h` (`4`, `8`, or `16`) block using AVX2 C11 kernel when SIMD is enabled.
+fn vp8_inter_pred_block(
+    dst:         u8[:],
+    dst_off:     i64,
+    dst_stride:  i64,
+    ref_plane:   const u8[:],
+    view:        const Vp8PlaneView&,
+    bx:          i64,
+    by:          i64,
+    mv_x:        i32,
+    mv_y:        i32,
+    w:           i64,
+    h:           i64,
+    is_bilinear: bool,
+    filters:     const i32[:],
+) {
+    if simd_enabled() {
+        ktv_vp8_inter_pred_block(
+            dst, dst_off, dst_stride, ref_plane, view.origin, view.stride, view.w, view.h,
+            bx, by, mv_x, mv_y, w, h, if is_bilinear { 1 } else { 0 },
+        );
+        return;
+    }
+    var r: i64 = 0;
+    while r < h {
+        var c: i64 = 0;
+        while c < w {
+            vp8_inter_pred_4x4(
+                dst, dst_off + r * dst_stride + c, dst_stride, ref_plane, view,
+                bx + c, by + r, mv_x, mv_y, filters,
+            );
+            c += 4;
+        }
+        r += 4;
+    }
 }

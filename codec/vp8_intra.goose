@@ -3,6 +3,8 @@
 
 namespace kometa_video;
 
+extern fn ktv_vp8_predict_nxn(plane: u8[:], off: i64, stride: i64, n: i64, mode: i32) = "ktv_vp8_predict_nxn";
+
 // Writes an `n x n` horizontal edge prediction from column `-1`.
 fn vp8_pred_h(plane: u8[:], off: i64, stride: i64, n: i64) {
     guard n > 0 && stride >= n && off >= 1 && off + (n - 1) * stride + n <= plane.len else { return; }
@@ -239,6 +241,10 @@ fn vp8_predict_4x4(plane: u8[:], off: i64, stride: i64, mode: i32) {
 
 // Dispatches a `16x16` (luma) or `8x8` (chroma) intra prediction mode (`DC`/`V`/`H`/`TM`).
 fn vp8_predict_nxn(plane: u8[:], off: i64, stride: i64, n: i64, mode: i32) {
+    if simd_enabled() && (n == 8 || n == 16) && mode >= 0 && mode <= 3 {
+        ktv_vp8_predict_nxn(plane, off, stride, n, mode);
+        return;
+    }
     if mode == VP8_DC_PRED { vp8_pred_dc(plane, off, stride, n); }
     else if mode == VP8_V_PRED { vp8_pred_v(plane, off, stride, n); }
     else if mode == VP8_H_PRED { vp8_pred_h(plane, off, stride, n); }

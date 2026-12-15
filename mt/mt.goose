@@ -8,6 +8,7 @@ import std;
 import kometa_video from "..";
 
 import .av1_mt;
+import .vp9_mt;
 
 const AV1_MT_VERSION: const u8[:] = "0.1.0";
 

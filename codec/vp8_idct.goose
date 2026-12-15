@@ -3,12 +3,53 @@
 
 namespace kometa_video;
 
+extern fn ktv_vp8_walsh4x4(inp: const i16[:], out: i16[:]) = "ktv_vp8_walsh4x4";
+extern fn ktv_vp8_idct_add(
+    recon:     u8[:],
+    recon_off: i64,
+    pred:      const u8[:],
+    pred_off:  i64,
+    stride:    i64,
+    coeffs:    const i16[:],
+) = "ktv_vp8_idct_add";
+extern fn ktv_vp8_dc_only_add(
+    recon:     u8[:],
+    recon_off: i64,
+    pred:      const u8[:],
+    pred_off:  i64,
+    stride:    i64,
+    dc:        i16,
+) = "ktv_vp8_dc_only_add";
+extern fn ktv_vp8_reconstruct_y2_blocks(
+    plane_y: u8[:],
+    y_off:   i64,
+    stride:  i64,
+    coeffs:  i16[:],
+    c_base:  i64,
+    eobs:    const i32[:],
+    e_base:  i64,
+) = "ktv_vp8_reconstruct_y2_blocks";
+extern fn ktv_vp8_apply_uv_residuals(
+    plane_u: u8[:],
+    plane_v: u8[:],
+    uv_off:  i64,
+    stride:  i64,
+    coeffs:  const i16[:],
+    c_base:  i64,
+    eobs:    const i32[:],
+    e_base:  i64,
+) = "ktv_vp8_apply_uv_residuals";
+
 const VP8_COSPI8SQRT2MINUS1: i32 = 20091;
 const VP8_SINPI8SQRT2:       i32 = 35468;
 
 // RFC 6386 Section 14.3 4x4 Walsh-Hadamard inverse transform on Y2 DC coefficients.
 fn vp8_walsh4x4(input: const i16[:], out: i16[:]) {
     guard input.len >= 16 && out.len >= 16 else { return; }
+    if simd_enabled() {
+        ktv_vp8_walsh4x4(input, out);
+        return;
+    }
     var tmp: i16[16] = [0; 16];
     for i in 4 {
         let i0: i32 = input[i];
@@ -76,6 +117,10 @@ fn vp8_idct_add(
     let span = stride * 3 + 4;
     guard recon_off >= 0 && recon_off + span <= recon.len else { return; }
     guard pred_off >= 0 && pred_off + span <= pred.len else { return; }
+    if simd_enabled() {
+        ktv_vp8_idct_add(recon, recon_off, pred, pred_off, stride, coeffs);
+        return;
+    }
 
     var tmp: i16[16] = [0; 16];
     vp8_idct_columns(coeffs, tmp[..]);
@@ -116,6 +161,10 @@ fn vp8_dc_only_add(
     let span = stride * 3 + 4;
     guard recon_off >= 0 && recon_off + span <= recon.len else { return; }
     guard pred_off >= 0 && pred_off + span <= pred.len else { return; }
+    if simd_enabled() {
+        ktv_vp8_dc_only_add(recon, recon_off, pred, pred_off, stride, dc);
+        return;
+    }
     let dci:  i32 = dc;
     let diff: i32 = (dci + 4) >> 3;
     for row in 4 {

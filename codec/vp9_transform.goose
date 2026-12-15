@@ -4,6 +4,18 @@
 // VP9 inverse spatial transforms (IWHT4x4, IDCT/IADST 4x4, 8x8, 16x16, and IDCT 32x32).
 namespace kometa_video;
 
+extern fn ktv_vp9_inv_txfm_add_u16(
+    plane:    u16[:],
+    off:      i64,
+    stride:   i64,
+    inp:      const i32[:],
+    tx_size:  i32,
+    tx_type:  i32,
+    lossless: i32,
+    eob:      i32,
+    bd:       i32,
+) = "ktv_vp9_inv_txfm_add_u16";
+
 const VP9_SINPI_1_9: i64 = 5283;
 const VP9_SINPI_2_9: i64 = 9929;
 const VP9_SINPI_3_9: i64 = 13377;
@@ -601,6 +613,32 @@ fn vp9_dct_active_rows(tx_size: i32, eob: i32, n: i64) -> i64 {
     return n;
 }
 
+fn vp9_inv_txfm_scalar_add_u16(
+    plane:    u16[:],
+    off:      i64,
+    stride:   i64,
+    inp:      const i32[:],
+    tx_size:  i32,
+    tx_type:  i32,
+    lossless: bool,
+    eob:      i32,
+    n:        i64,
+    shift:    i32,
+    bd:       i32,
+) {
+    if lossless && tx_size == VP9_TX_4X4 {
+        vp9_iwht4x4_add(plane, off, stride, inp, eob, bd);
+        return;
+    }
+    if tx_type == VP9_DCT_DCT && eob == 1 {
+        vp9_idct_dc_add(plane, off, stride, inp[0], n, shift, bd);
+        return;
+    }
+    let active_rows = if tx_type == VP9_DCT_DCT { vp9_dct_active_rows(tx_size, eob, n) } else { n };
+    let eff_type = if tx_size == VP9_TX_32X32 { VP9_DCT_DCT } else { tx_type };
+    vp9_txfm_2d_add(plane, off, stride, inp, n, shift, active_rows, (eff_type & 2) != 0, (eff_type & 1) != 0, bd);
+}
+
 // Applies the VP9 inverse transform indicated by `tx_size`, `tx_type`, and `lossless`
 // to raster coefficients `inp[0 .. N*N]` and adds clamped pixels onto `plane` at `off`.
 fn vp9_inv_txfm_add_u16(
@@ -620,18 +658,15 @@ fn vp9_inv_txfm_add_u16(
     guard stride >= n && off >= 0 && off + (n - 1) * stride + n <= plane.len && inp.len >= n * n else {
         return;
     }
-    if lossless && tx_size == VP9_TX_4X4 {
-        vp9_iwht4x4_add(plane, off, stride, inp, eob, bd);
+    if simd_enabled() {
+        ktv_vp9_inv_txfm_add_u16(
+            plane, off, stride, inp, tx_size, tx_type, if lossless { 1 } else { 0 }, eob, bd,
+        );
         return;
     }
-    let shift: i32 = SHIFT_BY_SIZE[tx_size];
-    if tx_type == VP9_DCT_DCT && eob == 1 {
-        vp9_idct_dc_add(plane, off, stride, inp[0], n, shift, bd);
-        return;
-    }
-    let active_rows = if tx_type == VP9_DCT_DCT { vp9_dct_active_rows(tx_size, eob, n) } else { n };
-    let eff_type = if tx_size == VP9_TX_32X32 { VP9_DCT_DCT } else { tx_type };
-    vp9_txfm_2d_add(plane, off, stride, inp, n, shift, active_rows, (eff_type & 2) != 0, (eff_type & 1) != 0, bd);
+    vp9_inv_txfm_scalar_add_u16(
+        plane, off, stride, inp, tx_size, tx_type, lossless, eob, n, SHIFT_BY_SIZE[tx_size], bd,
+    );
 }
 
 // 8-bit `u8[:]` wrapper preserved for unit tests.

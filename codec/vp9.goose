@@ -5,6 +5,16 @@
 // 10-slot DPB reference management, frame-context adaptation, and deblocking.
 namespace kometa_video;
 
+extern fn ktv_vp9_pack_u16_to_u8_rect(
+    dst:        u8[:],
+    dst_stride: i64,
+    src:        const u16[:],
+    src_off:    i64,
+    src_stride: i64,
+    w:          i64,
+    h:          i64,
+) = "ktv_vp9_pack_u16_to_u8_rect";
+
 struct Vp9Decoder {
     hdr: Vp9FrameHeader  = Vp9FrameHeader { .. },
     fc:  Vp9FrameContext = Vp9FrameContext { .. },
@@ -118,11 +128,6 @@ fn vp9_prepare_frame_decode(dec: Vp9Decoder&, was_resync: bool, ch_src: const u8
     return cur_s;
 }
 
-inline fn vp9_pack_u16_to_u8_row(dst_row: u8[:], src_row: const u16[:], w: i64) {
-    guard w > 0 && dst_row.len >= w && src_row.len >= w else { return; }
-    for c in w { dst_row[c] = (src_row[c] & 255) as! u8; }
-}
-
 fn vp9_export_u16_to_u8_plane(
     dst:        u8[>..]&,
     dst_stride: i64,
@@ -141,15 +146,7 @@ fn vp9_export_u16_to_u8_plane(
         if !was_filled { fill_plane(dst, need, fill_val); }
         return;
     }
-    for r in h {
-        let doff = r * dst_stride;
-        let dend = doff + w;
-        let soff = src_off + r * src_stride;
-        let send = soff + w;
-        guard doff >= 0 && dend <= dst.len && soff >= 0 && send <= src.len else { return; }
-        guard doff <= dend && soff <= send else { return; }
-        vp9_pack_u16_to_u8_row(dst[doff..dend], src[soff..send], w);
-    }
+    ktv_vp9_pack_u16_to_u8_rect(dst[..], dst_stride, src, src_off, src_stride, w, h);
     if !was_filled && dst_stride > w {
         pad_plane_tail(dst[..], dst_stride, w, h, fill_val);
     }

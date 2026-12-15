@@ -3,6 +3,58 @@
 
 namespace kometa_video;
 
+extern fn ktv_vp8_reconstruct_inter_range(
+    buf_y:      u8[:],
+    buf_u:      u8[:],
+    buf_v:      u8[:],
+    y_slot_sz:  i64,
+    uv_slot_sz: i64,
+    cur_slot:   i64,
+    y_stride:   i64,
+    uv_stride:  i64,
+    mb_cols:    i64,
+    mb_rows:    i64,
+    row:        i64,
+    col_start:  i64,
+    col_end:    i64,
+    full_pix:   i32,
+    is_bilin:   i32,
+    inter_info: const i32[:],
+    row_coeffs: i16[:],
+    row_eobs:   const i32[:],
+) = "ktv_vp8_reconstruct_inter_range";
+
+extern fn ktv_vp8_reconstruct_inter_mb(
+    dst_y:       u8[:],
+    ref_y:       const u8[:],
+    y_off:       i64,
+    y_stride:    i64,
+    y_origin:    i64,
+    y_w:         i64,
+    y_h:         i64,
+    dst_u:       u8[:],
+    dst_v:       u8[:],
+    ref_u:       const u8[:],
+    ref_v:       const u8[:],
+    uv_off:      i64,
+    uv_stride:   i64,
+    uv_origin:   i64,
+    uv_w:        i64,
+    uv_h:        i64,
+    col:         i64,
+    row:         i64,
+    mv_x:        i32,
+    mv_y:        i32,
+    cmv_x:       i32,
+    cmv_y:       i32,
+    is_bilin:    i32,
+    has_nonzero: i32,
+    coeffs:      i16[:],
+    c_base:      i64,
+    eobs:        const i32[:],
+    e_base:      i64,
+) = "ktv_vp8_reconstruct_inter_mb";
+
 // Stateful RFC 6386 VP8 video decoder supporting key/inter frames and 3 reference slots.
 root struct Vp8Decoder {
     frame_cnt:     i64,
@@ -176,8 +228,14 @@ fn vp8_reconstruct_y2_blocks(
 ) {
     guard c_base >= 0 && c_base + 400 <= coeffs.len else { return; }
     guard e_base >= 0 && e_base + 16 <= eobs.len else { return; }
+    if simd_enabled() {
+        ktv_vp8_reconstruct_y2_blocks(plane_y, y_off, stride, coeffs, c_base, eobs, e_base);
+        return;
+    }
     var y2_dc: i16[16] = [0; 16];
-    vp8_walsh4x4(coeffs[c_base + 24 * 16..], y2_dc[..]);
+    if e_base + 25 > eobs.len || eobs[e_base + 24] != 0 {
+        vp8_walsh4x4(coeffs[c_base + 24 * 16..], y2_dc[..]);
+    }
     for b in 16 {
         let coff = c_base + b * 16;
         coeffs[coff] = y2_dc[b];
@@ -213,6 +271,10 @@ fn vp8_reconstruct_intra_mb(
     }
     vp8_predict_nxn(plane_u, uv_off, uv_stride, 8, mb.uv_mode);
     vp8_predict_nxn(plane_v, uv_off, uv_stride, 8, mb.uv_mode);
+    if simd_enabled() {
+        ktv_vp8_apply_uv_residuals(plane_u, plane_v, uv_off, uv_stride, coeffs, c_base, eobs, e_base);
+        return;
+    }
     for b in 4 {
         let bx: i64 = (b & 1) * 4;
         let by: i64 = (b >> 1) * 4;
@@ -240,23 +302,26 @@ fn vp8_inter_luma_mb(
     eobs:     const i32[:],
     e_base:   i64,
     filters:  const i32[:],
+    is_bilin: bool,
 ) {
     let is_split = mb.y_mode == VP8_SPLITMV;
     let base_x = col * 16;
     let base_y = row * 16;
+    if !is_split {
+        vp8_inter_pred_block(
+            dst_y, y_off, y_stride, ref_y, y_view, base_x, base_y, mb.mv_x, mb.mv_y, 16, 16,
+            is_bilin, filters,
+        );
+        vp8_reconstruct_y2_blocks(dst_y, y_off, y_stride, coeffs, c_base, eobs, e_base);
+        return;
+    }
     for b in 16 {
         let bx: i64 = (b & 3) * 4;
         let by: i64 = (b >> 2) * 4;
-        let mvx = if is_split { mb.b_mvs_x[b] } else { mb.mv_x };
-        let mvy = if is_split { mb.b_mvs_y[b] } else { mb.mv_y };
         vp8_inter_pred_4x4(
             dst_y, y_off + by * y_stride + bx, y_stride, ref_y, y_view, base_x + bx, base_y + by,
-            mvx, mvy, filters,
+            mb.b_mvs_x[b], mb.b_mvs_y[b], filters,
         );
-    }
-    if !is_split {
-        vp8_reconstruct_y2_blocks(dst_y, y_off, y_stride, coeffs, c_base, eobs, e_base);
-        return;
     }
     guard e_base >= 0 && e_base + 16 <= eobs.len else { return; }
     for b in 16 {
@@ -285,12 +350,27 @@ fn vp8_inter_chroma_mb(
     e_base:    i64,
     filters:   const i32[:],
     full_pix:  bool,
+    is_bilin:  bool,
 ) {
     guard e_base >= 0 && e_base + 24 <= eobs.len else { return; }
     let base_x = col * 8;
     let base_y = row * 8;
     let is_split = mb.y_mode == VP8_SPLITMV;
     let ux, uy = vp8_calc_chroma_mv_16x16(mb.mv_x, mb.mv_y, full_pix);
+    if !is_split {
+        vp8_inter_pred_block(
+            dst_u, uv_off, uv_stride, ref_u, uv_view, base_x, base_y, ux, uy, 8, 8, is_bilin,
+            filters,
+        );
+        vp8_inter_pred_block(
+            dst_v, uv_off, uv_stride, ref_v, uv_view, base_x, base_y, ux, uy, 8, 8, is_bilin,
+            filters,
+        );
+        if simd_enabled() {
+            ktv_vp8_apply_uv_residuals(dst_u, dst_v, uv_off, uv_stride, coeffs, c_base, eobs, e_base);
+            return;
+        }
+    }
     for b in 4 {
         let split_b: i64 = if b == 0 { 0 } else if b == 1 { 2 } else if b == 2 { 8 } else { 10 };
         var cmx = ux;
@@ -303,19 +383,57 @@ fn vp8_inter_chroma_mb(
         let bx: i64 = (b & 1) * 4;
         let by: i64 = (b >> 1) * 4;
         let uv_d = uv_off + by * uv_stride + bx;
-        vp8_inter_pred_4x4(
-            dst_u, uv_d, uv_stride, ref_u, uv_view, base_x + bx, base_y + by, cmx, cmy, filters,
-        );
+        if is_split {
+            vp8_inter_pred_4x4(
+                dst_u, uv_d, uv_stride, ref_u, uv_view, base_x + bx, base_y + by, cmx, cmy, filters,
+            );
+            vp8_inter_pred_4x4(
+                dst_v, uv_d, uv_stride, ref_v, uv_view, base_x + bx, base_y + by, cmx, cmy, filters,
+            );
+        }
         vp8_apply_block_residual(
             dst_u, uv_d, uv_stride, coeffs, c_base + (16 + b) * 16, eobs[e_base + 16 + b],
-        );
-        vp8_inter_pred_4x4(
-            dst_v, uv_d, uv_stride, ref_v, uv_view, base_x + bx, base_y + by, cmx, cmy, filters,
         );
         vp8_apply_block_residual(
             dst_v, uv_d, uv_stride, coeffs, c_base + (20 + b) * 16, eobs[e_base + 20 + b],
         );
     }
+}
+
+fn vp8_reconstruct_inter_fast(
+    dec:      Vp8Decoder&,
+    cur_slot: i64,
+    ref_s:    i64,
+    y_off:    i64,
+    uv_off:   i64,
+    col:      i64,
+    row:      i64,
+    mb:       const Vp8MbInfo&,
+    c_base:   i64,
+    e_base:   i64,
+) {
+    let ys = dec.y_slot_sz;
+    let uvs = dec.uv_slot_sz;
+    let cy_s = cur_slot * ys;
+    let ry_s = ref_s * ys;
+    let cuv_s = cur_slot * uvs;
+    let ruv_s = ref_s * uvs;
+    guard cy_s + ys <= dec.buf_y.len && ry_s + ys <= dec.buf_y.len else { return; }
+    guard cuv_s + uvs <= dec.buf_u.len && ruv_s + uvs <= dec.buf_u.len else { return; }
+    guard cuv_s + uvs <= dec.buf_v.len && ruv_s + uvs <= dec.buf_v.len else { return; }
+    let full_pix = dec.frame_hdr.version == 3;
+    let is_bilin = dec.frame_hdr.version != 0;
+    let cmx, cmy = vp8_calc_chroma_mv_16x16(mb.mv_x, mb.mv_y, full_pix);
+    ktv_vp8_reconstruct_inter_mb(
+        dec.buf_y[cy_s..cy_s + ys], dec.buf_y[ry_s..ry_s + ys], y_off, dec.y_stride,
+        16 * dec.y_stride + 16, dec.mb_cols * 16, dec.mb_rows * 16,
+        dec.buf_u[cuv_s..cuv_s + uvs], dec.buf_v[cuv_s..cuv_s + uvs],
+        dec.buf_u[ruv_s..ruv_s + uvs], dec.buf_v[ruv_s..ruv_s + uvs], uv_off, dec.uv_stride,
+        16 * dec.uv_stride + 16, dec.mb_cols * 8, dec.mb_rows * 8,
+        col, row, mb.mv_x, mb.mv_y, cmx, cmy,
+        if is_bilin { 1 } else { 0 }, if mb.has_nonzero { 1 } else { 0 },
+        dec.row_coeffs[..], c_base, dec.row_eobs[..], e_base,
+    );
 }
 
 fn vp8_reconstruct_inter_mb(
@@ -333,6 +451,10 @@ fn vp8_reconstruct_inter_mb(
     guard rf >= 1 && rf < 4 else { return; }
     let ref_s = dec.ref_slots[rf];
     guard ref_s != cur_slot && ref_s >= 0 && ref_s < 4 else { return; }
+    if mb.y_mode != VP8_SPLITMV && simd_enabled() {
+        vp8_reconstruct_inter_fast(dec, cur_slot, ref_s, y_off, uv_off, col, row, mb, c_base, e_base);
+        return;
+    }
     let ys = dec.y_slot_sz;
     let uvs = dec.uv_slot_sz;
     let cy_s = cur_slot * ys;
@@ -340,7 +462,8 @@ fn vp8_reconstruct_inter_mb(
     let cuv_s = cur_slot * uvs;
     let ruv_s = ref_s * uvs;
     let full_pix = dec.frame_hdr.version == 3;
-    let filters: const i32[:] = if dec.frame_hdr.version != 0 {
+    let is_bilin = dec.frame_hdr.version != 0;
+    let filters: const i32[:] = if is_bilin {
         VP8_BILINEAR_FILTERS[..]
     } else {
         VP8_SIXTAP_FILTERS[..]
@@ -363,13 +486,13 @@ fn vp8_reconstruct_inter_mb(
 
     vp8_inter_luma_mb(
         dec.buf_y[cy_s..cy_s + ys], dec.buf_y[ry_s..ry_s + ys], y_off, dec.y_stride, y_view, col,
-        row, mb, dec.row_coeffs[..], c_base, dec.row_eobs[..], e_base, filters,
+        row, mb, dec.row_coeffs[..], c_base, dec.row_eobs[..], e_base, filters, is_bilin,
     );
     vp8_inter_chroma_mb(
         dec.buf_u[cuv_s..cuv_s + uvs], dec.buf_v[cuv_s..cuv_s + uvs],
         dec.buf_u[ruv_s..ruv_s + uvs], dec.buf_v[ruv_s..ruv_s + uvs], uv_off, dec.uv_stride,
         uv_view, col, row, mb, dec.row_coeffs[..], c_base, dec.row_eobs[..], e_base, filters,
-        full_pix,
+        full_pix, is_bilin,
     );
 }
 
@@ -378,6 +501,170 @@ fn vp8_extend_row_right_edge(plane_y: u8[:], row_end_y: i64, stride: i64) {
     guard idx - 1 >= 0 && idx + 4 <= plane_y.len else { return; }
     let edge = plane_y[idx - 1];
     for k in 4 { plane_y[idx + k] = edge; }
+}
+
+fn vp8_reconstruct_row_scalar(
+    dec:      Vp8Decoder&,
+    cur_slot: i64,
+    row:      i64,
+    y_off_0:  i64,
+    uv_off_0: i64,
+    cy_s:     i64,
+    cuv_s:    i64,
+    m_base:   i64,
+    lf_base:  i64,
+) {
+    var y_off = y_off_0;
+    var uv_off = uv_off_0;
+    for col in dec.mb_cols {
+        if row == 0 {
+            vp8_fixup_above(
+                dec.buf_y[cy_s..cy_s + dec.y_slot_sz], y_off, dec.y_stride, 16, col,
+                dec.mbs[m_base + col].y_mode,
+            );
+            vp8_fixup_above(
+                dec.buf_u[cuv_s..cuv_s + dec.uv_slot_sz], uv_off, dec.uv_stride, 8, col,
+                dec.mbs[m_base + col].uv_mode,
+            );
+            vp8_fixup_above(
+                dec.buf_v[cuv_s..cuv_s + dec.uv_slot_sz], uv_off, dec.uv_stride, 8, col,
+                dec.mbs[m_base + col].uv_mode,
+            );
+        }
+        let c_base = col * 400;
+        let e_base = col * 25;
+        if dec.mbs[m_base + col].y_mode <= VP8_B_PRED {
+            vp8_reconstruct_intra_mb(
+                dec.buf_y[cy_s..cy_s + dec.y_slot_sz], dec.buf_u[cuv_s..cuv_s + dec.uv_slot_sz],
+                dec.buf_v[cuv_s..cuv_s + dec.uv_slot_sz], y_off, uv_off, dec.y_stride, dec.uv_stride,
+                dec.mbs[m_base + col], dec.row_coeffs[..], c_base, dec.row_eobs[..], e_base,
+            );
+        } else {
+            vp8_reconstruct_inter_mb(
+                dec, cur_slot, y_off, uv_off, col, row, dec.mbs[m_base + col], c_base, e_base,
+            );
+        }
+        dec.lf_mbs[lf_base + col] = Vp8LfMbInfo {
+            segment_id:  dec.mbs[m_base + col].segment_id,
+            ref_frame:   dec.mbs[m_base + col].ref_frame,
+            y_mode:      dec.mbs[m_base + col].y_mode,
+            has_nonzero: dec.mbs[m_base + col].has_nonzero,
+        };
+        y_off += 16;
+        uv_off += 8;
+    }
+    vp8_extend_row_right_edge(dec.buf_y[cy_s..cy_s + dec.y_slot_sz], y_off, dec.y_stride);
+}
+
+fn vp8_reconstruct_row_mixed(
+    dec:        Vp8Decoder&,
+    cur_slot:   i64,
+    row:        i64,
+    y_off:      i64,
+    uv_off:     i64,
+    cy_s:       i64,
+    cuv_s:      i64,
+    m_base:     i64,
+    full_pix:   i32,
+    is_bilin:   i32,
+    inter_info: const i32[:],
+) {
+    var span_start: i64 = 0;
+    for col in dec.mb_cols {
+        if inter_info[col * 4] < 0 {
+            if col > span_start {
+                ktv_vp8_reconstruct_inter_range(
+                    dec.buf_y[..], dec.buf_u[..], dec.buf_v[..], dec.y_slot_sz, dec.uv_slot_sz,
+                    cur_slot, dec.y_stride, dec.uv_stride, dec.mb_cols, dec.mb_rows, row,
+                    span_start, col, full_pix, is_bilin, inter_info, dec.row_coeffs[..],
+                    dec.row_eobs[..],
+                );
+            }
+            let c_base = col * 400;
+            let e_base = col * 25;
+            if dec.mbs[m_base + col].y_mode <= VP8_B_PRED {
+                vp8_reconstruct_intra_mb(
+                    dec.buf_y[cy_s..cy_s + dec.y_slot_sz], dec.buf_u[cuv_s..cuv_s + dec.uv_slot_sz],
+                    dec.buf_v[cuv_s..cuv_s + dec.uv_slot_sz], y_off + col * 16, uv_off + col * 8,
+                    dec.y_stride, dec.uv_stride, dec.mbs[m_base + col], dec.row_coeffs[..], c_base,
+                    dec.row_eobs[..], e_base,
+                );
+            } else {
+                vp8_reconstruct_inter_mb(
+                    dec, cur_slot, y_off + col * 16, uv_off + col * 8, col, row,
+                    dec.mbs[m_base + col], c_base, e_base,
+                );
+            }
+            span_start = col + 1;
+        }
+    }
+    if dec.mb_cols > span_start {
+        ktv_vp8_reconstruct_inter_range(
+            dec.buf_y[..], dec.buf_u[..], dec.buf_v[..], dec.y_slot_sz, dec.uv_slot_sz, cur_slot,
+            dec.y_stride, dec.uv_stride, dec.mb_cols, dec.mb_rows, row, span_start, dec.mb_cols,
+            full_pix, is_bilin, inter_info, dec.row_coeffs[..], dec.row_eobs[..],
+        );
+    }
+}
+
+fn vp8_pack_row_inter_info(
+    dec:        Vp8Decoder&,
+    m_base:     i64,
+    lf_base:    i64,
+    inter_info: i32[:],
+) -> bool {
+    var has_special = false;
+    for col in dec.mb_cols {
+        let ym = dec.mbs[m_base + col].y_mode;
+        let rf: i64 = dec.mbs[m_base + col].ref_frame;
+        if ym > VP8_B_PRED && ym != VP8_SPLITMV && rf >= 1 && rf < 4 {
+            inter_info[col * 4] = dec.ref_slots[rf] as! i32;
+            inter_info[col * 4 + 1] = dec.mbs[m_base + col].mv_x;
+            inter_info[col * 4 + 2] = dec.mbs[m_base + col].mv_y;
+            inter_info[col * 4 + 3] = if dec.mbs[m_base + col].has_nonzero { 1 } else { 0 };
+        } else {
+            has_special = true;
+        }
+        dec.lf_mbs[lf_base + col] = Vp8LfMbInfo {
+            segment_id:  dec.mbs[m_base + col].segment_id,
+            ref_frame:   dec.mbs[m_base + col].ref_frame,
+            y_mode:      ym,
+            has_nonzero: dec.mbs[m_base + col].has_nonzero,
+        };
+    }
+    return has_special;
+}
+
+fn vp8_reconstruct_row_fast(
+    dec:      Vp8Decoder&,
+    cur_slot: i64,
+    row:      i64,
+    y_off:    i64,
+    uv_off:   i64,
+    cy_s:     i64,
+    cuv_s:    i64,
+    m_base:   i64,
+    lf_base:  i64,
+) {
+    var inter_info: i32[2048] = [-1; 2048];
+    let has_special = vp8_pack_row_inter_info(dec, m_base, lf_base, inter_info[..]);
+    let full_pix: i32 = if dec.frame_hdr.version == 3 { 1 } else { 0 };
+    let is_bilin: i32 = if dec.frame_hdr.version != 0 { 1 } else { 0 };
+    if !has_special {
+        ktv_vp8_reconstruct_inter_range(
+            dec.buf_y[..], dec.buf_u[..], dec.buf_v[..], dec.y_slot_sz, dec.uv_slot_sz, cur_slot,
+            dec.y_stride, dec.uv_stride, dec.mb_cols, dec.mb_rows, row, 0, dec.mb_cols,
+            full_pix, is_bilin, inter_info[..], dec.row_coeffs[..], dec.row_eobs[..],
+        );
+    } else {
+        vp8_reconstruct_row_mixed(
+            dec, cur_slot, row, y_off, uv_off, cy_s, cuv_s, m_base, full_pix, is_bilin,
+            inter_info[..],
+        );
+    }
+    vp8_extend_row_right_edge(
+        dec.buf_y[cy_s..cy_s + dec.y_slot_sz], y_off + dec.mb_cols * 16, dec.y_stride,
+    );
 }
 
 fn vp8_reconstruct_row(dec: Vp8Decoder&, cur_slot: i64, row: i64) {
@@ -389,8 +676,8 @@ fn vp8_reconstruct_row(dec: Vp8Decoder&, cur_slot: i64, row: i64) {
     guard cuv_s >= 0 && cuv_s + dec.uv_slot_sz <= dec.buf_u.len else { return; }
     guard cuv_s + dec.uv_slot_sz <= dec.buf_v.len else { return; }
 
-    var y_off = yo_rel + row * 16 * dec.y_stride;
-    var uv_off = uvo_rel + row * 8 * dec.uv_stride;
+    let y_off = yo_rel + row * 16 * dec.y_stride;
+    let uv_off = uvo_rel + row * 8 * dec.uv_stride;
     let m_base = (row + 1) * dec.mbi_stride + 1;
     let lf_base = row * dec.mb_cols;
     guard m_base >= 0 && m_base + dec.mb_cols <= dec.mbs.len else { return; }
@@ -408,40 +695,11 @@ fn vp8_reconstruct_row(dec: Vp8Decoder&, cur_slot: i64, row: i64) {
         dec.mbs[m_base].uv_mode,
     );
 
-    for col in dec.mb_cols {
-        let mb = dec.mbs[m_base + col];
-        if row == 0 {
-            vp8_fixup_above(
-                dec.buf_y[cy_s..cy_s + dec.y_slot_sz], y_off, dec.y_stride, 16, col, mb.y_mode,
-            );
-            vp8_fixup_above(
-                dec.buf_u[cuv_s..cuv_s + dec.uv_slot_sz], uv_off, dec.uv_stride, 8, col, mb.uv_mode,
-            );
-            vp8_fixup_above(
-                dec.buf_v[cuv_s..cuv_s + dec.uv_slot_sz], uv_off, dec.uv_stride, 8, col, mb.uv_mode,
-            );
-        }
-        let c_base = col * 400;
-        let e_base = col * 25;
-        if mb.y_mode <= VP8_B_PRED {
-            vp8_reconstruct_intra_mb(
-                dec.buf_y[cy_s..cy_s + dec.y_slot_sz], dec.buf_u[cuv_s..cuv_s + dec.uv_slot_sz],
-                dec.buf_v[cuv_s..cuv_s + dec.uv_slot_sz], y_off, uv_off, dec.y_stride, dec.uv_stride,
-                mb, dec.row_coeffs[..], c_base, dec.row_eobs[..], e_base,
-            );
-        } else {
-            vp8_reconstruct_inter_mb(dec, cur_slot, y_off, uv_off, col, row, mb, c_base, e_base);
-        }
-        dec.lf_mbs[lf_base + col] = Vp8LfMbInfo {
-            segment_id:  mb.segment_id,
-            ref_frame:   mb.ref_frame,
-            y_mode:      mb.y_mode,
-            has_nonzero: mb.has_nonzero,
-        };
-        y_off += 16;
-        uv_off += 8;
+    if !simd_enabled() || dec.frame_hdr.is_keyframe || row == 0 || dec.mb_cols > 512 {
+        vp8_reconstruct_row_scalar(dec, cur_slot, row, y_off, uv_off, cy_s, cuv_s, m_base, lf_base);
+        return;
     }
-    vp8_extend_row_right_edge(dec.buf_y[cy_s..cy_s + dec.y_slot_sz], y_off, dec.y_stride);
+    vp8_reconstruct_row_fast(dec, cur_slot, row, y_off, uv_off, cy_s, cuv_s, m_base, lf_base);
 }
 
 fn vp8_update_ref_slots(dec: Vp8Decoder&, cur_slot: i64) {
@@ -462,13 +720,14 @@ fn vp8_update_ref_slots(dec: Vp8Decoder&, cur_slot: i64) {
 
 fn vp8_export_video_frame(dec: const Vp8Decoder&, cur_slot: i64, out: VideoFrame&) -> VideoError {
     let yo, uvo = vp8_slot_origins(dec, cur_slot);
-    return export_planar_frame(
+    let err = export_planar_frame(
         out, dec.frame_hdr.w, dec.frame_hdr.h, PixelFormat.Yuv420p, ColorSpace.Bt601,
         ColorRange.Limited, dec.frame_hdr.is_keyframe,
         dec.buf_y[..], yo, dec.y_stride,
         dec.buf_u[..], uvo, dec.uv_stride,
         dec.buf_v[..], uvo,
     );
+    return err;
 }
 
 fn vp8_decode_rows(

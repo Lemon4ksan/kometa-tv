@@ -84,6 +84,7 @@ var g_av1_rf:   kometa_video::Av1RefMvFrame  = kometa_video::Av1RefMvFrame {};
 var g_av1_wm:   kometa_video::Av1WedgeMaster = kometa_video::Av1WedgeMaster { data: [] };
 var g_av1_lr:   kometa_video::Av1LrScratch   = kometa_video::Av1LrScratch {};
 var g_av1_pool: kometa_av1_mt::Av1MtPool     = kometa_av1_mt::Av1MtPool {};
+var g_vp9_pool: kometa_av1_mt::Vp9MtPool     = kometa_av1_mt::Vp9MtPool {};
 var g_frm:      kometa_video::VideoFrame     = kometa_video::VideoFrame { .. };
 
 fn parse_i64_arg(s: const u8[:], fallback: i64) -> i64 {
@@ -651,13 +652,18 @@ fn run_vp8_once(do_rgba: bool, w: i64&, h: i64&, frames: i64&, checksum: u64&) {
     }
 }
 
-fn run_vp9_once(do_rgba: bool, w: i64&, h: i64&, frames: i64&, checksum: u64&) {
+fn run_vp9_once(threads: i64, do_rgba: bool, w: i64&, h: i64&, frames: i64&, checksum: u64&) {
     kometa_video::vp9_init(g_vp9, g_vp9_work);
     let n = g_pkts.len;
     for i in 0..n {
         let sp = g_pkts[i];
         let pkt = g_in[sp.off..(sp.off + sp.len)];
-        if !kometa_video::ok(kometa_video::vp9_decode_packet(g_vp9, g_vp9_work, pkt, g_frm)) {
+        let derr = if threads > 1 {
+            kometa_av1_mt::vp9_mt_decode_packet(g_vp9_pool, g_vp9, g_vp9_work, pkt, g_frm)
+        } else {
+            kometa_video::vp9_decode_packet(g_vp9, g_vp9_work, pkt, g_frm)
+        };
+        if !kometa_video::ok(derr) {
             abort("vp9_decode_packet failed");
         }
         if g_vp9.last_shown { record_frame(g_frm, do_rgba, w, h, frames, checksum); }
@@ -696,7 +702,7 @@ fn run_stream_once(cfg: const BenchConfig&, w: i64&, h: i64&, frames: i64&, chec
     match g_codec {
         H264 => { run_h264_once(cfg.do_rgba, w, h, frames, checksum); },
         Vp8 => { run_vp8_once(cfg.do_rgba, w, h, frames, checksum); },
-        Vp9 => { run_vp9_once(cfg.do_rgba, w, h, frames, checksum); },
+        Vp9 => { run_vp9_once(cfg.threads, cfg.do_rgba, w, h, frames, checksum); },
         Av1 => { run_av1_once(cfg.threads, cfg.do_rgba, w, h, frames, checksum); },
         Unknown => { abort("unknown stream codec"); },
     }
@@ -792,6 +798,8 @@ fn main() {
             if cfg.threads > 1 {
                 kometa_av1_mt::av1_mt_init(g_av1_pool, cfg.threads);
             }
+        } else if g_codec == StreamCodec.Vp9 && cfg.threads > 1 {
+            kometa_av1_mt::vp9_mt_init(g_vp9_pool, cfg.threads);
         }
     }
 
@@ -824,6 +832,9 @@ fn main() {
 
     if cfg.threads > 1 && g_av1_pool.num_workers > 0 {
         kometa_av1_mt::av1_mt_shutdown(g_av1_pool);
+    }
+    if cfg.threads > 1 && g_vp9_pool.num_workers > 0 {
+        kometa_av1_mt::vp9_mt_shutdown(g_vp9_pool);
     }
 
     let raw_ns = t1 - t0;

@@ -4,6 +4,40 @@
 // VP9 deblocking loopfilter (8-bit and 10-bit, 4:2:0 / 4:2:2 / 4:4:0 / 4:4:4).
 namespace kometa_video;
 
+extern fn ktv_vp9_lf_edge_n_u16(
+    buf:     u16[:],
+    off:     i64,
+    step:    i64,
+    adv:     i64,
+    taps:    i32,
+    mblim:   i32,
+    lim:     i32,
+    hev_thr: i32,
+    bd:      i32,
+) = "ktv_vp9_lf_edge_n_u16";
+
+extern fn ktv_vp9_lf_frame_u16(
+    py:        u16[:],
+    yo:        i64,
+    ys:        i64,
+    pu:        u16[:],
+    pv:        u16[:],
+    uvo:       i64,
+    uvs:       i64,
+    y_cap:     i64,
+    uv_cap:    i64,
+    sb_rows:   i64,
+    sb_cols:   i64,
+    mi_rows:   i64,
+    ssx:       i32,
+    ssy:       i32,
+    bd:        i32,
+    lim:       const i32[:],
+    mblim:     const i32[:],
+    hev:       const i32[:],
+    masks_u16: const u16[:],
+) = "ktv_vp9_lf_frame_u16";
+
 const VP9_MODE_LF_LUT: i32[14] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1];
 
 const VP9_LEFT_64X64_TX_MASK:  u64[4] = [0xffffffffffffffff, 0xffffffffffffffff, 0x5555555555555555, 0x1111111111111111];
@@ -231,6 +265,10 @@ fn vp9_lf_edge_tap(buf: u16[:], o: i64, step: i64, half: i64, taps: i32, mblim: 
 fn vp9_lf_edge_n(buf: u16[:], off: i64, step: i64, adv: i64, taps: i32, mblim: i32, lim: i32, hev_thr: i32, bd: i32) {
     let half: i64 = if taps == 16 { 8 } else { 4 };
     guard step > 0 && adv > 0 && off >= half * step else { return; }
+    if simd_enabled() {
+        ktv_vp9_lf_edge_n_u16(buf, off, step, adv, taps, mblim, lim, hev_thr, bd);
+        return;
+    }
     for i in 8 { vp9_lf_edge_tap(buf, off + i * adv, step, half, taps, mblim, lim, hev_thr, bd); }
 }
 
@@ -800,6 +838,38 @@ fn vp9_lf_plane_non420(
         r += r_step;
     }
     vp9_lf_non420_horiz(hdr, lfi, dst, base, stride, mi_row, m16_r[..], m8_r[..], m4_r[..], m4i_r[..], lfl[..]);
+}
+
+fn vp9_lf_pack_u64_to_u16(dst: u16[:], idx: i64, v: u64) {
+    let base = idx * 4;
+    dst[base] = (v & 0xffff) as! u16;
+    dst[base + 1] = ((v >> 16) & 0xffff) as! u16;
+    dst[base + 2] = ((v >> 32) & 0xffff) as! u16;
+    dst[base + 3] = ((v >> 48) & 0xffff) as! u16;
+}
+
+fn vp9_pack_lf_mask_u16(dst: u16[:], base: i64, lfm: const Vp9LfMask&) {
+    for i in 3 {
+        vp9_lf_pack_u64_to_u16(dst, base + i, lfm.left_y[i]);
+        vp9_lf_pack_u64_to_u16(dst, base + 3 + i, lfm.above_y[i]);
+    }
+    vp9_lf_pack_u64_to_u16(dst, base + 6, lfm.int_4x4_y);
+    let l0:   u64 = lfm.left_uv[0];
+    let l1:   u64 = lfm.left_uv[1];
+    let l2:   u64 = lfm.left_uv[2];
+    let a0:   u64 = lfm.above_uv[0];
+    let a1:   u64 = lfm.above_uv[1];
+    let a2:   u64 = lfm.above_uv[2];
+    let i4uv: u64 = lfm.int_4x4_uv;
+    vp9_lf_pack_u64_to_u16(dst, base + 7, l0 | (l1 << 16) | (l2 << 32));
+    vp9_lf_pack_u64_to_u16(dst, base + 8, a0 | (a1 << 16) | (a2 << 32));
+    vp9_lf_pack_u64_to_u16(dst, base + 9, i4uv);
+    let lfl_off = (base + 10) * 4;
+    for i in 32 {
+        let lo = lfm.lfl_y[i * 2] as! u16;
+        let hi = lfm.lfl_y[i * 2 + 1] as! u16;
+        dst[lfl_off + i] = lo | (hi << 8);
+    }
 }
 
 fn vp9_loop_filter_frame_u16(

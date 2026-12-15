@@ -1482,6 +1482,35 @@ fn hdr_convert_yuv_rows(
     return VideoError.Ok;
 }
 
+fn simd_convert_hdr_frame(
+    f:        const VideoFrame&,
+    out_buf:  u8[:],
+    stride:   i64,
+    c:        YuvCoeffs,
+    use_2020: bool,
+    is_444:   bool,
+    is_10:    bool,
+    is_bgra:  bool,
+) -> bool {
+    let subsampling: i32 = if is_gray_format(f.format) {
+        3
+    } else if is_444 {
+        2
+    } else if is_420_format(f.format) {
+        0
+    } else {
+        1
+    };
+    let rc = ktv_hdr10_to_rgba8(
+        f.y_data[..], f.u_data[..], f.v_data[..], out_buf,
+        f.width, f.height, f.y_stride, f.uv_stride, stride,
+        c.y_off, c.cy, c.rv, c.gu, c.gv, c.bu,
+        f.transfer_chars, if use_2020 { 1 } else { 0 },
+        subsampling, if is_10 { 1 } else { 0 }, if is_bgra { 1 } else { 0 },
+    );
+    return rc == 0;
+}
+
 fn convert_hdr_frame(
     f:       const VideoFrame&,
     out_buf: u8[:],
@@ -1490,18 +1519,25 @@ fn convert_hdr_frame(
 ) -> VideoError {
     guard f.width > 0 && f.height > 0 else { return VideoError.InvalidDimensions; }
     let is_hlg = f.transfer_chars == 18;
+    let is_10 = is_10bit_format(f.format);
+    let c = hdr_yuv_coeffs(f.color_space, f.color_range, is_10);
+    let use_2020 = f.color_primaries == 9;
+    let is_444 = is_444_format(f.format);
+    if simd_enabled() && simd_convert_hdr_frame(f, out_buf, stride, c, use_2020, is_444, is_10, is_bgra) {
+        return VideoError.Ok;
+    }
+
     var eotf_lut: f32[1024] = [0.0; 1024];
     var srgb_lut: u8[4096]  = [0; 4096];
     hdr_init_eotf_lut(eotf_lut[..], is_hlg);
     hdr_init_srgb_lut(srgb_lut[..]);
 
     let l_white: f32 = if is_hlg { 1000.0 / 203.0 } else { 10000.0 / 203.0 };
-    let is_10 = is_10bit_format(f.format);
     let p = HdrParams {
-        c:        hdr_yuv_coeffs(f.color_space, f.color_range, is_10),
+        c:        c,
         inv_lw2:  1.0 / (l_white * l_white),
-        use_2020: f.color_primaries == 9,
-        is_444:   is_444_format(f.format),
+        use_2020: use_2020,
+        is_444:   is_444,
         is_10:    is_10,
         is_bgra:  is_bgra,
     };
@@ -1509,6 +1545,66 @@ fn convert_hdr_frame(
         return hdr_convert_gray_rows(f, out_buf, stride, p, eotf_lut[..], srgb_lut[..]);
     }
     return hdr_convert_yuv_rows(f, out_buf, stride, p, eotf_lut[..], srgb_lut[..]);
+}
+
+fn simd_convert_sdr_frame(
+    f:       const VideoFrame&,
+    out_buf: u8[:],
+    stride:  i64,
+    c:       YuvCoeffs,
+    is_bgra: bool,
+) -> bool {
+    let bgra_i: i32 = if is_bgra { 1 } else { 0 };
+    let y = f.y_data[..];
+    let u = f.u_data[..];
+    let v = f.v_data[..];
+    var rc: i32 = -1;
+    match f.format {
+        Rgba8 => {
+            if is_bgra {
+                rc = ktv_rgba8_to_bgra(y, out_buf, f.width, f.height, f.y_stride, stride);
+            }
+        },
+        Gray8 => { rc = ktv_gray8_to_rgba(y, out_buf, f.width, f.height, f.y_stride, stride, c.y_off, c.cy); },
+        Gray10le => { rc = ktv_gray10_to_rgba(y, out_buf, f.width, f.height, f.y_stride, stride, c.y_off, c.cy); },
+        Yuv420p => {
+            rc = ktv_yuv420_to_rgba(
+                y, u, v, out_buf, f.width, f.height, f.y_stride, f.uv_stride, stride,
+                c.y_off, c.cy, c.rv, c.gu, c.gv, c.bu, bgra_i,
+            );
+        },
+        Yuv420p10le => {
+            rc = ktv_yuv420p10_to_rgba(
+                y, u, v, out_buf, f.width, f.height, f.y_stride, f.uv_stride, stride,
+                c.y_off, c.cy, c.rv, c.gu, c.gv, c.bu, bgra_i,
+            );
+        },
+        Yuv422p => {
+            rc = ktv_yuv422_to_rgba(
+                y, u, v, out_buf, f.width, f.height, f.y_stride, f.uv_stride, stride,
+                c.y_off, c.cy, c.rv, c.gu, c.gv, c.bu, bgra_i,
+            );
+        },
+        Yuv422p10le => {
+            rc = ktv_yuv422p10_to_rgba(
+                y, u, v, out_buf, f.width, f.height, f.y_stride, f.uv_stride, stride,
+                c.y_off, c.cy, c.rv, c.gu, c.gv, c.bu, bgra_i,
+            );
+        },
+        Yuv444p => {
+            rc = ktv_yuv444_to_rgba(
+                y, u, v, out_buf, f.width, f.height, f.y_stride, f.uv_stride, stride,
+                c.y_off, c.cy, c.rv, c.gu, c.gv, c.bu, bgra_i,
+            );
+        },
+        Yuv444p10le => {
+            rc = ktv_yuv444p10_to_rgba(
+                y, u, v, out_buf, f.width, f.height, f.y_stride, f.uv_stride, stride,
+                c.y_off, c.cy, c.rv, c.gu, c.gv, c.bu, bgra_i,
+            );
+        },
+    }
+    return rc == 0;
 }
 
 // Converts planar `VideoFrame` pixels into packed 32-bit `RGBA8` or `BGRA8`.
@@ -1531,6 +1627,9 @@ fn to_rgba8(
     }
 
     let coeffs = yuv_coeffs_for_format(f.format, f.color_space, f.color_range);
+    if simd_enabled() && simd_convert_sdr_frame(f, out_buf, stride, coeffs, is_bgra) {
+        return VideoError.Ok;
+    }
     match f.format {
         Rgba8 => { return copy_rgba8_frame(f, out_buf, stride, is_bgra); },
         Gray8 => { return convert_gray_frame(f, out_buf, stride, coeffs, false); },

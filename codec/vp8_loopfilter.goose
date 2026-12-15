@@ -3,6 +3,46 @@
 
 namespace kometa_video;
 
+extern fn ktv_vp8_lf_mb_normal(
+    plane_y:   u8[:],
+    y_off:     i64,
+    y_stride:  i64,
+    plane_u:   u8[:],
+    plane_v:   u8[:],
+    uv_off:    i64,
+    uv_stride: i64,
+    col:       i64,
+    row:       i64,
+    subblocks: i32,
+    edge_lim:  i32,
+    int_lim:   i32,
+    hev:       i32,
+) = "ktv_vp8_lf_mb_normal";
+
+extern fn ktv_vp8_lf_mb_simple(
+    plane_y:   u8[:],
+    y_off:     i64,
+    y_stride:  i64,
+    col:       i64,
+    row:       i64,
+    subblocks: i32,
+    edge_lim:  i32,
+    int_lim:   i32,
+) = "ktv_vp8_lf_mb_simple";
+
+extern fn ktv_vp8_lf_row_normal(
+    plane_y:   u8[:],
+    y_origin:  i64,
+    y_stride:  i64,
+    plane_u:   u8[:],
+    plane_v:   u8[:],
+    uv_origin: i64,
+    uv_stride: i64,
+    row:       i64,
+    mb_cols:   i64,
+    mb_params: const i32[:],
+) = "ktv_vp8_lf_row_normal";
+
 struct Vp8LfHdr {
     use_simple:    bool,
     level:         i32,
@@ -216,6 +256,13 @@ fn vp8_lf_filter_mb_normal(
     hev:       i32,
 ) {
     let subblocks = mb.has_nonzero || mb.y_mode == VP8_SPLITMV || mb.y_mode == VP8_B_PRED;
+    if simd_enabled() {
+        ktv_vp8_lf_mb_normal(
+            plane_y, y_off, y_stride, plane_u, plane_v, uv_off, uv_stride, col, row,
+            if subblocks { 1 } else { 0 }, edge_lim, int_lim, hev,
+        );
+        return;
+    }
     if col > 0 {
         vp8_lf_edge(plane_y, y_off, 1, y_stride, 16, edge_lim + 2, int_lim, hev, true);
         vp8_lf_edge(plane_u, uv_off, 1, uv_stride, 8, edge_lim + 2, int_lim, hev, true);
@@ -253,6 +300,12 @@ fn vp8_lf_filter_mb_simple(
     int_lim:  i32,
 ) {
     let subblocks = mb.has_nonzero || mb.y_mode == VP8_SPLITMV || mb.y_mode == VP8_B_PRED;
+    if simd_enabled() {
+        ktv_vp8_lf_mb_simple(
+            plane_y, y_off, y_stride, col, row, if subblocks { 1 } else { 0 }, edge_lim, int_lim,
+        );
+        return;
+    }
     let mb_lim = (edge_lim + 2) * 2 + int_lim;
     let b_lim = edge_lim * 2 + int_lim;
     if col > 0 {
@@ -273,6 +326,24 @@ fn vp8_lf_filter_mb_simple(
     }
 }
 
+fn vp8_lf_pack_row_params(
+    hdr:      const Vp8LfHdr&,
+    mbs:      const Vp8LfMbInfo[:],
+    row_base: i64,
+    mb_cols:  i64,
+    params:   i32[:],
+) {
+    for col in mb_cols {
+        let edge_lim, int_lim, hev = vp8_lf_calc_params(hdr, mbs[row_base + col]);
+        let ym = mbs[row_base + col].y_mode;
+        let sub: i32 = if mbs[row_base + col].has_nonzero || ym == VP8_SPLITMV || ym == VP8_B_PRED { 1 } else { 0 };
+        params[col * 4] = edge_lim;
+        params[col * 4 + 1] = int_lim;
+        params[col * 4 + 2] = hev;
+        params[col * 4 + 3] = sub;
+    }
+}
+
 // Run RFC 6386 Section 15 deblocking loop filter over macroblock row `row`.
 fn vp8_loopfilter_row(
     hdr:       const Vp8LfHdr&,
@@ -288,9 +359,18 @@ fn vp8_loopfilter_row(
     mb_cols:   i64,
 ) {
     guard mb_cols > 0 && row >= 0 && row * mb_cols + mb_cols <= mbs.len else { return; }
+    let row_base = row * mb_cols;
+    if !hdr.use_simple && simd_enabled() && mb_cols <= 512 {
+        var params: i32[2048] = [0; 2048];
+        vp8_lf_pack_row_params(hdr, mbs, row_base, mb_cols, params[..]);
+        ktv_vp8_lf_row_normal(
+            plane_y, y_origin, y_stride, plane_u, plane_v, uv_origin, uv_stride, row, mb_cols,
+            params[..],
+        );
+        return;
+    }
     var y_off = y_origin + row * 16 * y_stride;
     var uv_off = uv_origin + row * 8 * uv_stride;
-    let row_base = row * mb_cols;
     for col in mb_cols {
         let mb = mbs[row_base + col];
         let edge_lim, int_lim, hev = vp8_lf_calc_params(hdr, mb);
