@@ -13,9 +13,9 @@ vendor *args:
     python tools/setup_vendor.py {{ args }}
 
 assets:
-    python tools/gen_win32_assets.py
+    python tools/gen_win32_assets.py --version 0.2.0
 
-stamp version="0.1.0":
+stamp version="0.2.0":
     python tools/stamp_win32_exe.py bin/kometa-tv.exe --version "{{ version }}" --verify
 
 [windows]
@@ -84,7 +84,7 @@ build:
     New-Item -ItemType Directory -Force -Path bin | Out-Null
     $env:GOOSE_CC = (Resolve-Path tools/gcc_noavx.cmd).Path; goose build -O2 -o bin/kometa-tv.exe app/main.goose; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if (Test-Path vendor/goose-raven/vendor/raven/bin/raven.dll) { Copy-Item -Force vendor/goose-raven/vendor/raven/bin/raven.dll bin/raven.dll }
-    python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.1.0 --verify; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.2.0 --verify; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 package *args:
     python tools/package_dist.py {{ args }}

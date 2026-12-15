@@ -390,7 +390,7 @@ fn test_render_display_list() {
     assert(count_cmd_kind(dl, raven::CMD_IMAGE) == 1);
     assert(count_cmd_kind(dl, raven::CMD_SHADOW) == 0);
     assert(count_cmd_kind(dl, raven::CMD_GLASS) == 0);
-    assert(count_cmd_kind(dl, raven::CMD_CIRCLE) == 3); // brand fallback core + seek rest knob + volume knob
+    assert(count_cmd_kind(dl, raven::CMD_CIRCLE) == 2); // seek rest knob + volume knob
     assert(has_text_slice(dl, "sample_av.mp4"));
     assert(has_text_slice(dl, "H.264 640x360 | 48kHz"));
     assert(has_text_slice(dl, "85%"));

@@ -21,7 +21,7 @@ Pure-Goose video codecs, container demuxers, Sans-IO A/V playback engine, and de
 - `player/` (`namespace kometa_tv`): unified `VideoDecoder` facade, `default_codec_work()` single-call codec workspace builder, and progressive/streaming `VideoStreamPipeline` (`open_video_bytes`, `decode_next_rgba`, `pipeline_seek_ms`).
 - `av/` (`namespace kometa_av`): Sans-IO `AvSession`, workspace helpers (`default_av_work()`, `open_video_bytes`, `open_av_bytes`, `open_video_file`, `open_av_file`, `decode_next_frame`, `decode_next_rgba`, `av_seek_ms`), `AvClock`, `KeyCache` / `VideoWorkerCtrl`, H.264 seek checkpoints (`SeekCkptStore`), `MediaPlaylist`, SRT/WebVTT subtitle parser, `AbLoopState` / `VideoViewTransform` / `ResumeStore` / `PersistedPrefs`, video signal scopes (`av_scopes.goose`), `AudioAnalyzer` (`av_audio_meter.goose`), PNG encoder (`av_png.goose`), and telemetry ring buffer CSV/JSON exporter (`av_export.goose`).
 - `ui/` (`namespace kometa_tv_ui`): Raven DisplayList HUD, 4x4 supersampled SDF vector icons, and Signal & Codec Analyzer dock (`scopes_ui.goose`).
-- `app/`: desktop A/V player binary (`main.goose`), native Win32 OLE drop/clipboard/icon/console bridge (`win32_shell.c`), build sidecar (`main.build`), and Win32 icon/manifest assets (`kometa_tv.ico`, `kometa_tv.manifest`).
+- `app/`: desktop A/V player binary (`main.goose`), native Win32 OLE drop/clipboard/icon/console bridge (`win32_shell.c`), build sidecar (`main.build`), and Win32 icon/manifest assets (`kometa_tv.svg`, `kometa_tv.ico`, `kometa_tv.manifest`).
 - `mt/`: multi-threaded VP9 and AV1 tile decode workers (`mt/vp9_mt.goose`, `mt/av1_mt.goose`).
 - `tests/`, `benches/`, `tools/`: LIT unit tests, `tests/shim_safety_test.c`, `benches/codec_bench.goose`, `tools/diff_oracle.py` (`ffmpeg` pixel-exactness oracle), `tools/bench_vs_ref.py`, `tools/setup_vendor.py`, `tools/gen_win32_assets.py`, `tools/stamp_win32_exe.py`, `tools/register_windows_assoc.ps1`, and `tools/package_dist.py`.
 
@@ -163,7 +163,7 @@ just gate         # goose-lit gate . 25
 just sloc         # goose-lit sloc . --smells --no-baseline
 just fmt-check    # goose format --check .
 just lint         # ruff check tools/
-just assets       # regenerate app/kometa_tv.ico and app/kometa_tv.manifest
+just assets       # regenerate app/kometa_tv.ico and app/kometa_tv.manifest from app/kometa_tv.svg
 just build        # build bin/kometa-tv(.exe) (stamps Win32 GUI/resources on Windows)
 just package      # stage release files, verify PE headers, and build dist/*.zip + SHA256SUMS.txt
 ```
@@ -171,8 +171,8 @@ just package      # stage release files, verify PE headers, and build dist/*.zip
 Win32 PE stamping, verification, and per-user file associations (`.mp4`, `.mkv`, `.webm`, `.gif`, `.webp`, `.apng`, `.ivf`, `.h264`):
 
 ```powershell
-python tools/gen_win32_assets.py
-python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.1.0 --verify
+python tools/gen_win32_assets.py --version 0.2.0
+python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.2.0 --verify
 powershell -ExecutionPolicy Bypass -File tools/register_windows_assoc.ps1
 powershell -ExecutionPolicy Bypass -File tools/register_windows_assoc.ps1 -Unregister
 ```
@@ -182,14 +182,14 @@ For offloaded Windows builds via `laptop-run`:
 ```powershell
 laptop-run -- goose build -O2 -o bin/kometa-tv.exe app/main.goose
 laptop-run --pull bin/kometa-tv.exe
-python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.1.0 --verify
+python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.2.0 --verify
 ```
 
 To customize release packaging (defaulting `--version` to the git short hash or `dev`):
 
 ```bash
 python tools/package_dist.py --dry-run
-python tools/package_dist.py --bin-dir bin --out-dir dist --version 0.1.0
+python tools/package_dist.py --bin-dir bin --out-dir dist --version 0.2.0
 ```
 
 ## License

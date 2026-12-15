@@ -354,67 +354,82 @@ fn brand_over_pm(
     ca = sa + ca * inv;
 }
 
-fn brand_orbit_arc_alpha(px: f32, py: f32) -> f32, f32 {
-    let dx = px - 31.0;
-    let dy = py - 32.5;
-    let r_len = sdf_sqrt(dx * dx + dy * dy);
-    let d_ring = sdf_abs(r_len - 23.5) - 2.0;
-    let ring_cov = sdf_clamp(0.75 - d_ring, 0.0, 1.0);
-    guard ring_cov > 0.0 else { return 0.0, 0.0; }
-    // Open upper-left orbital sweep rising to comet nucleus at (47.5, 16.0).
-    let half_plane = -(dx + dy) * 0.7071;
-    let sector_cov = sdf_clamp((half_plane + 4.0) * 0.25, 0.0, 1.0);
-    let t = sdf_clamp(((dx - dy) * 0.7071 + 23.5) / 47.0, 0.0, 1.0);
-    return ring_cov * sector_cov * (0.20 + 0.80 * t * t), t;
+fn sdf_poly_step(
+    px:    f32,
+    py:    f32,
+    ax:    f32,
+    ay:    f32,
+    bx:    f32,
+    by:    f32,
+    s:     f32,
+    min_d: f32&,
+    min_o: f32&,
+) {
+    let d, o = sdf_tri_edge(px, py, ax, ay, bx, by, s);
+    min_d = sdf_min(min_d, d);
+    min_o = sdf_min(min_o, o);
 }
 
-fn brand_lower_arc_alpha(px: f32, py: f32) -> f32 {
-    let dx = px - 31.0;
-    let dy = py - 32.5;
-    let r_len = sdf_sqrt(dx * dx + dy * dy);
-    let d_ring = sdf_abs(r_len - 18.2) - 1.2;
-    let ring_cov = sdf_clamp(0.75 - d_ring, 0.0, 1.0);
-    let bot_cov = sdf_clamp((dy - dx * 0.25 - 6.0) * 0.25, 0.0, 1.0);
-    let r_clip = sdf_clamp((14.0 - dx) * 0.35, 0.0, 1.0);
-    return ring_cov * bot_cov * r_clip * 0.55;
+fn sdf_k_upper_slash(px: f32, py: f32) -> f32 {
+    let cross = (54.0 - 40.0) * (10.0 - 25.0) - (10.0 - 10.0) * (40.0 - 25.0);
+    let s: f32 = if cross < 0.0 { -1.0 } else { 1.0 };
+    var min_d: f32 = 1e9;
+    var min_o: f32 = 1e9;
+    sdf_poly_step(px, py, 40.0, 10.0, 54.0, 10.0, s, min_d, min_o);
+    sdf_poly_step(px, py, 54.0, 10.0, 34.0, 30.0, s, min_d, min_o);
+    sdf_poly_step(px, py, 34.0, 30.0, 25.0, 30.0, s, min_d, min_o);
+    sdf_poly_step(px, py, 25.0, 30.0, 25.0, 25.0, s, min_d, min_o);
+    sdf_poly_step(px, py, 25.0, 25.0, 40.0, 10.0, s, min_d, min_o);
+    let mag = sdf_sqrt(min_d);
+    return if min_o > 0.0 { -mag } else { mag };
 }
 
-// Evaluates one subpixel sample of the 64x64 open frameless Comet-Play Aperture glyph.
+fn sdf_k_lower_leg(px: f32, py: f32) -> f32 {
+    let cross = (37.0 - 25.0) * (35.0 - 54.0) - (35.0 - 35.0) * (25.0 - 40.0);
+    let s: f32 = if cross < 0.0 { -1.0 } else { 1.0 };
+    var min_d: f32 = 1e9;
+    var min_o: f32 = 1e9;
+    sdf_poly_step(px, py, 25.0, 35.0, 37.0, 35.0, s, min_d, min_o);
+    sdf_poly_step(px, py, 37.0, 35.0, 54.0, 54.0, s, min_d, min_o);
+    sdf_poly_step(px, py, 54.0, 54.0, 40.0, 54.0, s, min_d, min_o);
+    sdf_poly_step(px, py, 40.0, 54.0, 25.0, 35.0, s, min_d, min_o);
+    let mag = sdf_sqrt(min_d);
+    return if min_o > 0.0 { -mag } else { mag };
+}
+
+// Evaluates one subpixel sample of the 64x64 Concept 1C Heavy Monolith K brand mark.
 fn eval_brand_mark_sample(px: f32, py: f32) -> f32, f32, f32, f32 {
-    let d_play = sdf_triangle(px, py, 45.5, 32.5, 23.5, 19.2, 23.5, 45.8) - 1.8;
-    let gap_mask = sdf_clamp((d_play - 0.6) * 0.8, 0.0, 1.0);
+    let d_tile = sdf_round_box(px, py, 32.0, 32.0, 28.0, 28.0, 4.0);
+    guard d_tile <= 1.75 else { return 0.0, 0.0, 0.0, 0.0; }
 
     var pr: f32 = 0.0;
     var pg: f32 = 0.0;
     var pb: f32 = 0.0;
     var ca: f32 = 0.0;
 
-    let arc_raw, arc_t = brand_orbit_arc_alpha(px, py);
-    let arc_a = arc_raw * gap_mask;
-    if arc_a > 0.0 {
-        brand_over_pm(pr, pg, pb, ca, 0.88 + 0.10 * arc_t, 0.58 + 0.22 * arc_t, 0.05 + 0.18 * arc_t, arc_a);
+    let tile_a = sdf_clamp(0.5 - d_tile, 0.0, 1.0);
+    if tile_a > 0.0 {
+        brand_over_pm(pr, pg, pb, ca, 8.0 / 255.0, 8.0 / 255.0, 10.0 / 255.0, tile_a);
     }
-    let low_a = brand_lower_arc_alpha(px, py) * gap_mask;
-    if low_a > 0.0 {
-        brand_over_pm(pr, pg, pb, ca, 0.92, 0.68, 0.16, low_a);
-    }
-
-    let play_a = sdf_clamp(0.65 - d_play, 0.0, 1.0);
-    if play_a > 0.0 {
-        let tip_t = sdf_clamp((px - 23.5) / 22.0, 0.0, 1.0);
-        brand_over_pm(pr, pg, pb, ca, 0.96, 0.95 - 0.05 * tip_t, 0.96 - 0.18 * tip_t, play_a);
+    let stroke_a = sdf_clamp(0.5 - (sdf_abs(d_tile) - 1.0), 0.0, 1.0);
+    if stroke_a > 0.0 {
+        brand_over_pm(pr, pg, pb, ca, 40.0 / 255.0, 40.0 / 255.0, 50.0 / 255.0, stroke_a);
     }
 
-    let nx = px - 47.5;
-    let ny = py - 16.0;
-    let nr = sdf_sqrt(nx * nx + ny * ny);
-    let nuc_a = sdf_clamp(4.0 - nr, 0.0, 1.0);
-    if nuc_a > 0.0 {
-        brand_over_pm(pr, pg, pb, ca, 0.95, 0.68, 0.12, nuc_a);
+    let d_pillar = sdf_round_box(px, py, 15.5, 32.0, 5.5, 22.0, 0.0);
+    let pillar_a = sdf_clamp(0.5 - d_pillar, 0.0, 1.0);
+    if pillar_a > 0.0 {
+        brand_over_pm(pr, pg, pb, ca, 244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0, pillar_a);
     }
-    let core_a = sdf_clamp(1.8 - nr, 0.0, 1.0);
-    if core_a > 0.0 {
-        brand_over_pm(pr, pg, pb, ca, 1.0, 0.96, 0.86, core_a);
+
+    let slash_a = sdf_clamp(0.5 - sdf_k_upper_slash(px, py), 0.0, 1.0);
+    if slash_a > 0.0 {
+        brand_over_pm(pr, pg, pb, ca, 212.0 / 255.0, 1.0, 0.0, slash_a);
+    }
+
+    let leg_a = sdf_clamp(0.5 - sdf_k_lower_leg(px, py), 0.0, 1.0);
+    if leg_a > 0.0 {
+        brand_over_pm(pr, pg, pb, ca, 244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0, leg_a);
     }
 
     guard ca > 0.001 else { return 0.0, 0.0, 0.0, 0.0; }
@@ -455,16 +470,47 @@ fn bake_brand_mark_texture() -> u32 {
     return raven::texture_create_rgba(rgba[..], 64, 64);
 }
 
-// Draws the open frameless Comet-Play Aperture glyph at `(x, y, sz, sz)` or geometric fallback when headless.
+// Draws the Concept 1C Heavy Monolith K brand mark at `(x, y, sz, sz)` or geometric fallback when headless.
 fn hud_draw_brand_mark(dl: raven::DisplayList&, icons: const HudIcons&, x: f32, y: f32, sz: f32) {
     guard sz > 1.0 else { return; }
     if icons.brand_mark != 0 {
         let _ = raven::dl_push_image(dl, icons.brand_mark, x, y, sz, sz, 0xFFFFFFFF);
         return;
     }
-    let _ = raven::dl_push_line(dl, x + sz * 0.20, y + sz * 0.74, x + sz * 0.74, y + sz * 0.26, sdf_clamp(sz * 0.06, 1.0, 2.5), 0xE5A00DFF);
-    draw_fallback_play(dl, x + sz * 0.10, y + sz * 0.10, sz * 0.80, 0xF2F2F5FF);
-    let _ = raven::dl_push_circle(dl, x + sz * 0.74, y + sz * 0.25, sdf_clamp(sz * 0.07, 1.5, 3.5), 0xF2AE1CFF);
+    let margin = sz * (4.0 / 64.0);
+    let box_sz = sz * (56.0 / 64.0);
+    let r = sdf_clamp(sz * (4.0 / 64.0), 1.0, 4.0);
+    let stroke = sdf_clamp(sz * (2.0 / 64.0), 1.0, 2.5);
+    let _ = raven::dl_push_rect(dl, x + margin, y + margin, box_sz, box_sz, r, 0x08080AFF);
+    let _ = raven::dl_push_rect_outline(dl, x + margin, y + margin, box_sz, box_sz, r, stroke, 0x282832FF);
+    let _ = raven::dl_push_rect(
+        dl,
+        x + sz * (10.0 / 64.0),
+        y + sz * (10.0 / 64.0),
+        sz * (11.0 / 64.0),
+        sz * (44.0 / 64.0),
+        0.0,
+        0xF4F4F6FF,
+    );
+    let leg_w = sdf_clamp(sz * (10.0 / 64.0), 1.5, 6.0);
+    let _ = raven::dl_push_line(
+        dl,
+        x + sz * (28.0 / 64.0),
+        y + sz * (28.0 / 64.0),
+        x + sz * (47.0 / 64.0),
+        y + sz * (12.0 / 64.0),
+        leg_w,
+        0xD4FF00FF,
+    );
+    let _ = raven::dl_push_line(
+        dl,
+        x + sz * (30.0 / 64.0),
+        y + sz * (37.0 / 64.0),
+        x + sz * (47.0 / 64.0),
+        y + sz * (52.0 / 64.0),
+        leg_w,
+        0xF4F4F6FF,
+    );
 }
 
 fn bake_icon_pixel(kind: HudIconKind, ix: i64, iy: i64) -> u8 {

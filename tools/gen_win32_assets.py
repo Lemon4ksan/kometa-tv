@@ -3,21 +3,31 @@
 
 """Generate Windows desktop icon (`app/kometa_tv.ico`) and manifest (`app/kometa_tv.manifest`).
 
-Uses only the Python standard library (pure PNG + ICO/DIB encoders, no Pillow).
+Rasterizes `app/kometa_tv.svg` directly via `resvg_py` (or `resvg` CLI / `cairosvg`) when
+available, and falls back to an exact stdlib-only analytical SDF/polygon renderer for
+Concept 1C (`Heavy Monolith K`) with pure Python PNG/ICO/DIB encoders.
 """
 
 from __future__ import annotations
 
 import argparse
 import binascii
+import io
 import math
+import shutil
 import struct
+import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ICO_SIZES = (16, 32, 48, 256)
+ICO_SIZES = (16, 24, 32, 48, 256)
+
+# Concept 1C: Heavy Monolith K geometry in 64x64 viewBox space.
+_UPPER_SLASH_POLY = ((40.0, 10.0), (54.0, 10.0), (34.0, 30.0), (25.0, 30.0), (25.0, 25.0))
+_LOWER_LEG_POLY = ((25.0, 35.0), (37.0, 35.0), (54.0, 54.0), (40.0, 54.0))
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -37,7 +47,7 @@ def _sdf_round_box(px: float, py: float, cx: float, cy: float, hx: float, hy: fl
     return math.hypot(ox, oy) + inside - r
 
 
-def _tri_edge(
+def _poly_edge(
     px: float,
     py: float,
     ax: float,
@@ -57,25 +67,23 @@ def _tri_edge(
     return pqx * pqx + pqy * pqy, sign * (vx * ey - vy * ex)
 
 
-def _sdf_triangle(
-    px: float,
-    py: float,
-    ax: float,
-    ay: float,
-    bx: float,
-    by: float,
-    cx: float,
-    cy: float,
-) -> float:
+def _sdf_convex_poly(px: float, py: float, pts: tuple[tuple[float, float], ...]) -> float:
+    n = len(pts)
+    ax, ay = pts[0]
+    bx, by = pts[1]
+    cx, cy = pts[-1]
     cross = (bx - ax) * (ay - cy) - (by - ay) * (ax - cx)
     sign = -1.0 if cross < 0.0 else 1.0
-    d0, o0 = _tri_edge(px, py, ax, ay, bx, by, sign)
-    d1, o1 = _tri_edge(px, py, bx, by, cx, cy, sign)
-    d2, o2 = _tri_edge(px, py, cx, cy, ax, ay, sign)
-    md = min(d0, d1, d2)
-    mo = min(o0, o1, o2)
-    mag = math.sqrt(md)
-    return -mag if mo > 0.0 else mag
+    min_d = float("inf")
+    min_o = float("inf")
+    for i in range(n):
+        p0x, p0y = pts[i]
+        p1x, p1y = pts[(i + 1) % n]
+        d2, o = _poly_edge(px, py, p0x, p0y, p1x, p1y, sign)
+        min_d = min(min_d, d2)
+        min_o = min(min_o, o)
+    mag = math.sqrt(min_d)
+    return -mag if min_o > 0.0 else mag
 
 
 def _over_pm(
@@ -98,91 +106,39 @@ def _over_pm(
 
 
 def _eval_icon_sample(px: float, py: float) -> tuple[float, float, float, float]:
-    """Evaluate one subpixel sample in the 64x64 Kometa TV dark+blue comet motif."""
-    d_tile = _sdf_round_box(px, py, 32.0, 32.0, 29.0, 29.0, 13.0)
-    tile_a = _clamp(0.75 - d_tile, 0.0, 1.0)
-    if tile_a <= 0.0:
+    """Evaluate one subpixel sample in the 64x64 Concept 1C Heavy Monolith K motif."""
+    d_tile = _sdf_round_box(px, py, 32.0, 32.0, 28.0, 28.0, 4.0)
+    if d_tile > 1.75:
         return 0.0, 0.0, 0.0, 0.0
 
-    # Deep Studio D65 dark backdrop with subtle midnight-blue radial glow toward the comet.
-    gx = (px - 39.0) / 36.0
-    gy = (py - 24.0) / 36.0
-    glow = math.exp(-(gx * gx + gy * gy) * 2.2)
-    br = 0.043 + 0.042 * glow
-    bg = 0.047 + 0.098 * glow
-    bb = 0.062 + 0.215 * glow
-    pr, pg, pb, ca = br * tile_a, bg * tile_a, bb * tile_a, tile_a
+    # Fill: #08080A (8, 8, 10)
+    pr, pg, pb, ca = 0.0, 0.0, 0.0, 0.0
+    tile_a = _clamp(0.5 - d_tile, 0.0, 1.0)
+    if tile_a > 0.0:
+        pr, pg, pb, ca = _over_pm(pr, pg, pb, ca, 8.0 / 255.0, 8.0 / 255.0, 10.0 / 255.0, tile_a)
 
-    # Subtle slate-blue inner rim inside the rounded tile.
-    d_rim = abs(d_tile + 1.0) - 0.65
-    rim_a = _clamp(0.65 - d_rim, 0.0, 1.0) * tile_a * 0.68
-    if rim_a > 0.0:
-        pr, pg, pb, ca = _over_pm(pr, pg, pb, ca, 0.22, 0.34, 0.56, rim_a)
+    # Stroke: 2px #282832 (40, 40, 50) centered on rect edge
+    stroke_a = _clamp(0.5 - (abs(d_tile) - 1.0), 0.0, 1.0)
+    if stroke_a > 0.0:
+        pr, pg, pb, ca = _over_pm(pr, pg, pb, ca, 40.0 / 255.0, 40.0 / 255.0, 50.0 / 255.0, stroke_a)
 
-    # Comet-Play Aperture SDF matching ui/icons.goose & app/win32_shell.c geometry.
-    d_play = _sdf_triangle(px, py, 45.5, 32.5, 24.0, 19.5, 24.0, 45.5) - 1.8
-    gap_mask = _clamp((d_play - 0.6) * 0.8, 0.0, 1.0)
+    # Extra-heavy stencil pillar: rect(10, 10, 11, 44) #F4F4F6 (244, 244, 246)
+    d_pillar = _sdf_round_box(px, py, 15.5, 32.0, 5.5, 22.0, 0.0)
+    pillar_a = _clamp(0.5 - d_pillar, 0.0, 1.0)
+    if pillar_a > 0.0:
+        pr, pg, pb, ca = _over_pm(pr, pg, pb, ca, 244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0, pillar_a)
 
-    dx = px - 31.0
-    dy = py - 32.5
-    r_len = math.hypot(dx, dy)
+    # Acid Volt upper slash: polygon(40,10 54,10 34,30 25,30 25,25) #D4FF00 (212, 255, 0)
+    d_slash = _sdf_convex_poly(px, py, _UPPER_SLASH_POLY)
+    slash_a = _clamp(0.5 - d_slash, 0.0, 1.0)
+    if slash_a > 0.0:
+        pr, pg, pb, ca = _over_pm(pr, pg, pb, ca, 212.0 / 255.0, 1.0, 0.0, slash_a)
 
-    # Upper orbital comet tail sweeping toward nucleus at (47.5, 16.0).
-    d_ring = abs(r_len - 22.8) - 2.0
-    ring_cov = _clamp(0.75 - d_ring, 0.0, 1.0)
-    if ring_cov > 0.0 and gap_mask > 0.0:
-        half_plane = -(dx + dy) * 0.7071
-        sector_cov = _clamp((half_plane + 4.0) * 0.25, 0.0, 1.0)
-        t = _clamp(((dx - dy) * 0.7071 + 22.8) / 45.6, 0.0, 1.0)
-        arc_a = ring_cov * sector_cov * (0.22 + 0.78 * t * t) * gap_mask
-        if arc_a > 0.0:
-            pr, pg, pb, ca = _over_pm(
-                pr,
-                pg,
-                pb,
-                ca,
-                0.15 + 0.28 * t,
-                0.48 + 0.36 * t,
-                0.92 + 0.08 * t,
-                arc_a,
-            )
-
-    # Secondary lower orbital arc.
-    d_low = abs(r_len - 17.8) - 1.2
-    low_cov = _clamp(0.75 - d_low, 0.0, 1.0)
-    if low_cov > 0.0 and gap_mask > 0.0:
-        bot_cov = _clamp((dy - dx * 0.25 - 5.5) * 0.25, 0.0, 1.0)
-        r_clip = _clamp((14.0 - dx) * 0.35, 0.0, 1.0)
-        low_a = low_cov * bot_cov * r_clip * 0.62 * gap_mask
-        if low_a > 0.0:
-            pr, pg, pb, ca = _over_pm(pr, pg, pb, ca, 0.20, 0.56, 0.96, low_a)
-
-    # Play aperture triangle in D65 ivory with cool cyan-tinted tip.
-    play_a = _clamp(0.65 - d_play, 0.0, 1.0)
-    if play_a > 0.0:
-        tip_t = _clamp((px - 24.0) / 21.5, 0.0, 1.0)
-        pr, pg, pb, ca = _over_pm(
-            pr,
-            pg,
-            pb,
-            ca,
-            0.94 - 0.08 * tip_t,
-            0.96 - 0.02 * tip_t,
-            0.98,
-            play_a,
-        )
-
-    # Luminous blue-white comet nucleus at (47.0, 16.5).
-    nr = math.hypot(px - 47.0, py - 16.5)
-    halo_a = _clamp(5.2 - nr, 0.0, 1.0) * 0.35 * tile_a
-    if halo_a > 0.0:
-        pr, pg, pb, ca = _over_pm(pr, pg, pb, ca, 0.28, 0.72, 1.0, halo_a)
-    nuc_a = _clamp(3.7 - nr, 0.0, 1.0)
-    if nuc_a > 0.0:
-        pr, pg, pb, ca = _over_pm(pr, pg, pb, ca, 0.36, 0.78, 1.0, nuc_a)
-    core_a = _clamp(1.8 - nr, 0.0, 1.0)
-    if core_a > 0.0:
-        pr, pg, pb, ca = _over_pm(pr, pg, pb, ca, 0.94, 0.98, 1.0, core_a)
+    # Ivory lower leg: polygon(25,35 37,35 54,54 40,54) #F4F4F6 (244, 244, 246)
+    d_leg = _sdf_convex_poly(px, py, _LOWER_LEG_POLY)
+    leg_a = _clamp(0.5 - d_leg, 0.0, 1.0)
+    if leg_a > 0.0:
+        pr, pg, pb, ca = _over_pm(pr, pg, pb, ca, 244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0, leg_a)
 
     if ca <= 0.001:
         return 0.0, 0.0, 0.0, 0.0
@@ -217,6 +173,127 @@ def render_icon_rgba(size: int) -> bytes:
     return bytes(out)
 
 
+def _paeth(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def _decode_png_rgba(png_bytes: bytes, expected_size: int) -> bytes:
+    """Decode an 8-bit RGBA PNG into raw RGBA8 bytes (uses Pillow if present, else stdlib zlib)."""
+    try:
+        from PIL import Image  # type: ignore[import-not-found]
+
+        with Image.open(io.BytesIO(png_bytes)) as img:
+            rgba_img = img.convert("RGBA")
+            if rgba_img.size != (expected_size, expected_size):
+                raise ValueError(f"Expected {expected_size}x{expected_size}, got {rgba_img.size}")
+            return rgba_img.tobytes()
+    except ImportError:
+        pass
+
+    if png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("Invalid PNG signature")
+    pos = 8
+    w = h = 0
+    bit_depth = color_type = 0
+    idat_parts: list[bytes] = []
+    while pos + 8 <= len(png_bytes):
+        length = struct.unpack(">I", png_bytes[pos : pos + 4])[0]
+        tag = png_bytes[pos + 4 : pos + 8]
+        payload = png_bytes[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if tag == b"IHDR":
+            w, h, bit_depth, color_type, comp, flt, interlace = struct.unpack(">IIBBBBB", payload)
+            if (w, h) != (expected_size, expected_size) or bit_depth != 8 or color_type != 6:
+                raise ValueError(f"Unsupported PNG IHDR: {(w, h, bit_depth, color_type)}")
+            if comp != 0 or flt != 0 or interlace != 0:
+                raise ValueError("Unsupported interlaced/compressed PNG")
+        elif tag == b"IDAT":
+            idat_parts.append(payload)
+        elif tag == b"IEND":
+            break
+
+    raw = zlib.decompress(b"".join(idat_parts))
+    stride = w * 4
+    out = bytearray(stride * h)
+    prev = bytearray(stride)
+    for y in range(h):
+        row_off = y * (stride + 1)
+        ftype = raw[row_off]
+        src = raw[row_off + 1 : row_off + 1 + stride]
+        cur = bytearray(stride)
+        if ftype == 0:
+            cur[:] = src
+        elif ftype == 1:
+            for i in range(stride):
+                left = cur[i - 4] if i >= 4 else 0
+                cur[i] = (src[i] + left) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                cur[i] = (src[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = cur[i - 4] if i >= 4 else 0
+                cur[i] = (src[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                left = cur[i - 4] if i >= 4 else 0
+                up = prev[i]
+                ul = prev[i - 4] if i >= 4 else 0
+                cur[i] = (src[i] + _paeth(left, up, ul)) & 0xFF
+        else:
+            raise ValueError(f"Unsupported PNG filter {ftype}")
+        out[y * stride : (y + 1) * stride] = cur
+        prev = cur
+    return bytes(out)
+
+
+def render_svg_rgba(svg_text: str, size: int) -> tuple[bytes, str] | None:
+    """Rasterize `svg_text` to `(rgba8_bytes, backend)` if an SVG rasterizer is installed."""
+    try:
+        import resvg_py  # type: ignore[import-not-found]
+
+        png_bytes = resvg_py.svg_to_bytes(
+            svg_string=svg_text,
+            width=size,
+            height=size,
+            shape_rendering="geometric_precision",
+        )
+        return _decode_png_rgba(png_bytes, size), "resvg_py"
+    except ImportError:
+        pass
+
+    resvg_bin = shutil.which("resvg")
+    if resvg_bin:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            svg_file = Path(tmpdir) / "icon.svg"
+            png_file = Path(tmpdir) / "icon.png"
+            svg_file.write_text(svg_text, encoding="utf-8")
+            subprocess.run(
+                [resvg_bin, "-w", str(size), "-h", str(size), str(svg_file), str(png_file)],
+                check=True,
+                capture_output=True,
+            )
+            return _decode_png_rgba(png_file.read_bytes(), size), "resvg-cli"
+
+    try:
+        import cairosvg  # type: ignore[import-not-found]
+
+        png_bytes = cairosvg.svg2png(bytestring=svg_text.encode("utf-8"), output_width=size, output_height=size)
+        return _decode_png_rgba(png_bytes, size), "cairosvg"
+    except ImportError:
+        pass
+
+    return None
+
+
 def encode_png_rgba(width: int, height: int, rgba: bytes) -> bytes:
     """Encode raw top-down RGBA8 bytes as a valid RGBA PNG using zlib."""
     if len(rgba) != width * height * 4:
@@ -240,7 +317,7 @@ def encode_png_rgba(width: int, height: int, rgba: bytes) -> bytes:
 
 
 def encode_dib_rgba(size: int, rgba: bytes) -> bytes:
-    """Encode a 32-bit BGRA DIB + 1bpp AND mask suitable for ICO entries <= 48px."""
+    """Encode a 32-bit BGRA DIB + 1bpp AND mask suitable for ICO entries < 256px."""
     if len(rgba) != size * size * 4:
         raise ValueError("RGBA buffer length mismatch")
 
@@ -282,11 +359,16 @@ def encode_dib_rgba(size: int, rgba: bytes) -> bytes:
     return bih + bytes(xor_buf) + bytes(and_buf)
 
 
-def build_ico(sizes: tuple[int, ...] = ICO_SIZES) -> bytes:
-    """Build a multi-resolution Windows `.ico` file containing DIB (<=48) and PNG (256) frames."""
+def build_ico(sizes: tuple[int, ...] = ICO_SIZES, svg_text: str | None = None) -> tuple[bytes, str]:
+    """Build a multi-resolution Windows `.ico` file containing DIB (<256) and PNG (256) frames."""
     frames: list[tuple[int, bytes]] = []
+    backend = "sdf-fallback"
     for sz in sizes:
-        rgba = render_icon_rgba(sz)
+        svg_res = render_svg_rgba(svg_text, sz) if svg_text is not None else None
+        if svg_res is not None:
+            rgba, backend = svg_res
+        else:
+            rgba = render_icon_rgba(sz)
         payload = encode_png_rgba(sz, sz, rgba) if sz >= 256 else encode_dib_rgba(sz, rgba)
         frames.append((sz, payload))
 
@@ -314,10 +396,10 @@ def build_ico(sizes: tuple[int, ...] = ICO_SIZES) -> bytes:
         blobs.extend(payload)
         offset += len(payload)
 
-    return header + bytes(entries) + bytes(blobs)
+    return header + bytes(entries) + bytes(blobs), backend
 
 
-def build_manifest(version: str = "0.1.0") -> str:
+def build_manifest(version: str = "0.2.0") -> str:
     """Return a UTF-8 Win32 application manifest for Kometa TV."""
     parts = [p for p in version.lstrip("v").split("-")[0].split(".") if p.isdigit()]
     nums = [int(p) for p in parts[:4]]
@@ -382,9 +464,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Destination directory for kometa_tv.ico and kometa_tv.manifest (default: app/)",
     )
     parser.add_argument(
+        "--svg",
+        default=str(ROOT / "app" / "kometa_tv.svg"),
+        help="Canonical source SVG icon path (default: app/kometa_tv.svg)",
+    )
+    parser.add_argument(
         "--version",
-        default="0.1.0",
-        help="Assembly version embedded in kometa_tv.manifest (default: 0.1.0)",
+        default="0.2.0",
+        help="Assembly version embedded in kometa_tv.manifest (default: 0.2.0)",
     )
     return parser.parse_args(argv)
 
@@ -394,16 +481,19 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    svg_path = Path(args.svg)
+    svg_text = svg_path.read_text(encoding="utf-8") if svg_path.exists() else None
+
     ico_path = out_dir / "kometa_tv.ico"
     manifest_path = out_dir / "kometa_tv.manifest"
 
-    ico_bytes = build_ico()
+    ico_bytes, backend = build_ico(ICO_SIZES, svg_text=svg_text)
     manifest_text = build_manifest(args.version)
 
     ico_path.write_bytes(ico_bytes)
     manifest_path.write_bytes(manifest_text.encode("utf-8"))
 
-    print(f"Generated {ico_path} ({len(ico_bytes)} bytes, sizes={list(ICO_SIZES)})")
+    print(f"Generated {ico_path} ({len(ico_bytes)} bytes, sizes={list(ICO_SIZES)}, backend={backend})")
     print(f"Generated {manifest_path} ({len(manifest_text.encode('utf-8'))} bytes)")
     return 0
 
