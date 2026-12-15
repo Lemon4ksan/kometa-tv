@@ -249,11 +249,62 @@ fn test_clipboard_path_normalization_and_lines() {
     assert(!kometa_av::playlist_extract_next_path_line(multi, pos, line));
 }
 
+fn test_persisted_prefs_and_png_roundtrip() {
+    var p = kometa_av::PersistedPrefs {
+        volume_pct:     140,
+        muted:          true,
+        loop_enabled:   true,
+        sub_enabled:    false,
+        show_remaining: true,
+        analyzer_open:  true,
+        scope_mode:     9,
+    };
+    var txt: u8[>..] = [];
+    kometa_av::prefs_serialize(p, txt);
+    assert(txt.len > 0);
+
+    var p2 = kometa_av::PersistedPrefs { .. };
+    let applied = kometa_av::prefs_parse(p2, txt[..]);
+    assert(applied == 7);
+    assert(p2.volume_pct == 100 && p2.muted && p2.loop_enabled);
+    assert(!p2.sub_enabled && p2.show_remaining && p2.analyzer_open && p2.scope_mode == 0);
+
+    var p3 = kometa_av::PersistedPrefs { .. };
+    let bad = "# comment\r\nbad\r\nvolume_pct=abc\r\nscope_mode=2\r\nloop=1\r\n";
+    assert(kometa_av::prefs_parse(p3, bad) == 2);
+    assert(p3.volume_pct == 85 && p3.scope_mode == 2 && p3.loop_enabled);
+
+    // Encode a 3x2 RGBA image to PNG and round-trip decode through kometa_tv APNG/PNG decoder.
+    const PX: u8[24] = [
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 128,
+        10, 20, 30, 255, 200, 150, 100, 64, 255, 255, 255, 255,
+    ];
+    var png: u8[>..] = [];
+    assert(kometa_av::encode_rgba_png(PX[..], 3, 2, png));
+    assert(png.len > 40);
+
+    var dec = kometa_tv::AnimImageDecoder { .. };
+    var canvas = kometa_tv::AnimCanvas { .. };
+    var vp8 = kometa_video::Vp8Decoder { .. };
+    var yuv = kometa_video::VideoFrame { .. };
+    var meta = kometa_tv::AnimFrameMeta { .. };
+    let info, st_init = kometa_tv::anim_init(dec, png[..], canvas);
+    assert(kometa_tv::ok(st_init));
+    assert(info.width == 3 && info.height == 2);
+    assert(kometa_tv::ok(kometa_tv::anim_next_frame(dec, png[..], canvas, vp8, yuv, meta)));
+    assert(canvas.rgba.len >= 24);
+    for i in 24 {
+        assert(canvas.rgba[i] == PX[i]);
+    }
+    assert(!kometa_av::encode_rgba_png(PX[..], 0, 2, png));
+}
+
 fn main() {
     test_ab_loop();
     test_view_transform_cycles_and_dims();
     test_view_fit_dest_rect();
     test_resume_store_upsert_evict_and_roundtrip();
     test_clipboard_path_normalization_and_lines();
+    test_persisted_prefs_and_png_roundtrip();
     print("av prefs tests ok\n");
 }

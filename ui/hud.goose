@@ -901,20 +901,6 @@ fn hud_set_osd(st: HudState&, text: const u8[:], now_us: i64, dur_us: i64 = 1_30
     st.osd_expire_us = if now_us <= HUD_MAX_I64 - dur { now_us + dur } else { HUD_MAX_I64 };
 }
 
-fn hud_draw_scrims(dl: raven::DisplayList&, win_w: f32, win_h: f32) {
-    let top_band = hud_min_f32(18.0, win_h * 0.05);
-    let top_cols: u32[4] = [0x05070B88, 0x05070B58, 0x05070B2A, 0x05070B0C];
-    for i in 4 {
-        let _ = raven::dl_push_rect(dl, 0.0, i * top_band, win_w, top_band, 0.0, top_cols[i]);
-    }
-    let bot_band = hud_min_f32(28.0, win_h * 0.075);
-    let bot_top = win_h - bot_band * 4.0;
-    let bot_cols: u32[4] = [0x05070B0C, 0x05070B2A, 0x05070B58, 0x05070B88];
-    for i in 4 {
-        let _ = raven::dl_push_rect(dl, 0.0, bot_top + i * bot_band, win_w, bot_band, 0.0, bot_cols[i]);
-    }
-}
-
 fn hud_draw_bar_chrome(dl: raven::DisplayList&, lay: const HudLayout&) {
     let _ = raven::dl_push_rect(dl, lay.bar_x, lay.bar_y, lay.bar_w, lay.bar_h, 0.0, HUD_COL_BAR_TINT);
     let _ = raven::dl_push_rect(dl, lay.bar_x, lay.bar_y, lay.bar_w, 1.0, 0.0, HUD_COL_BAR_BORDER);
@@ -2030,8 +2016,8 @@ fn hud_draw_empty_state(
 
     if el.open_w > 0.0 && el.paste_w > 0.0 {
         let dot_y = el.open_y + 4.0;
-        let _ = raven::dl_push_text(dl, font_ui, 11.5, el.open_x + el.open_w + 5.0, dot_y, "·", 0x4E4E58FF);
-        let _ = raven::dl_push_text(dl, font_ui, 11.5, el.paste_x + el.paste_w + 5.0, dot_y, "·", 0x4E4E58FF);
+        let _ = raven::dl_push_text(dl, font_ui, 11.5, el.open_x + el.open_w + 5.0, dot_y, "·", 0x7A7A88FF);
+        let _ = raven::dl_push_text(dl, font_ui, 11.5, el.paste_x + el.paste_w + 5.0, dot_y, "·", 0x7A7A88FF);
     }
 
     hud_draw_empty_footer(dl, w, h, font_mono, el.card_y + el.card_h);
@@ -2054,7 +2040,7 @@ fn hud_draw_help_line(
 fn hud_help_close_rect(st: const HudState&) -> f32, f32, f32, f32 {
     guard st.show_help && st.win_w >= 260.0 && st.win_h >= 200.0 else { return 0.0, 0.0, 0.0, 0.0; }
     let card_w = hud_min_f32(620.0, hud_max_f32(st.win_w - 32.0, 220.0));
-    let card_h = hud_min_f32(280.0, hud_max_f32(st.win_h - 32.0, 140.0));
+    let card_h = hud_min_f32(296.0, hud_max_f32(st.win_h - 32.0, 140.0));
     let card_x = (st.win_w - card_w) * 0.5;
     let card_y = (st.win_h - card_h) * 0.5;
     return card_x + card_w - 34.0, card_y + 10.0, 24.0, 22.0;
@@ -2075,7 +2061,7 @@ fn hud_draw_help_overlay(
     guard st.show_help else { return; }
     guard st.win_w >= 260.0 && st.win_h >= 200.0 else { return; }
     let card_w = hud_min_f32(620.0, hud_max_f32(st.win_w - 32.0, 220.0));
-    let card_h = hud_min_f32(280.0, hud_max_f32(st.win_h - 32.0, 140.0));
+    let card_h = hud_min_f32(296.0, hud_max_f32(st.win_h - 32.0, 140.0));
     let card_x = (st.win_w - card_w) * 0.5;
     let card_y = (st.win_h - card_h) * 0.5;
 
@@ -2088,8 +2074,9 @@ fn hud_draw_help_overlay(
     let max_y = card_y + card_h - 10.0;
     let _ = raven::dl_push_text(dl, font_ui, 13.0, tx, card_y + 12.0, "Monitor Shortcuts (F1 / H)", HUD_COL_TRACK_FILL);
     let cx, cy, cw, ch = hud_help_close_rect(st);
-    let _ = raven::dl_push_rect(dl, cx, cy, cw, ch, 3.0, 0xFFFFFF12);
-    let _ = raven::dl_push_text(dl, font_mono, 11.5, cx + 8.0, cy + 4.0, "x", HUD_COL_TEXT);
+    let _ = cw;
+    let _ = ch;
+    let _ = raven::dl_push_text(dl, font_mono, 11.5, cx + 8.0, cy + 4.0, "x", HUD_COL_TEXT_MUTED);
 
     let col2 = card_x + hud_max_f32(card_w * 0.52, 220.0);
     let _ = raven::dl_push_text(dl, font_ui, 10.5, tx, card_y + 38.0, "PLAYBACK", HUD_COL_TEXT_MUTED);
@@ -2099,19 +2086,22 @@ fn hud_draw_help_overlay(
     hud_draw_help_line(dl, font_mono, tx, card_y + 110.0, max_y, "[ / ] / Bksp    Speed -/+ or 1.0x", HUD_COL_TEXT);
     hud_draw_help_line(dl, font_mono, tx, card_y + 128.0, max_y, ". / ,           Step frame +/-", HUD_COL_TEXT);
     hud_draw_help_line(dl, font_mono, tx, card_y + 146.0, max_y, "R / Shift+L     Loop / A-B loop", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, tx, card_y + 164.0, max_y, "M / V / C       Mute / Subs / Track", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 164.0, max_y, "M / A           Mute / Audio track", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 182.0, max_y, "V / C           Subs / Subs track", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, tx, card_y + 200.0, max_y, "PgUp / PgDn     Prev / Next chapter", HUD_COL_TEXT);
 
     let _ = raven::dl_push_text(dl, font_ui, 10.5, col2, card_y + 38.0, "MEDIA & WINDOW", HUD_COL_TEXT_MUTED);
     hud_draw_help_line(dl, font_mono, col2, card_y + 56.0, max_y, "Ctrl+O / Ctrl+V Open / Paste path", HUD_COL_TEXT);
     hud_draw_help_line(dl, font_mono, col2, card_y + 74.0, max_y, "N / P           Next / Prev track", HUD_COL_TEXT);
     hud_draw_help_line(dl, font_mono, col2, card_y + 92.0, max_y, "Alt+R / Z / T   Rotate / Zoom / Pin", HUD_COL_TEXT);
     hud_draw_help_line(dl, font_mono, col2, card_y + 110.0, max_y, "F / DblClick    Fullscreen", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 128.0, max_y, "Ctrl+C / Shft+S Copy frame / Save PNG", HUD_COL_TEXT);
 
-    let _ = raven::dl_push_text(dl, font_ui, 10.5, col2, card_y + 136.0, "SIGNAL ANALYZER", HUD_COL_TRACK_FILL);
-    hud_draw_help_line(dl, font_mono, col2, card_y + 154.0, max_y, "F2 / F5         Dock / Scope mode", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, col2, card_y + 172.0, max_y, "F3              MV / QP / Block grid", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, col2, card_y + 190.0, max_y, "F4              Y / Cb / Cr / FC / A", HUD_COL_TEXT);
-    hud_draw_help_line(dl, font_mono, col2, card_y + 208.0, max_y, "I / Shift+S     Stats / Save BMP", HUD_COL_TEXT);
+    let _ = raven::dl_push_text(dl, font_ui, 10.5, col2, card_y + 154.0, "SIGNAL ANALYZER", HUD_COL_TRACK_FILL);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 172.0, max_y, "F2 / F5         Dock / Scope mode", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 190.0, max_y, "F3              MV / QP / Block grid", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 208.0, max_y, "F4              Y / Cb / Cr / FC / A", HUD_COL_TEXT);
+    hud_draw_help_line(dl, font_mono, col2, card_y + 226.0, max_y, "I / Ctrl+E      Stats / Export CSV", HUD_COL_TEXT);
 
     hud_draw_help_line(dl, font_mono, tx, card_y + card_h - 26.0, card_y + card_h, "Esc / F1 / H  Close help   |   Q  Quit app", HUD_COL_TEXT_MUTED);
 }
@@ -2129,7 +2119,8 @@ fn hud_draw_visible_chrome(
     win_h:        f32,
     title:        const u8[:],
 ) {
-    hud_draw_scrims(dl, win_w, win_h);
+    let _ = win_w;
+    let _ = win_h;
     hud_draw_top_bar(dl, icons, lay, st, info, font_ui, font_ui_bold, title);
     hud_draw_bar_chrome(dl, lay);
     hud_draw_seek_bar(dl, lay, st, font_mono, info.duration_us);

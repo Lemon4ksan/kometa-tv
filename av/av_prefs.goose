@@ -392,6 +392,85 @@ fn resume_parse_line(st: ResumeStore&, line: const u8[:]) {
     resume_put_raw(st, line[tab + 1..line.len], pos_us);
 }
 
+// Persisted desktop player preferences saved across launches in `prefs.kv`.
+struct PersistedPrefs {
+    volume_pct:     i32  = 85,
+    muted:          bool = false,
+    loop_enabled:   bool = false,
+    sub_enabled:    bool = true,
+    show_remaining: bool = false,
+    analyzer_open:  bool = false,
+    scope_mode:     i32  = 0,
+}
+
+// Clamps persisted player preferences into safe valid bounds.
+fn prefs_clamp(p: PersistedPrefs&) {
+    if p.volume_pct < 0 { p.volume_pct = 0; }
+    if p.volume_pct > 100 { p.volume_pct = 100; }
+    if p.scope_mode < 0 || p.scope_mode > 3 { p.scope_mode = 0; }
+}
+
+fn prefs_push_kv(out: u8[>..]&, key: const u8[:], val: i64) {
+    out.append(key);
+    out.push('=');
+    resume_append_i64(val, out);
+    out.push('\n');
+}
+
+// Serializes `p` into deterministic `key=int\n` lines.
+fn prefs_serialize(p: const PersistedPrefs&, out: u8[>..]&) {
+    var clamped = p;
+    prefs_clamp(clamped);
+    out.clear();
+    prefs_push_kv(out, "volume_pct", clamped.volume_pct);
+    prefs_push_kv(out, "muted", if clamped.muted { 1 } else { 0 });
+    prefs_push_kv(out, "loop", if clamped.loop_enabled { 1 } else { 0 });
+    prefs_push_kv(out, "sub_enabled", if clamped.sub_enabled { 1 } else { 0 });
+    prefs_push_kv(out, "show_remaining", if clamped.show_remaining { 1 } else { 0 });
+    prefs_push_kv(out, "analyzer_open", if clamped.analyzer_open { 1 } else { 0 });
+    prefs_push_kv(out, "scope_mode", clamped.scope_mode);
+}
+
+fn prefs_apply_kv(p: PersistedPrefs&, key: const u8[:], val: i64) {
+    if key == "volume_pct" { p.volume_pct = val as! i32; }
+    else if key == "muted" { p.muted = val != 0; }
+    else if key == "loop" { p.loop_enabled = val != 0; }
+    else if key == "sub_enabled" { p.sub_enabled = val != 0; }
+    else if key == "show_remaining" { p.show_remaining = val != 0; }
+    else if key == "analyzer_open" { p.analyzer_open = val != 0; }
+    else if key == "scope_mode" { p.scope_mode = val as! i32; }
+}
+
+fn prefs_parse_line(p: PersistedPrefs&, line: const u8[:]) -> bool {
+    guard line.len > 0 && line[0] != '#' else { return false; }
+    var eq: i64 = -1;
+    for i in line.len {
+        if line[i] == '=' {
+            eq = i;
+            break;
+        }
+    }
+    guard eq > 0 && eq + 1 < line.len else { return false; }
+    let val, ok = resume_parse_i64(line[eq + 1..line.len]);
+    guard ok else { return false; }
+    prefs_apply_kv(p, line[0..eq], val);
+    return true;
+}
+
+// Parses serialized `key=int\n` lines into `p`, returning the count of valid entries applied.
+fn prefs_parse(p: PersistedPrefs&, src: const u8[:]) -> i64 {
+    p = PersistedPrefs { .. };
+    var pos:     i64 = 0;
+    var applied: i64 = 0;
+    loop {
+        let line, has = resume_next_line(src, pos);
+        if !has { break; }
+        if prefs_parse_line(p, line) { applied += 1; }
+    }
+    prefs_clamp(p);
+    return applied;
+}
+
 // Parses serialized `<pos_us>\t<path>` lines into `st`, returning the resulting entry count.
 fn resume_parse(st: ResumeStore&, src: const u8[:]) -> i64 {
     resume_clear(st);

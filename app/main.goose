@@ -17,6 +17,8 @@ extern fn ktv_shell_detach() = "ktv_shell_detach";
 extern fn ktv_shell_drop_hover() -> i32 = "ktv_shell_drop_hover";
 extern fn ktv_shell_pop_drop(dst: u8[:]) -> i32 = "ktv_shell_pop_drop";
 extern fn ktv_shell_clipboard_get(dst: u8[:]) -> i32 = "ktv_shell_clipboard_get";
+extern fn ktv_shell_clipboard_set_rgba(rgba: const u8[:], w: i32, h: i32) -> i32 = "ktv_shell_clipboard_set_rgba";
+extern fn ktv_shell_attach_console() = "ktv_shell_attach_console";
 
 const PLAYER_AUDIO_BUF_FRAMES: u32 = 4096;
 const PLAYER_AUDIO_LOW_FRAMES: i64 = 2048;
@@ -166,6 +168,7 @@ struct PlayerPrefs {
     show_remaining: bool = false,
     topmost:        bool = false,
     analyzer_open:  bool = false,
+    no_audio:       bool = false,
     overlay_mode:   i32  = 0,
     channel_mode:   i32  = 0,
     scope_mode:     i32  = 0,
@@ -204,50 +207,102 @@ fn build_playlist_from_single_arg(pl: kometa_av::MediaPlaylist&, single_path: co
     return kometa_av::playlist_count(pl) > 0;
 }
 
-fn build_startup_playlist(pl: kometa_av::MediaPlaylist&) -> bool {
-    kometa_av::playlist_clear(pl);
-    let argc = arg_count();
-    var tmp: u8[>..] = [];
-    if argc >= 3 {
-        for i in 1..argc {
-            tmp.clear();
-            arg(i, tmp);
-            if tmp.len > 0 && file_exists(tmp[..]) {
-                let _ = kometa_av::playlist_push(pl, tmp[..]);
-            }
-        }
-        pl.cur_idx = 0;
-        return kometa_av::playlist_count(pl) > 0;
+fn parse_cli_flag(arg_s: const u8[:], prefs: PlayerPrefs&) -> i32 {
+    if arg_s == "--help" || arg_s == "-h" {
+        ktv_shell_attach_console();
+        print("kometa-tv 0.1.0 - Pure-Goose video player and signal analyzer\n");
+        print("usage: kometa-tv [options] [<path/to/video> ...]\n");
+        print("  -h, --help      Show this help message and exit\n");
+        print("  -V, --version   Show version and exit\n");
+        print("      --loop      Enable playback loop\n");
+        print("      --analyze   Open F2 Signal & Codec Inspector on start\n");
+        print("      --scope     Alias for --analyze\n");
+        print("      --no-audio  Mute/disable audio track playback\n");
+        return 1;
     }
-    if argc == 2 {
-        tmp.clear();
-        arg(1, tmp);
-        return build_playlist_from_single_arg(pl, tmp[..]);
+    if arg_s == "--version" || arg_s == "-V" {
+        ktv_shell_attach_console();
+        print("kometa-tv 0.1.0\n");
+        return 1;
     }
-    return false;
+    if arg_s == "--loop" {
+        prefs.loop_enabled = true;
+        return 0;
+    }
+    if arg_s == "--analyze" || arg_s == "--scope" {
+        prefs.analyzer_open = true;
+        return 0;
+    }
+    if arg_s == "--no-audio" {
+        prefs.no_audio = true;
+        return 0;
+    }
+    return -1;
 }
 
-fn resolve_resume_store_path(out: u8[>..]&) -> bool {
+fn parse_cli_step(
+    arg_s:     const u8[:],
+    prefs:     PlayerPrefs&,
+    pl:        kometa_av::MediaPlaylist&,
+    pos_count: i64&,
+    first_pos: u8[>..]&,
+) -> i32 {
+    if arg_s.len == 0 { return 0; }
+    if arg_s[0] == '-' && arg_s != "-" {
+        return parse_cli_flag(arg_s, prefs);
+    }
+    if file_exists(arg_s) {
+        if pos_count == 0 { first_pos.append(arg_s); }
+        let _ = kometa_av::playlist_push(pl, arg_s);
+        pos_count += 1;
+    }
+    return 0;
+}
+
+fn parse_cli_args(pl: kometa_av::MediaPlaylist&, prefs: PlayerPrefs&) -> i32, i64 {
+    kometa_av::playlist_clear(pl);
+    let argc = arg_count();
+    var pos_count: i64     = 0;
+    var first_pos: u8[>..] = [];
+    var tmp:       u8[>..] = [];
+    for i in 1..argc {
+        tmp.clear();
+        arg(i, tmp);
+        let rc = parse_cli_step(tmp[..], prefs, pl, pos_count, first_pos);
+        if rc != 0 { return rc, 0; }
+    }
+    if pos_count == 1 {
+        let _ = build_playlist_from_single_arg(pl, first_pos[..]);
+    } else if pos_count > 1 {
+        pl.cur_idx = 0;
+    }
+    if argc > 1 && pos_count == 0 && !prefs.loop_enabled && !prefs.analyzer_open && !prefs.no_audio {
+        return -1, 0;
+    }
+    return 0, pos_count;
+}
+
+fn resolve_app_store_path(file_name: const u8[:], fallback: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
     var lapp: u8[>..] = [];
     if env("LOCALAPPDATA", lapp) && lapp.len > 0 {
         let dir = str(lapp[..], "/kometa-tv");
         let _ = make_dir(dir[..]);
-        out.append(str(dir[..], "/resume.kv"));
+        out.append(str(dir[..], "/", file_name));
         return true;
     }
     var rdir: u8[>..] = [];
     if resource_dir(rdir) && rdir.len > 0 {
-        out.append(str(rdir[..], "kometa_tv_resume.kv"));
+        out.append(str(rdir[..], fallback));
         return true;
     }
-    out.append("kometa_tv_resume.kv");
+    out.append(fallback);
     return true;
 }
 
 fn load_resume_store(store: kometa_av::ResumeStore&) {
     var kv_path: u8[>..] = [];
-    guard resolve_resume_store_path(kv_path) && file_exists(kv_path[..]) else { return; }
+    guard resolve_app_store_path("resume.kv", "kometa_tv_resume.kv", kv_path) && file_exists(kv_path[..]) else { return; }
     var raw: u8[>..] = [];
     guard read_file(kv_path[..], raw) && raw.len > 0 else { return; }
     let _ = kometa_av::resume_parse(store, raw[..]);
@@ -255,9 +310,44 @@ fn load_resume_store(store: kometa_av::ResumeStore&) {
 
 fn save_resume_store(store: const kometa_av::ResumeStore&) {
     var kv_path: u8[>..] = [];
-    guard resolve_resume_store_path(kv_path) else { return; }
+    guard resolve_app_store_path("resume.kv", "kometa_tv_resume.kv", kv_path) else { return; }
     var raw: u8[>..] = [];
     kometa_av::resume_serialize(store, raw);
+    let _ = write_file(kv_path[..], raw[..]);
+}
+
+fn load_player_prefs(prefs: PlayerPrefs&) {
+    var kv_path: u8[>..] = [];
+    guard resolve_app_store_path("prefs.kv", "kometa_tv_prefs.kv", kv_path) && file_exists(kv_path[..]) else { return; }
+    var raw: u8[>..] = [];
+    guard read_file(kv_path[..], raw) && raw.len > 0 else { return; }
+    var pp = kometa_av::PersistedPrefs { .. };
+    guard kometa_av::prefs_parse(pp, raw[..]) > 0 else { return; }
+    let vf: f32 = pp.volume_pct;
+    prefs.volume = vf / 100.0;
+    prefs.muted = pp.muted;
+    prefs.loop_enabled = pp.loop_enabled;
+    prefs.sub_enabled = pp.sub_enabled;
+    prefs.show_remaining = pp.show_remaining;
+    prefs.analyzer_open = pp.analyzer_open;
+    prefs.scope_mode = pp.scope_mode;
+}
+
+fn save_player_prefs(prefs: const PlayerPrefs&) {
+    var kv_path: u8[>..] = [];
+    guard resolve_app_store_path("prefs.kv", "kometa_tv_prefs.kv", kv_path) else { return; }
+    let v_pct = ((if prefs.volume < 0.0 { 0.0 } else if prefs.volume > 1.0 { 1.0 } else { prefs.volume }) * 100.0 + 0.5) as! i32;
+    let pp = kometa_av::PersistedPrefs {
+        volume_pct:     v_pct,
+        muted:          prefs.muted,
+        loop_enabled:   prefs.loop_enabled,
+        sub_enabled:    prefs.sub_enabled,
+        show_remaining: prefs.show_remaining,
+        analyzer_open:  prefs.analyzer_open,
+        scope_mode:     prefs.scope_mode,
+    };
+    var raw: u8[>..] = [];
+    kometa_av::prefs_serialize(pp, raw);
     let _ = write_file(kv_path[..], raw[..]);
 }
 
@@ -777,67 +867,6 @@ fn present_direct_rgba(st: PlayerState&, msg: const VideoFrameMsg&) {
     upload_front_texture(st);
 }
 
-fn bmp_push_le16(out: u8[>..]&, v: i32) {
-    out.push((v & 0xff) as! u8);
-    out.push(((v >> 8) & 0xff) as! u8);
-}
-
-fn bmp_push_le32(out: u8[>..]&, v: i64) {
-    out.push((v & 0xff) as! u8);
-    out.push(((v >> 8) & 0xff) as! u8);
-    out.push(((v >> 16) & 0xff) as! u8);
-    out.push(((v >> 24) & 0xff) as! u8);
-}
-
-fn append_bmp_headers(out: u8[>..]&, w: i32, h: i32, pixel_bytes: i64) {
-    out.push(0x42);
-    out.push(0x4d);
-    bmp_push_le32(out, 54 + pixel_bytes);
-    bmp_push_le16(out, 0);
-    bmp_push_le16(out, 0);
-    bmp_push_le32(out, 54);
-    bmp_push_le32(out, 40);
-    bmp_push_le32(out, w);
-    bmp_push_le32(out, h);
-    bmp_push_le16(out, 1);
-    bmp_push_le16(out, 24);
-    bmp_push_le32(out, 0);
-    bmp_push_le32(out, pixel_bytes);
-    bmp_push_le32(out, 2835);
-    bmp_push_le32(out, 2835);
-    bmp_push_le32(out, 0);
-    bmp_push_le32(out, 0);
-}
-
-fn encode_rgba_bmp(rgba: const u8[:], w: i32, h: i32, out: u8[>..]&) -> bool {
-    guard w > 0 && h > 0 && w <= 8192 && h <= 8192 else { return false; }
-    let w64: i64 = w;
-    let h64: i64 = h;
-    let row_bytes = w64 * 4;
-    guard rgba.len >= row_bytes * h64 else { return false; }
-    let row_raw = w64 * 3;
-    let row_pad = (4 - (row_raw % 4)) % 4;
-    let stride = row_raw + row_pad;
-    let pixel_bytes = stride * h64;
-    out.clear();
-    append_bmp_headers(out, w, h, pixel_bytes);
-    for y in h64 {
-        let sy = h64 - 1 - y;
-        let row_off = sy * row_bytes;
-        guard row_off >= 0 && row_off + row_bytes <= rgba.len else { return false; }
-        let src_row = rgba[row_off..row_off + row_bytes];
-        for x in w64 {
-            let px = x * 4;
-            guard px >= 0 && px + 3 < src_row.len else { break; }
-            out.push(src_row[px + 2]);
-            out.push(src_row[px + 1]);
-            out.push(src_row[px]);
-        }
-        for _ in row_pad { out.push(0); }
-    }
-    return true;
-}
-
 fn build_screenshot_path(media_path: const u8[:], pos_us: i64, out: u8[>..]&) {
     var last_sep: i64 = -1;
     var last_dot: i64 = -1;
@@ -852,9 +881,25 @@ fn build_screenshot_path(media_path: const u8[:], pos_us: i64, out: u8[>..]&) {
     let stem_end = if last_dot > last_sep { last_dot } else { media_path.len };
     let stem = if stem_end > 0 { media_path[0..stem_end] } else { "kometa_tv" };
     let sec = if pos_us > 0 { pos_us / 1_000_000 } else { 0 };
-    let s = str(stem, "_shot_", sec, "s.bmp");
+    let s = str(stem, "_shot_", sec, "s.png");
     out.clear();
     out.append(s[..]);
+}
+
+fn write_screenshot_with_fallback(primary_path: const u8[:], pos_us: i64, png: const u8[:]) -> bool {
+    if write_file(primary_path, png) { return true; }
+    let sec = if pos_us > 0 { pos_us / 1_000_000 } else { 0 };
+    var home: u8[>..] = [];
+    if env("USERPROFILE", home) && home.len > 0 {
+        let fb = str(home[..], "/Pictures/kometa_tv_shot_", sec, "s.png");
+        if write_file(fb[..], png) { return true; }
+    }
+    var store_dir: u8[>..] = [];
+    let fname = str("kometa_tv_shot_", sec, "s.png");
+    if resolve_app_store_path(fname[..], fname[..], store_dir) {
+        return write_file(store_dir[..], png);
+    }
+    return false;
 }
 
 fn front_frame_slice(st: const PlayerState&) -> const u8[:], bool {
@@ -875,15 +920,28 @@ fn take_screenshot(st: PlayerState&, path: const u8[:], now_us: i64) {
     }
     var out_path: u8[>..] = [];
     build_screenshot_path(path, st.hud_st.pos_us, out_path);
-    var bmp: u8[>..] = [];
-    guard encode_rgba_bmp(rgba, st.front_w, st.front_h, bmp) else {
+    var png: u8[>..] = [];
+    guard kometa_av::encode_rgba_png(rgba, st.front_w, st.front_h, png) else {
         kometa_tv_ui::hud_set_osd(st.hud_st, "Screenshot failed", now_us);
         return;
     }
-    if write_file(out_path[..], bmp[..]) {
-        kometa_tv_ui::hud_set_osd(st.hud_st, "Saved screenshot", now_us);
+    if write_screenshot_with_fallback(out_path[..], st.hud_st.pos_us, png[..]) {
+        kometa_tv_ui::hud_set_osd(st.hud_st, "Saved PNG screenshot", now_us);
     } else {
         kometa_tv_ui::hud_set_osd(st.hud_st, "Screenshot failed", now_us);
+    }
+}
+
+fn copy_frame_to_clipboard(st: PlayerState&, now_us: i64) {
+    let rgba, has_frame = front_frame_slice(st);
+    guard has_frame else {
+        kometa_tv_ui::hud_set_osd(st.hud_st, "No frame", now_us);
+        return;
+    }
+    if ktv_shell_clipboard_set_rgba(rgba, st.front_w, st.front_h) != 0 {
+        kometa_tv_ui::hud_set_osd(st.hud_st, "Copied frame to clipboard", now_us);
+    } else {
+        kometa_tv_ui::hud_set_osd(st.hud_st, "Clipboard copy failed", now_us);
     }
 }
 
@@ -3282,13 +3340,11 @@ fn cycle_subtitle_source(
     kometa_tv_ui::hud_set_osd(st.hud_st, osd[..], now_us);
 }
 
-fn handle_hotkey_wave1(
+fn handle_hotkey_mod_wave1(
     win:    raven::GfxWindow,
-    prefs:  PlayerPrefs&,
     picker: FilePickerState&,
     st:     PlayerState&,
     pl:     kometa_av::MediaPlaylist&,
-    sub_tr: kometa_av::SubtitleTrack&,
     path:   const u8[:],
     key:    u32,
     mods:   u32,
@@ -3302,6 +3358,10 @@ fn handle_hotkey_wave1(
         handle_clipboard_paste(pl, st, now_us);
         return true;
     }
+    if key == (raven::R_KEY_C as! u32) && (mods & raven::MOD_CTRL) != 0 {
+        copy_frame_to_clipboard(st, now_us);
+        return true;
+    }
     if key == (raven::R_KEY_R as! u32) && (mods & raven::MOD_ALT) != 0 {
         rotate_video_90(st, now_us);
         return true;
@@ -3312,6 +3372,24 @@ fn handle_hotkey_wave1(
     }
     if key == (raven::R_KEY_S as! u32) && (mods & raven::MOD_SHIFT) != 0 {
         take_screenshot(st, path, now_us);
+        return true;
+    }
+    return false;
+}
+
+fn handle_hotkey_wave1(
+    win:    raven::GfxWindow,
+    prefs:  PlayerPrefs&,
+    picker: FilePickerState&,
+    st:     PlayerState&,
+    pl:     kometa_av::MediaPlaylist&,
+    sub_tr: kometa_av::SubtitleTrack&,
+    path:   const u8[:],
+    key:    u32,
+    mods:   u32,
+    now_us: i64,
+) -> bool {
+    if handle_hotkey_mod_wave1(win, picker, st, pl, path, key, mods, now_us) {
         return true;
     }
     if (mods & (raven::MOD_CTRL | raven::MOD_ALT)) != 0 { return false; }
@@ -4433,6 +4511,27 @@ fn init_session_analyzer(st: const PlayerState&, aw: AnalyzerWork&, prefs: const
     }
 }
 
+fn maybe_spawn_ckpt_worker(st: PlayerState&, path: const u8[:], file_size: i64) -> i64 {
+    guard is_ckpt_eligible(st.info) else { return 0; }
+    st.ckpt_started = true;
+    return thread_spawn(ckpt_worker, owned_bytes(path), file_size);
+}
+
+fn probe_audio_if_enabled(
+    enabled:   bool,
+    audio_ds:  kometa::DeckSource&,
+    audio_dec: kometa_codec::AudioDecoder&,
+    st:        PlayerState&,
+    path:      const u8[:],
+    audio_io:  u8[>..]&,
+) {
+    if enabled {
+        probe_audio_on_main(audio_ds, audio_dec, st, path, audio_io);
+    } else {
+        st.info.has_audio = false;
+    }
+}
+
 fn play_track_session(
     win:         raven::GfxWindow&,
     icons:       kometa_tv_ui::HudIcons&,
@@ -4472,21 +4571,12 @@ fn play_track_session(
     }
     st.info = init_msg.info;
     st.webm_info = init_msg.webm_info;
-
-    var ckpt_id: i64 = 0;
-    if is_ckpt_eligible(st.info) {
-        ckpt_id = thread_spawn(ckpt_worker, owned_bytes(path), file_size);
-        st.ckpt_started = true;
-    }
+    let ckpt_id = maybe_spawn_ckpt_worker(st, path, file_size);
     defer if st.ckpt_started {
         shutdown_ckpt_worker(ckpt_id);
     };
 
-    if init_msg.may_have_audio {
-        probe_audio_on_main(audio_ds, audio_dec, st, path, audio_io);
-    } else {
-        st.info.has_audio = false;
-    }
+    probe_audio_if_enabled(init_msg.may_have_audio && !prefs.no_audio, audio_ds, audio_dec, st, path, audio_io);
     init_session_analyzer(st, aw, prefs);
     guard ensure_player_window(win, icons, icons_ready, prefs, st.info) else {
         return false, false;
@@ -4517,6 +4607,7 @@ fn play_track_session(
     }
     run_frame_loop(win, prefs, picker, clk, audio_ds, audio_dec, sink, st, aw, ap, pl, sub_tr, path, audio_io, pcm_buf[..]);
     save_track_prefs(prefs, st);
+    save_player_prefs(prefs);
     let save_pos = if st.hud_st.ended { st.info.duration_us } else { st.hud_st.pos_us };
     kometa_av::resume_upsert(resume_st, path, save_pos, st.info.duration_us);
     save_resume_store(resume_st);
@@ -4822,9 +4913,11 @@ fn run_player_step(
 }
 
 fn run_player(
-    audio_ds:  kometa::DeckSource&,
-    audio_dec: kometa_codec::AudioDecoder&,
-    pl:        kometa_av::MediaPlaylist&,
+    audio_ds:    kometa::DeckSource&,
+    audio_dec:   kometa_codec::AudioDecoder&,
+    pl:          kometa_av::MediaPlaylist&,
+    prefs:       PlayerPrefs&,
+    interactive: bool,
 ) {
     var lib_path: u8[>..] = [];
     resolve_raven_lib(lib_path);
@@ -4850,7 +4943,7 @@ fn run_player(
         kometa_tv_ui::hud_icons_destroy(icons);
     };
 
-    var prefs = PlayerPrefs { .. };
+    defer save_player_prefs(prefs);
     var picker = FilePickerState { .. };
     defer close_file_picker(picker);
     var resume_st = kometa_av::ResumeStore { .. };
@@ -4858,7 +4951,6 @@ fn run_player(
 
     var ap = AudioPipe { .. };
     var path_copy: u8[>..] = [];
-    let interactive = arg_count() < 2;
 
     while run_player_step(
         win, icons, icons_ready, prefs, picker, resume_st, audio_ds, audio_dec, ap, pl, path_copy, interactive,
@@ -4867,14 +4959,16 @@ fn run_player(
 
 fn main() {
     var pl = kometa_av::MediaPlaylist { .. };
-    let argc = arg_count();
-    if argc >= 2 {
-        guard build_startup_playlist(pl) else {
-            print("usage: kometa-tv <path/to/video> [more files...]\n");
-            return;
-        }
+    var prefs = PlayerPrefs { .. };
+    load_player_prefs(prefs);
+    let cli_rc, pos_cnt = parse_cli_args(pl, prefs);
+    if cli_rc > 0 { return; }
+    if cli_rc < 0 {
+        ktv_shell_attach_console();
+        print("usage: kometa-tv [--help] [--version] [--loop] [--analyze] [--no-audio] <path/to/video> ...\n");
+        return;
     }
     var audio_ds = kometa::DeckSource { .. };
     var audio_dec = kometa_codec::AudioDecoder { .. };
-    run_player(audio_ds, audio_dec, pl);
+    run_player(audio_ds, audio_dec, pl, prefs, pos_cnt == 0);
 }

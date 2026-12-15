@@ -6,7 +6,13 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
+
+typedef struct {
+    const uint8_t *data;
+    int64_t        len;
+} KtvBytes;
 
 typedef struct {
     uint8_t *data;
@@ -47,8 +53,10 @@ typedef HBITMAP  (WINAPI *KtvCreateBitmapFn)(int, int, UINT, UINT, const void *)
 typedef BOOL     (WINAPI *KtvDeleteObjectFn)(HGDIOBJ);
 typedef BOOL     (WINAPI *KtvOpenClipboardFn)(HWND);
 typedef BOOL     (WINAPI *KtvCloseClipboardFn)(void);
+typedef BOOL     (WINAPI *KtvEmptyClipboardFn)(void);
 typedef BOOL     (WINAPI *KtvIsFmtAvailFn)(UINT);
 typedef HANDLE   (WINAPI *KtvGetClipboardDataFn)(UINT);
+typedef HANDLE   (WINAPI *KtvSetClipboardDataFn)(UINT, HANDLE);
 typedef LONG_PTR (WINAPI *KtvSetWindowLongPtrWFn)(HWND, int, LONG_PTR);
 typedef LRESULT  (WINAPI *KtvCallWindowProcWFn)(WNDPROC, HWND, UINT, WPARAM, LPARAM);
 typedef BOOL     (WINAPI *KtvPostMessageWFn)(HWND, UINT, WPARAM, LPARAM);
@@ -73,8 +81,10 @@ static struct {
     int                     resolved;
     KtvOpenClipboardFn      open_clipboard;
     KtvCloseClipboardFn     close_clipboard;
+    KtvEmptyClipboardFn     empty_clipboard;
     KtvIsFmtAvailFn         is_fmt_avail;
     KtvGetClipboardDataFn   get_clipboard_data;
+    KtvSetClipboardDataFn   set_clipboard_data;
     KtvSetWindowLongPtrWFn  set_win_long_ptr_w;
     KtvCallWindowProcWFn    call_win_proc_w;
     KtvPostMessageWFn       post_msg_w;
@@ -123,8 +133,10 @@ static void ktv_ensure_apis(void) {
     HMODULE u32 = ktv_load_dll("user32.dll");
     (void)ktv_load_sym(u32, &g_w32.open_clipboard, "OpenClipboard");
     (void)ktv_load_sym(u32, &g_w32.close_clipboard, "CloseClipboard");
+    (void)ktv_load_sym(u32, &g_w32.empty_clipboard, "EmptyClipboard");
     (void)ktv_load_sym(u32, &g_w32.is_fmt_avail, "IsClipboardFormatAvailable");
     (void)ktv_load_sym(u32, &g_w32.get_clipboard_data, "GetClipboardData");
+    (void)ktv_load_sym(u32, &g_w32.set_clipboard_data, "SetClipboardData");
     (void)ktv_load_sym(u32, &g_w32.set_win_long_ptr_w, "SetWindowLongPtrW");
     (void)ktv_load_sym(u32, &g_w32.call_win_proc_w, "CallWindowProcW");
     (void)ktv_load_sym(u32, &g_w32.post_msg_w, "PostMessageW");
@@ -822,24 +834,26 @@ int32_t ktv_shell_pop_drop(KtvBytesRw dst) {
     return written;
 }
 
-int32_t ktv_shell_clipboard_get(KtvBytesRw dst) {
-    if (!dst.data || dst.len <= 0) { return 0; }
-    ktv_ensure_apis();
-    if (!g_w32.open_clipboard || !g_w32.close_clipboard || !g_w32.is_fmt_avail) {
-        return 0;
-    }
-
+static int ktv_open_clipboard_retry(void) {
+    if (!g_w32.open_clipboard || !g_w32.close_clipboard) { return 0; }
     HWND owner = g_hwnd;
-    BOOL opened = FALSE;
     for (int attempt = 0; attempt < 4; attempt++) {
-        opened = g_w32.open_clipboard(owner);
+        BOOL opened = g_w32.open_clipboard(owner);
         if (!opened && owner) {
             opened = g_w32.open_clipboard(NULL);
         }
-        if (opened) { break; }
+        if (opened) { return 1; }
         Sleep(2);
     }
-    if (!opened) { return 0; }
+    return 0;
+}
+
+int32_t ktv_shell_clipboard_get(KtvBytesRw dst) {
+    if (!dst.data || dst.len <= 0) { return 0; }
+    ktv_ensure_apis();
+    if (!g_w32.is_fmt_avail || !ktv_open_clipboard_retry()) {
+        return 0;
+    }
 
     int32_t out_len = 0;
     if (g_w32.is_fmt_avail(CF_HDROP)) {
@@ -854,6 +868,75 @@ int32_t ktv_shell_clipboard_get(KtvBytesRw dst) {
 
     (void)g_w32.close_clipboard();
     return out_len;
+}
+
+int32_t ktv_shell_clipboard_set_rgba(KtvBytes rgba, int32_t w, int32_t h) {
+    if (!rgba.data || w <= 0 || h <= 0 || w > 8192 || h > 8192) { return 0; }
+    int64_t row_bytes = (int64_t)w * 4;
+    int64_t img_bytes = row_bytes * (int64_t)h;
+    if (rgba.len < img_bytes) { return 0; }
+
+    ktv_ensure_apis();
+    if (!g_w32.empty_clipboard || !g_w32.set_clipboard_data || !ktv_open_clipboard_retry()) {
+        return 0;
+    }
+
+    SIZE_T total_bytes = sizeof(BITMAPINFOHEADER) + (SIZE_T)img_bytes;
+    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, total_bytes);
+    if (!hmem) {
+        (void)g_w32.close_clipboard();
+        return 0;
+    }
+    uint8_t *ptr = (uint8_t *)GlobalLock(hmem);
+    if (!ptr) {
+        GlobalFree(hmem);
+        (void)g_w32.close_clipboard();
+        return 0;
+    }
+
+    BITMAPINFOHEADER bih;
+    memset(&bih, 0, sizeof(bih));
+    bih.biSize = sizeof(BITMAPINFOHEADER);
+    bih.biWidth = w;
+    bih.biHeight = h;
+    bih.biPlanes = 1;
+    bih.biBitCount = 32;
+    bih.biCompression = BI_RGB;
+    bih.biSizeImage = (DWORD)img_bytes;
+    memcpy(ptr, &bih, sizeof(bih));
+
+    uint8_t *dst_px = ptr + sizeof(BITMAPINFOHEADER);
+    for (int32_t y = 0; y < h; y++) {
+        const uint8_t *srow = rgba.data + (int64_t)(h - 1 - y) * row_bytes;
+        uint8_t *drow = dst_px + (int64_t)y * row_bytes;
+        for (int32_t x = 0; x < w; x++) {
+            int64_t o = (int64_t)x * 4;
+            drow[o]     = srow[o + 2];
+            drow[o + 1] = srow[o + 1];
+            drow[o + 2] = srow[o];
+            drow[o + 3] = srow[o + 3];
+        }
+    }
+    GlobalUnlock(hmem);
+
+    (void)g_w32.empty_clipboard();
+    if (!g_w32.set_clipboard_data(CF_DIB, hmem)) {
+        GlobalFree(hmem);
+        (void)g_w32.close_clipboard();
+        return 0;
+    }
+    (void)g_w32.close_clipboard();
+    return 1;
+}
+
+void ktv_shell_attach_console(void) {
+    HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hout != NULL && hout != INVALID_HANDLE_VALUE) { return; }
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        FILE *fp = NULL;
+        (void)freopen_s(&fp, "CONOUT$", "w", stdout);
+        (void)freopen_s(&fp, "CONOUT$", "w", stderr);
+    }
 }
 
 #else
@@ -877,6 +960,16 @@ int32_t ktv_shell_pop_drop(KtvBytesRw dst) {
 int32_t ktv_shell_clipboard_get(KtvBytesRw dst) {
     (void)dst;
     return 0;
+}
+
+int32_t ktv_shell_clipboard_set_rgba(KtvBytes rgba, int32_t w, int32_t h) {
+    (void)rgba;
+    (void)w;
+    (void)h;
+    return 0;
+}
+
+void ktv_shell_attach_console(void) {
 }
 
 #endif

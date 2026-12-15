@@ -1040,6 +1040,11 @@ fn scopes_draw_fft_bars(
     let slot_w = (w - 6.0) / 32.0;
     let bar_w = hud_max_f32(slot_w - 1.2, 1.5);
     let max_bh = h - 4.0;
+    for g in 1..4 {
+        let gf: f32 = g;
+        let gy = y + 2.0 + max_bh * (gf * 0.25);
+        let _ = raven::dl_push_rect(dl, x + 3.0, gy, w - 6.0, 1.0, 0.0, 0xFFFFFF10);
+    }
     for b in 32 {
         let lvl = hud_clamp_f32(audio.bands[b], 0.0, 1.0);
         let pk = hud_clamp_f32(audio.peaks[b], 0.0, 1.0);
