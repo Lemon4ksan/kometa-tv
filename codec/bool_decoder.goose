@@ -6,10 +6,33 @@ namespace kometa_video;
 // RFC 6386 Section 7.3 boolean arithmetic entropy decoder for VP8 partitions.
 struct Vp8BoolDecoder {
     range:          u32,
-    value:          u32,
+    value:          u64,
     bit_count:      i32,
     pos:            i64,
     overread_bytes: i64,
+}
+
+fn refill(d: Vp8BoolDecoder&, src: const u8[:]) {
+    let src_len = src.len;
+    if d.bit_count <= 24 && d.pos + 3 < src_len {
+        let w: u64 = ((src[d.pos] as! u64) << 24)
+            | ((src[d.pos + 1] as! u64) << 16)
+            | ((src[d.pos + 2] as! u64) << 8)
+            | src[d.pos + 3];
+        d.value |= w << ((24 - d.bit_count) as! u64);
+        d.pos += 4;
+        d.bit_count += 32;
+    }
+    while d.bit_count <= 48 && d.pos < src_len {
+        let shift = (48 - d.bit_count) as! u64;
+        d.value |= (src[d.pos] as! u64) << shift;
+        d.pos += 1;
+        d.bit_count += 8;
+    }
+    if d.bit_count <= 0 {
+        d.overread_bytes += 1;
+        d.bit_count += 8;
+    }
 }
 
 // Initializes `d` from a VP8 boolean-coded partition slice `src`.
@@ -22,11 +45,14 @@ fn init(d: Vp8BoolDecoder&, src: const u8[:]) -> bool {
     d.overread_bytes = 0;
     guard src.len > 0 else { return false; }
 
-    let b0: u32 = src[0];
-    let b1: u32 = if src.len > 1 { src[1] } else { 0 };
-    d.value = (b0 << 8) | b1;
-    d.pos = if src.len > 1 { 2 } else { 1 };
-    if src.len == 1 { d.overread_bytes = 1; }
+    d.value = (src[0] as! u64) << 56;
+    d.pos = 1;
+    if src.len == 1 {
+        d.overread_bytes = 1;
+        d.bit_count = 8;
+    } else {
+        d.refill(src);
+    }
     return true;
 }
 
@@ -36,29 +62,21 @@ fn has_overread(d: const Vp8BoolDecoder&) -> bool {
     return d.overread_bytes > 2;
 }
 
-fn renorm(d: Vp8BoolDecoder&, src: const u8[:]) {
-    while d.range < 128 {
-        d.value = (d.value << 1) & 0xFFFF;
-        d.range <<= 1;
-        d.bit_count += 1;
-        if d.bit_count == 8 {
-            d.bit_count = 0;
-            if d.pos < src.len {
-                let b: u32 = src[d.pos];
-                d.value |= b;
-                d.pos += 1;
-            } else {
-                d.overread_bytes += 1;
-            }
-        }
+inline fn renorm(d: Vp8BoolDecoder&, src: const u8[:]) {
+    if d.range < 128 {
+        let shift = (clz(d.range) - 56) as! i32;
+        d.range <<= (shift as! u32);
+        d.value <<= (shift as! u64);
+        d.bit_count -= shift;
+        if d.bit_count < 8 { d.refill(src); }
     }
 }
 
 // Decodes a single boolean symbol (0 or 1) where `prob` / 256 is P(bit == 0).
-fn read_bool(d: Vp8BoolDecoder&, src: const u8[:], prob: u8) -> i32 {
+inline fn read_bool(d: Vp8BoolDecoder&, src: const u8[:], prob: u8) -> i32 {
     let p:        u32 = prob;
     let split:    u32 = 1 + (((d.range - 1) * p) >> 8);
-    let bigsplit: u32 = split << 8;
+    let bigsplit: u64 = (split as! u64) << 56;
     var bit: i32 = 0;
     if d.value >= bigsplit {
         bit = 1;
@@ -72,7 +90,7 @@ fn read_bool(d: Vp8BoolDecoder&, src: const u8[:], prob: u8) -> i32 {
 }
 
 // Decodes one equiprobable bit (`prob = 128`).
-fn read_bit(d: Vp8BoolDecoder&, src: const u8[:]) -> i32 {
+inline fn read_bit(d: Vp8BoolDecoder&, src: const u8[:]) -> i32 {
     return d.read_bool(src, 128);
 }
 

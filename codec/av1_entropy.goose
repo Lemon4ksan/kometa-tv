@@ -199,40 +199,27 @@ struct Av1MsacDecoder {
     allow_update_cdf: bool = true,
 }
 
-fn av1_msac_refill_eof(hi: u32&, lo: u32&, fill_bits: i32) {
-    if fill_bits >= 64 {
-        hi = 0xFFFFFFFF;
-        lo = 0xFFFFFFFF;
-    } else if fill_bits >= 32 {
-        lo = 0xFFFFFFFF;
-        let rem = fill_bits - 32;
-        if rem > 0 { hi |= ((1 as! u32) << (rem as! u32)) - 1; }
-    } else if fill_bits > 0 {
-        lo |= ((1 as! u32) << (fill_bits as! u32)) - 1;
-    }
-}
-
 fn av1_msac_refill(d: Av1MsacDecoder&, src: const u8[:]) {
-    var c:  i32 = 64 - d.cnt - 24;
-    var hi: u32 = (d.dif >> 32) as! u32;
-    var lo: u32 = (d.dif & 0xFFFFFFFF) as! u32;
+    var c: i32 = 40 - d.cnt;
+    var dif = d.dif;
+    let src_len = src.len;
     while c >= 0 {
-        if d.pos >= src.len {
-            av1_msac_refill_eof(hi, lo, c + 8);
+        if d.pos >= src_len {
+            let fill_bits = c + 8;
+            if fill_bits >= 64 {
+                dif = 0xFFFFFFFFFFFFFFFF;
+            } else if fill_bits > 0 {
+                dif |= ((1 as! u64) << (fill_bits as! u64)) - 1;
+            }
             break;
         }
-        let b = (src[d.pos] ^ 0xff) as! u32;
+        let b = (src[d.pos] ^ 0xff) as! u64;
         d.pos += 1;
-        if c >= 32 {
-            if c < 64 { hi |= b << ((c - 32) as! u32); }
-        } else {
-            lo |= b << (c as! u32);
-            if c > 24 { hi |= b >> ((32 - c) as! u32); }
-        }
+        if c < 64 { dif |= b << (c as! u64); }
         c -= 8;
     }
-    d.dif = ((hi as! u64) << 32) | lo;
-    d.cnt = 64 - c - 24;
+    d.dif = dif;
+    d.cnt = 40 - c;
 }
 
 fn av1_msac_init(d: Av1MsacDecoder&, src: const u8[:], disable_cdf_update: bool) {
@@ -244,20 +231,15 @@ fn av1_msac_init(d: Av1MsacDecoder&, src: const u8[:], disable_cdf_update: bool)
     av1_msac_refill(d, src);
 }
 
-fn av1_msac_norm(d: Av1MsacDecoder&, src: const u8[:], dif: u64, rng: u32) {
+inline fn av1_msac_norm(d: Av1MsacDecoder&, src: const u8[:], dif: u64, rng: u32) {
     if rng == 0 {
         d.rng = 0x8000;
         return;
     }
-    var r = rng;
-    var shift: i32 = 0;
-    while r < 0x8000 {
-        r <<= 1;
-        shift += 1;
-    }
+    let shift = if rng < 0x8000 { (clz(rng) - 48) as! i32 } else { 0 };
     let old_cnt = d.cnt;
     d.dif = dif << (shift as! u64);
-    d.rng = r;
+    d.rng = rng << (shift as! u32);
     d.cnt = old_cnt - shift;
     // Match unsigned `(unsigned)old_cnt < (unsigned)shift` to skip refills at EOF.
     if old_cnt >= 0 && old_cnt < shift {
@@ -265,7 +247,7 @@ fn av1_msac_norm(d: Av1MsacDecoder&, src: const u8[:], dif: u64, rng: u32) {
     }
 }
 
-fn av1_msac_decode_bool_equi(d: Av1MsacDecoder&, src: const u8[:]) -> i32 {
+inline fn av1_msac_decode_bool_equi(d: Av1MsacDecoder&, src: const u8[:]) -> i32 {
     let r = d.rng;
     var dif = d.dif;
     var v = ((r >> 8) << 7) + AV1_EC_MIN_PROB;
@@ -279,7 +261,7 @@ fn av1_msac_decode_bool_equi(d: Av1MsacDecoder&, src: const u8[:]) -> i32 {
     return (1 - ret) as! i32;
 }
 
-fn av1_msac_decode_bool(d: Av1MsacDecoder&, src: const u8[:], f: u32) -> i32 {
+inline fn av1_msac_decode_bool(d: Av1MsacDecoder&, src: const u8[:], f: u32) -> i32 {
     let r = d.rng;
     var dif = d.dif;
     var v = (((r >> 8) * (f >> AV1_EC_PROB_SHIFT)) >> (7 - AV1_EC_PROB_SHIFT)) + AV1_EC_MIN_PROB;
@@ -310,7 +292,8 @@ fn av1_msac_decode_uniform(d: Av1MsacDecoder&, src: const u8[:], n: i32) -> i32 
     return (v << 1) - m + av1_msac_decode_bool_equi(d, src);
 }
 
-fn av1_msac_decode_bool_adapt(d: Av1MsacDecoder&, src: const u8[:], cdf: u16[:]) -> i32 {
+inline fn av1_msac_decode_bool_adapt(d: Av1MsacDecoder&, src: const u8[:], cdf: u16[:]) -> i32 {
+    guard cdf.len >= 2 else { return 0; }
     let bit = av1_msac_decode_bool(d, src, cdf[0]);
     if d.allow_update_cdf {
         let count = cdf[1];
@@ -325,15 +308,15 @@ fn av1_msac_decode_bool_adapt(d: Av1MsacDecoder&, src: const u8[:], cdf: u16[:])
     return bit;
 }
 
-fn av1_msac_update_cdf(cdf: u16[:], n_symbols: i64, val: i64) {
+inline fn av1_msac_update_cdf(cdf: u16[:], n_symbols: i64, val: i64) {
+    guard n_symbols >= 0 && n_symbols < cdf.len && val >= 0 && val <= n_symbols else { return; }
     let count = cdf[n_symbols];
     let rate: u16 = 4 + (count >> 4) + (if n_symbols > 2 { 1 } else { 0 });
-    for i in n_symbols {
-        if i < val {
-            cdf[i] = cdf[i] + ((32768 - cdf[i]) >> rate);
-        } else {
-            cdf[i] = cdf[i] - (cdf[i] >> rate);
-        }
+    for i in 0..val {
+        cdf[i] = cdf[i] + ((32768 - cdf[i]) >> rate);
+    }
+    for i in val..n_symbols {
+        cdf[i] = cdf[i] - (cdf[i] >> rate);
     }
     if count < 32 { cdf[n_symbols] = count + 1; }
 }
@@ -349,15 +332,21 @@ fn av1_msac_decode_symbol_adapt(
     let r = d.rng >> 8;
     var u = d.rng;
     var v = d.rng;
-    var val: i64 = -1;
+    var val:   i64 = n_symbols;
+    var min_p: u32 = (n_symbols as! u32) * AV1_EC_MIN_PROB;
 
-    loop {
-        val += 1;
+    for i in n_symbols {
         u = v;
-        v = r * ((cdf[val] as! u32) >> AV1_EC_PROB_SHIFT);
-        v >>= 7 - AV1_EC_PROB_SHIFT;
-        v += AV1_EC_MIN_PROB * ((n_symbols - val) as! u32);
-        if c >= v || val >= n_symbols { break; }
+        v = ((r * ((cdf[i] as! u32) >> AV1_EC_PROB_SHIFT)) >> (7 - AV1_EC_PROB_SHIFT)) + min_p;
+        if c >= v {
+            val = i;
+            break;
+        }
+        min_p -= AV1_EC_MIN_PROB;
+    }
+    if val == n_symbols {
+        u = v;
+        v = (r * ((cdf[n_symbols] as! u32) >> AV1_EC_PROB_SHIFT)) >> (7 - AV1_EC_PROB_SHIFT);
     }
 
     av1_msac_norm(d, src, d.dif - ((v as! u64) << 48), u - v);
@@ -382,7 +371,7 @@ fn av1_msac_decode_hi_tok(d: Av1MsacDecoder&, src: const u8[:], cdf: u16[:]) -> 
     return tok;
 }
 
-fn av1_inv_recenter(r: i32, v: i32) -> i32 {
+inline fn av1_inv_recenter(r: i32, v: i32) -> i32 {
     if v > (r << 1) { return v; }
     if (v & 1) != 0 { return r - ((v + 1) >> 1); }
     return r + (v >> 1);

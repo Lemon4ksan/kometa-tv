@@ -7,8 +7,8 @@
 namespace kometa_video;
 
 struct H264Cabac {
-    range:             i32     = 510,
-    offset:            i32     = 0,
+    range:             u32     = 510,
+    offset:            u32     = 0,
     byte_pos:          i64     = 0,
     cur_byte:          u32     = 0,
     bits_left:         i32     = 0,
@@ -23,26 +23,35 @@ struct H264Cabac {
     cached_mps:        u8[436] = [0; 436],
 }
 
-fn h264_cabac_read_bit(c: H264Cabac&, rbsp: const u8[:]) -> i32 {
-    if c.bits_left == 0 {
-        if c.byte_pos < 0 || c.byte_pos >= rbsp.len {
-            c.overread = true;
-            return 0;
-        }
-        c.cur_byte = rbsp[c.byte_pos];
-        c.byte_pos += 1;
-        c.bits_left = 8;
+fn h264_cabac_refill(c: H264Cabac&, rbsp: const u8[:]) {
+    let rbsp_len = rbsp.len;
+    if c.bits_left == 0 && c.byte_pos + 1 < rbsp_len {
+        let b0 = rbsp[c.byte_pos] as! u32;
+        let b1 = rbsp[c.byte_pos + 1] as! u32;
+        c.offset |= (b0 << 8) | b1;
+        c.byte_pos += 2;
+        c.bits_left = 16;
+        return;
     }
-    c.bits_left -= 1;
-    let b = (c.cur_byte >> (c.bits_left as! u32)) & 1;
-    return b as! i32;
+    while c.bits_left <= 8 && c.byte_pos < rbsp_len {
+        let shift = (8 - c.bits_left) as! u32;
+        c.offset |= (rbsp[c.byte_pos] as! u32) << shift;
+        c.byte_pos += 1;
+        c.bits_left += 8;
+    }
 }
 
-fn h264_cabac_renorm(c: H264Cabac&, rbsp: const u8[:]) {
-    while c.range < 256 {
-        c.range <<= 1;
-        c.offset = (c.offset << 1) | h264_cabac_read_bit(c, rbsp);
-        if c.overread { return; }
+inline fn h264_cabac_renorm(c: H264Cabac&, rbsp: const u8[:]) {
+    if c.range < 256 {
+        let shift = (clz(c.range) - 55) as! i32;
+        if c.bits_left < shift {
+            c.overread = true;
+            return;
+        }
+        c.range <<= (shift as! u32);
+        c.offset <<= (shift as! u32);
+        c.bits_left -= shift;
+        if c.bits_left < 8 { h264_cabac_refill(c, rbsp); }
     }
 }
 
@@ -53,10 +62,17 @@ fn h264_cabac_reinit_engine(c: H264Cabac&, rbsp: const u8[:], start_byte: i64) -
     c.overread = false;
     c.range = 510;
     c.offset = 0;
-    for _ in 9 {
-        c.offset = (c.offset << 1) | h264_cabac_read_bit(c, rbsp);
+    if start_byte < 0 || start_byte + 1 >= rbsp.len {
+        c.overread = true;
+        return false;
     }
-    return !c.overread;
+    let b0 = rbsp[start_byte] as! u32;
+    let b1 = rbsp[start_byte + 1] as! u32;
+    c.offset = (b0 << 17) | (b1 << 9);
+    c.byte_pos = start_byte + 2;
+    c.bits_left = 7;
+    h264_cabac_refill(c, rbsp);
+    return true;
 }
 
 fn h264_cabac_mn(slice_type: i32, cabac_init_idc: i32, i: i64) -> i32, i32 {
@@ -128,7 +144,7 @@ fn h264_cabac_init(
 }
 
 // Decodes one regular binary decision using probability model `ctx_idx`.
-fn h264_cabac_dec_bin(c: H264Cabac&, rbsp: const u8[:], ctx_idx: i64) -> i32 {
+inline fn h264_cabac_dec_bin(c: H264Cabac&, rbsp: const u8[:], ctx_idx: i64) -> i32 {
     guard ctx_idx >= 0 && ctx_idx < H264_CABAC_NUM_CTX else {
         c.overread = true;
         return 0;
@@ -140,17 +156,19 @@ fn h264_cabac_dec_bin(c: H264Cabac&, rbsp: const u8[:], ctx_idx: i64) -> i32 {
     }
     let mps:       i32 = c.mps[ctx_idx];
     let q_range:   i64 = (c.range >> 6) & 3;
-    let range_lps: i32 = H264_CABAC_RANGE_LPS[st * 4 + q_range];
-    c.range -= range_lps;
+    let range_lps: u32 = H264_CABAC_RANGE_LPS[st * 4 + q_range];
+    let r_mps:     u32 = c.range - range_lps;
+    let r16:       u32 = r_mps << 16;
 
     var bin_val = mps;
-    if c.offset >= c.range {
+    if c.offset >= r16 {
         bin_val = 1 - mps;
-        c.offset -= c.range;
+        c.offset -= r16;
         c.range = range_lps;
         if st == 0 { c.mps[ctx_idx] = (1 - mps) as! u8; }
         c.state[ctx_idx] = H264_CABAC_TRANS_LPS[st];
     } else {
+        c.range = r_mps;
         c.state[ctx_idx] = H264_CABAC_TRANS_MPS[st];
     }
     h264_cabac_renorm(c, rbsp);
@@ -158,24 +176,38 @@ fn h264_cabac_dec_bin(c: H264Cabac&, rbsp: const u8[:], ctx_idx: i64) -> i32 {
 }
 
 // Decodes one equiprobable bypass bin (Section 9.3.3.2.3).
-fn h264_cabac_dec_bypass(c: H264Cabac&, rbsp: const u8[:]) -> i32 {
-    c.offset = (c.offset << 1) | h264_cabac_read_bit(c, rbsp);
-    if c.offset >= c.range {
-        c.offset -= c.range;
-        return 1;
+inline fn h264_cabac_dec_bypass(c: H264Cabac&, rbsp: const u8[:]) -> i32 {
+    if c.bits_left == 0 {
+        c.overread = true;
+    } else {
+        c.bits_left -= 1;
     }
-    return 0;
+    var off = c.offset << 1;
+    let r16 = c.range << 16;
+    var res: i32 = 0;
+    if off >= r16 {
+        off -= r16;
+        res = 1;
+    }
+    c.offset = off;
+    if c.bits_left < 8 { h264_cabac_refill(c, rbsp); }
+    return res;
 }
 
 // Decodes one termination bin (Section 9.3.3.2.4, ctxIdx 276).
-fn h264_cabac_dec_term(c: H264Cabac&, rbsp: const u8[:]) -> i32 {
+inline fn h264_cabac_dec_term(c: H264Cabac&, rbsp: const u8[:]) -> i32 {
     c.range -= 2;
-    if c.offset >= c.range { return 1; }
+    let r16 = c.range << 16;
+    if c.offset >= r16 {
+        c.byte_pos -= (c.bits_left >> 3);
+        c.bits_left &= 7;
+        return 1;
+    }
     h264_cabac_renorm(c, rbsp);
     return 0;
 }
 
-fn h264_cabac_dec_mb_skip(c: H264Cabac&, rbsp: const u8[:], is_b: bool, cond_a: i64, cond_b: i64) -> bool {
+inline fn h264_cabac_dec_mb_skip(c: H264Cabac&, rbsp: const u8[:], is_b: bool, cond_a: i64, cond_b: i64) -> bool {
     let base: i64 = if is_b { 24 } else { 11 };
     return h264_cabac_dec_bin(c, rbsp, base + cond_a + cond_b) != 0;
 }
@@ -267,7 +299,7 @@ fn h264_cabac_dec_sub_mb_type_b(c: H264Cabac&, rbsp: const u8[:]) -> i32 {
     return 11 + h264_cabac_dec_bin(c, rbsp, 39);
 }
 
-fn h264_cabac_dec_i4_flag(c: H264Cabac&, rbsp: const u8[:]) -> bool {
+inline fn h264_cabac_dec_i4_flag(c: H264Cabac&, rbsp: const u8[:]) -> bool {
     return h264_cabac_dec_bin(c, rbsp, 68) != 0;
 }
 
@@ -283,7 +315,7 @@ fn h264_cabac_dec_chroma_mode(c: H264Cabac&, rbsp: const u8[:], cond_a: i64, con
     return if h264_cabac_dec_bin(c, rbsp, 67) == 0 { 2 } else { 3 };
 }
 
-fn h264_cabac_dec_t8x8(c: H264Cabac&, rbsp: const u8[:], cond_a: i64, cond_b: i64) -> bool {
+inline fn h264_cabac_dec_t8x8(c: H264Cabac&, rbsp: const u8[:], cond_a: i64, cond_b: i64) -> bool {
     return h264_cabac_dec_bin(c, rbsp, 399 + cond_a + cond_b) != 0;
 }
 
