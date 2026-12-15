@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Top-level stateful 8-bit VP9 video decoder supporting Annex B superframes,
+// Top-level stateful 8-bit and 10-bit VP9 video decoder supporting Annex B superframes,
 // 10-slot DPB reference management, frame-context adaptation, and deblocking.
 namespace kometa_video;
 
@@ -116,6 +116,75 @@ fn vp9_prepare_frame_decode(dec: Vp9Decoder&, was_resync: bool, ch_src: const u8
         dec.last_frame_type != VP9_KEY_FRAME;
     if !vp9_parse_compressed_header(dec.hdr, dec.fc, ch_src) { return -2; }
     return cur_s;
+}
+
+inline fn vp9_pack_u16_to_u8_row(dst_row: u8[:], src_row: const u16[:], w: i64) {
+    guard w > 0 && dst_row.len >= w && src_row.len >= w else { return; }
+    for c in w { dst_row[c] = (src_row[c] & 255) as! u8; }
+}
+
+fn vp9_export_u16_to_u8_plane(
+    dst:        u8[>..]&,
+    dst_stride: i64,
+    w:          i64,
+    h:          i64,
+    fill_val:   u8,
+    src:        const u16[:],
+    src_off:    i64,
+    src_stride: i64,
+) {
+    let need = dst_stride * h;
+    let valid = plane_copy_valid(need, dst_stride, src.len, src_off, src_stride, w, h);
+    let init_v: u8 = if valid && dst_stride == w { 0 } else { fill_val };
+    let was_filled = ensure_plane_len(dst, need, init_v);
+    if !valid {
+        if !was_filled { fill_plane(dst, need, fill_val); }
+        return;
+    }
+    for r in h {
+        let doff = r * dst_stride;
+        let dend = doff + w;
+        let soff = src_off + r * src_stride;
+        let send = soff + w;
+        guard doff >= 0 && dend <= dst.len && soff >= 0 && send <= src.len else { return; }
+        guard doff <= dend && soff <= send else { return; }
+        vp9_pack_u16_to_u8_row(dst[doff..dend], src[soff..send], w);
+    }
+    if !was_filled && dst_stride > w {
+        pad_plane_tail(dst[..], dst_stride, w, h, fill_val);
+    }
+}
+
+fn vp9_export_slot(w: const Vp9TileWork&, slot: i64, out: VideoFrame&) -> VideoError {
+    guard slot >= 0 && slot < VP9_POOL_SLOTS && w.slots[slot].valid else { return VideoError.InvalidHeader; }
+    let m = w.slots[slot];
+    let fmt = format_for_subsampling(m.ssx, m.ssy, false, m.bit_depth);
+    let cs = if m.color_space == 2 {
+        ColorSpace.Bt709
+    } else if m.color_space == 5 {
+        ColorSpace.Bt2020
+    } else {
+        ColorSpace.Bt601
+    };
+    let cr = if m.color_range != 0 { ColorRange.Full } else { ColorRange.Limited };
+    let yo = slot * w.y_slot_cap;
+    let uvo = slot * w.uv_slot_cap;
+    if m.bit_depth == 10 {
+        return export_planar_frame_u16(
+            out, m.width, m.height, fmt, cs, cr, m.keyframe,
+            w.pool_y[..], yo, m.y_stride,
+            w.pool_u[..], uvo, m.uv_stride,
+            w.pool_v[..], uvo,
+        );
+    }
+    let err = init_frame_meta(out, m.width, m.height, fmt, cs, cr);
+    if !ok(err) { return err; }
+    out.keyframe = m.keyframe;
+    let y_black: u8 = if cr == ColorRange.Limited { 16 } else { 0 };
+    vp9_export_u16_to_u8_plane(out.y_data, out.y_stride, out.width, out.height, y_black, w.pool_y[..], yo, m.y_stride);
+    vp9_export_u16_to_u8_plane(out.u_data, out.uv_stride, out.chroma_width, out.chroma_height, 128, w.pool_u[..], uvo, m.uv_stride);
+    vp9_export_u16_to_u8_plane(out.v_data, out.uv_stride, out.chroma_width, out.chroma_height, 128, w.pool_v[..], uvo, m.uv_stride);
+    return VideoError.Ok;
 }
 
 fn vp9_finish_decoded_frame(dec: Vp9Decoder&, work: Vp9TileWork&, cur_s: i64, out: VideoFrame&) -> VideoError {

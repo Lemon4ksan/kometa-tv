@@ -979,6 +979,184 @@ fn test_rgba8_export_and_copy() {
     assert(out_bgra[16] == 33 && out_bgra[17] == 22 && out_bgra[18] == 11 && out_bgra[19] == 255);
 }
 
+fn hdr_sample_10(
+    fmt:   kometa_video::PixelFormat,
+    cs:    kometa_video::ColorSpace,
+    range: kometa_video::ColorRange,
+    cp:    i32,
+    tc:    i32,
+    yv:    u16,
+    uv:    u16,
+    vv:    u16,
+    order: kometa_video::RgbaOrder,
+) -> u8, u8, u8, u8 {
+    var f = kometa_video::VideoFrame { .. };
+    assert(kometa_video::alloc_frame(f, 3, 3, fmt, cs, range).ok());
+    f.color_primaries = cp;
+    f.transfer_chars = tc;
+    fill_solid_yuv10(f, yv, uv, vv);
+    var out: u8[64] = [0xAA; 64];
+    assert(f.to_rgba8(out[..], 16, order).ok());
+    assert(out[12] == 0xAA && out[28] == 0xAA);
+    return out[0], out[1], out[2], out[3];
+}
+
+fn hdr_sample_8(
+    fmt:   kometa_video::PixelFormat,
+    cs:    kometa_video::ColorSpace,
+    range: kometa_video::ColorRange,
+    cp:    i32,
+    tc:    i32,
+    yv:    u8,
+    uv:    u8,
+    vv:    u8,
+    order: kometa_video::RgbaOrder,
+) -> u8, u8, u8, u8 {
+    var f = kometa_video::VideoFrame { .. };
+    assert(kometa_video::alloc_frame(f, 3, 3, fmt, cs, range).ok());
+    f.color_primaries = cp;
+    f.transfer_chars = tc;
+    fill_solid_yuv(f, yv, uv, vv);
+    var out: u8[64] = [0xAA; 64];
+    assert(f.to_rgba8(out[..], 16, order).ok());
+    assert(out[12] == 0xAA && out[28] == 0xAA);
+    return out[0], out[1], out[2], out[3];
+}
+
+fn test_hdr_pq_tonemap() {
+    let cs = kometa_video::ColorSpace.Bt2020;
+    let lim = kometa_video::ColorRange.Limited;
+    let full = kometa_video::ColorRange.Full;
+    let rgba_ord = kometa_video::RgbaOrder.Rgba;
+
+    // Black stays black (8-bit and 10-bit, limited and full).
+    let br0, bg0, bb0, ba0 = hdr_sample_10(kometa_video::PixelFormat.Yuv420p10le, cs, lim, 9, 16, 64, 512, 512, rgba_ord);
+    assert(br0 == 0 && bg0 == 0 && bb0 == 0 && ba0 == 255);
+    let br1, bg1, bb1, ba1 = hdr_sample_10(kometa_video::PixelFormat.Yuv444p10le, cs, full, 9, 16, 0, 512, 512, rgba_ord);
+    assert(br1 == 0 && bg1 == 0 && bb1 == 0 && ba1 == 255);
+    let br2, bg2, bb2, ba2 = hdr_sample_8(kometa_video::PixelFormat.Yuv420p, cs, lim, 9, 16, 16, 128, 128, rgba_ord);
+    assert(br2 == 0 && bg2 == 0 && bb2 == 0 && ba2 == 255);
+
+    // 10-bit PQ midtones strictly monotonic up to peak white.
+    const PQ_Y10: u16[8] = [64, 180, 320, 460, 594, 720, 840, 940];
+    var prev: i32 = -1;
+    for i in 8 {
+        let r, g, b, a = hdr_sample_10(
+            kometa_video::PixelFormat.Yuv420p10le, cs, lim, 9, 16, PQ_Y10[i], 512, 512, rgba_ord,
+        );
+        assert(r == g && g == b && a == 255);
+        assert((r as! i32) > prev);
+        prev = r;
+    }
+    assert(prev == 255);
+
+    // 203-nit SDR reference white (~58% PQ -> Y=594) lands cleanly in bright SDR range.
+    let w203_r, _w203_g, _w203_b, _w203_a = hdr_sample_10(
+        kometa_video::PixelFormat.Yuv422p10le, cs, lim, 9, 16, 594, 512, 512, rgba_ord,
+    );
+    assert(w203_r >= 175 && w203_r <= 205);
+
+    // Peak white compresses cleanly without channel wrap (10-bit Full and 8-bit Limited/Full).
+    let pwf_r, pwf_g, pwf_b, pwf_a = hdr_sample_10(
+        kometa_video::PixelFormat.Yuv444p10le, cs, full, 9, 16, 1023, 512, 512, rgba_ord,
+    );
+    assert(pwf_r == 255 && pwf_g == 255 && pwf_b == 255 && pwf_a == 255);
+    let pw8_r, pw8_g, pw8_b, pw8_a = hdr_sample_8(
+        kometa_video::PixelFormat.Yuv422p, cs, lim, 9, 16, 235, 128, 128, rgba_ord,
+    );
+    assert(pw8_r == 255 && pw8_g == 255 && pw8_b == 255 && pw8_a == 255);
+
+    // 8-bit PQ midtones monotonic.
+    const PQ_Y8: u8[6] = [16, 60, 110, 150, 200, 235];
+    var prev8: i32 = -1;
+    for i in 6 {
+        let r, g, b, a = hdr_sample_8(
+            kometa_video::PixelFormat.Yuv444p, cs, lim, 9, 16, PQ_Y8[i], 128, 128, rgba_ord,
+        );
+        assert(r == g && g == b && a == 255);
+        assert((r as! i32) > prev8);
+        prev8 = r;
+    }
+    assert(prev8 == 255);
+}
+
+fn test_hdr_hlg_tonemap() {
+    let cs = kometa_video::ColorSpace.Bt2020;
+    let lim = kometa_video::ColorRange.Limited;
+    let full = kometa_video::ColorRange.Full;
+    let rgba_ord = kometa_video::RgbaOrder.Rgba;
+
+    // Black stays black.
+    let br0, bg0, bb0, ba0 = hdr_sample_10(kometa_video::PixelFormat.Yuv420p10le, cs, lim, 9, 18, 64, 512, 512, rgba_ord);
+    assert(br0 == 0 && bg0 == 0 && bb0 == 0 && ba0 == 255);
+    let br1, bg1, bb1, ba1 = hdr_sample_8(kometa_video::PixelFormat.Yuv420p, cs, lim, 9, 18, 16, 128, 128, rgba_ord);
+    assert(br1 == 0 && bg1 == 0 && bb1 == 0 && ba1 == 255);
+
+    // 10-bit HLG midtones strictly monotonic up to peak white.
+    const HLG_Y10: u16[8] = [64, 180, 320, 502, 620, 721, 830, 940];
+    var prev: i32 = -1;
+    for i in 8 {
+        let r, g, b, a = hdr_sample_10(
+            kometa_video::PixelFormat.Yuv420p10le, cs, lim, 9, 18, HLG_Y10[i], 512, 512, rgba_ord,
+        );
+        assert(r == g && g == b && a == 255);
+        assert((r as! i32) > prev);
+        prev = r;
+    }
+    assert(prev == 255);
+
+    // 75% HLG reference white (~203 nits -> Y=721) lands cleanly in bright SDR range.
+    let w75_r, _w75_g, _w75_b, _w75_a = hdr_sample_10(
+        kometa_video::PixelFormat.Yuv422p10le, cs, lim, 9, 18, 721, 512, 512, rgba_ord,
+    );
+    assert(w75_r >= 175 && w75_r <= 205);
+
+    // Peak white compresses cleanly without wrap in Full10 and 8-bit Full.
+    let pwf_r, pwf_g, pwf_b, pwf_a = hdr_sample_10(
+        kometa_video::PixelFormat.Yuv444p10le, cs, full, 9, 18, 1023, 512, 512, rgba_ord,
+    );
+    assert(pwf_r == 255 && pwf_g == 255 && pwf_b == 255 && pwf_a == 255);
+    let pw8_r, pw8_g, pw8_b, pw8_a = hdr_sample_8(
+        kometa_video::PixelFormat.Yuv420p, cs, full, 9, 18, 255, 128, 128, rgba_ord,
+    );
+    assert(pw8_r == 255 && pw8_g == 255 && pw8_b == 255 && pw8_a == 255);
+}
+
+fn check_hdr_bt2020_primaries_for_tc(tc: i32) {
+    let cs = kometa_video::ColorSpace.Bt2020;
+    let lim = kometa_video::ColorRange.Limited;
+    let rgba_ord = kometa_video::RgbaOrder.Rgba;
+    let bgra_ord = kometa_video::RgbaOrder.Bgra;
+
+    // Saturated BT.2020 red, green, blue map cleanly without channel wrap, and BGRA swaps R/B.
+    let rr, rg, rb, ra = hdr_sample_10(kometa_video::PixelFormat.Yuv420p10le, cs, lim, 9, tc, 294, 394, 960, rgba_ord);
+    assert(rr > 200 && rg < 50 && rb < 50 && ra == 255);
+    let br_b, br_g, br_r, br_a = hdr_sample_10(kometa_video::PixelFormat.Yuv420p10le, cs, lim, 9, tc, 294, 394, 960, bgra_ord);
+    assert(br_b == rb && br_g == rg && br_r == rr && br_a == 255);
+
+    let gr, gg, gb, ga = hdr_sample_10(kometa_video::PixelFormat.Yuv422p10le, cs, lim, 9, tc, 658, 214, 112, rgba_ord);
+    assert(gg > 200 && gr < 50 && gb < 50 && ga == 255);
+
+    let blr, blg, blb, bla = hdr_sample_10(kometa_video::PixelFormat.Yuv444p10le, cs, lim, 9, tc, 160, 900, 480, rgba_ord);
+    assert(blb > 150 && blr < 50 && blg < 80 && bla == 255);
+
+    // Off-axis color: color_primaries==9 applies BT.2020->BT.709 matrix, differing from color_primaries==1.
+    let r9, g9, b9, _a9 = hdr_sample_10(kometa_video::PixelFormat.Yuv444p10le, cs, lim, 9, tc, 500, 420, 620, rgba_ord);
+    let r1, g1, b1, _a1 = hdr_sample_10(kometa_video::PixelFormat.Yuv444p10le, cs, lim, 1, tc, 500, 420, 620, rgba_ord);
+    assert(r9 != r1 || g9 != g1 || b9 != b1);
+
+    // 8-bit BT.2020 red + BGRA order.
+    let r8, g8, b8, a8 = hdr_sample_8(kometa_video::PixelFormat.Yuv420p, cs, lim, 9, tc, 81, 90, 240, rgba_ord);
+    assert(r8 > 150 && (r8 as! i32) > (g8 as! i32) + 80 && (r8 as! i32) > (b8 as! i32) + 80 && a8 == 255);
+    let b8_b, b8_g, b8_r, b8_a = hdr_sample_8(kometa_video::PixelFormat.Yuv420p, cs, lim, 9, tc, 81, 90, 240, bgra_ord);
+    assert(b8_b == b8 && b8_g == g8 && b8_r == r8 && b8_a == 255);
+}
+
+fn test_hdr_bt2020_primaries_and_orders() {
+    check_hdr_bt2020_primaries_for_tc(16);
+    check_hdr_bt2020_primaries_for_tc(18);
+}
+
 fn main() {
     test_frame_alloc_and_bounds();
     test_bt601_and_bt709_colors();
@@ -991,5 +1169,8 @@ fn main() {
     test_10bit_colors_and_gray10();
     test_10bit_all_formats_odd_and_extremes();
     test_rgba8_export_and_copy();
+    test_hdr_pq_tonemap();
+    test_hdr_hlg_tonemap();
+    test_hdr_bt2020_primaries_and_orders();
     print("render yuv tests ok\n");
 }

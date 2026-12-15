@@ -1115,6 +1115,404 @@ fn copy_rgba8_frame(
 
 // Converts planar `VideoFrame` pixels into packed 32-bit `RGBA8` or `BGRA8`.
 // `out_stride` must be `>= f.width * 4` (or `0` to default to `f.width * 4`).
+struct HdrParams {
+    c:        YuvCoeffs,
+    inv_lw2:  f32,
+    use_2020: bool,
+    is_444:   bool,
+    is_10:    bool,
+    is_bgra:  bool,
+}
+
+fn hdr_log2(x: f64) -> f64 {
+    guard x > 0.0 else { return -1024.0; }
+    var m = x;
+    var exp: i64 = 0;
+    while m >= 2.0 {
+        m *= 0.5;
+        exp += 1;
+    }
+    while m < 1.0 {
+        m *= 2.0;
+        exp -= 1;
+    }
+    let u = (m - 1.0) / (m + 1.0);
+    let u2 = u * u;
+    var p: f64 = 1.0 / 11.0;
+    p = p * u2 + (1.0 / 9.0);
+    p = p * u2 + (1.0 / 7.0);
+    p = p * u2 + (1.0 / 5.0);
+    p = p * u2 + (1.0 / 3.0);
+    p = p * u2 + 1.0;
+    return exp + 2.0 * u * p * 1.4426950408889634;
+}
+
+fn hdr_exp2(x: f64) -> f64 {
+    let xc = clamp(x, -64.0, 64.0);
+    var k: i64 = xc as! i64;
+    var f: f64 = xc - k;
+    if f > 0.5 {
+        f -= 1.0;
+        k += 1;
+    } else if f < -0.5 {
+        f += 1.0;
+        k -= 1;
+    }
+    let y = f * 0.6931471805599453;
+    var p: f64 = 1.0 / 5040.0;
+    p = p * y + (1.0 / 720.0);
+    p = p * y + (1.0 / 120.0);
+    p = p * y + (1.0 / 24.0);
+    p = p * y + (1.0 / 6.0);
+    p = p * y + 0.5;
+    p = p * y + 1.0;
+    var res = p * y + 1.0;
+    var rem_k = if k >= 0 { k } else { -k };
+    var base: f64 = if k >= 0 { 2.0 } else { 0.5 };
+    while rem_k > 0 {
+        if (rem_k & 1) != 0 { res *= base; }
+        base *= base;
+        rem_k >>= 1;
+    }
+    return res;
+}
+
+inline fn hdr_pow(base: f64, exp: f64) -> f64 {
+    guard base > 0.0 else { return 0.0; }
+    return hdr_exp2(hdr_log2(base) * exp);
+}
+
+fn hdr_pq_eotf_sdr(v: f64) -> f32 {
+    guard v > 0.0 else { return 0.0; }
+    let vp = hdr_pow(v, 1.0 / 78.84375);
+    let num = vp - 0.8359375;
+    guard num > 0.0 else { return 0.0; }
+    let den = 18.8515625 - 18.6875 * vp;
+    guard den > 1e-12 else { return 0.0; }
+    let lin = hdr_pow(num / den, 1.0 / 0.1593017578125);
+    return (lin * (10000.0 / 203.0)) as f32;
+}
+
+fn hdr_hlg_eotf_sdr(v: f64) -> f32 {
+    guard v > 0.0 else { return 0.0; }
+    var e: f64 = 0.0;
+    if v <= 0.5 {
+        e = (v * v) / 3.0;
+    } else {
+        let a: f64 = 0.17883277;
+        let b: f64 = 0.28466892;
+        let c: f64 = 0.55991073;
+        e = (hdr_exp2(((v - c) / a) * 1.4426950408889634) + b) / 12.0;
+    }
+    guard e > 0.0 else { return 0.0; }
+    return (hdr_pow(e, 1.2) * (1000.0 / 203.0)) as f32;
+}
+
+fn hdr_init_eotf_lut(lut: f32[:], is_hlg: bool) {
+    guard lut.len >= 1024 else { return; }
+    for i in 1024 {
+        let v: f64 = i / 1023.0;
+        lut[i] = if is_hlg { hdr_hlg_eotf_sdr(v) } else { hdr_pq_eotf_sdr(v) };
+    }
+}
+
+fn hdr_init_srgb_lut(lut: u8[:]) {
+    guard lut.len >= 4096 else { return; }
+    for i in 4096 {
+        let x: f64 = i / 4095.0;
+        let s: f64 = if x <= 0.0031308 {
+            12.92 * x
+        } else {
+            1.055 * hdr_pow(x, 1.0 / 2.4) - 0.055
+        };
+        lut[i] = clamp_u8((s * 255.0 + 0.5) as! i32);
+    }
+}
+
+inline fn hdr_scale_coeff_1023(v: i32) -> i32 {
+    return (v * 1023 + 510) / 1020;
+}
+
+fn hdr_yuv_coeffs(cs: ColorSpace, range: ColorRange, is_10: bool) -> YuvCoeffs {
+    if is_10 && range == ColorRange.Full { return yuv_coeffs_full(cs); }
+    let base = yuv_coeffs(cs, range);
+    return YuvCoeffs {
+        y_off: if is_10 && range == ColorRange.Limited { 64 } else { base.y_off },
+        cy:    hdr_scale_coeff_1023(base.cy),
+        rv:    hdr_scale_coeff_1023(base.rv),
+        gu:    hdr_scale_coeff_1023(base.gu),
+        gv:    hdr_scale_coeff_1023(base.gv),
+        bu:    hdr_scale_coeff_1023(base.bu),
+    };
+}
+
+inline fn hdr_srgb_u8(srgb_lut: const u8[:], x: f32) -> u8 {
+    guard srgb_lut.len >= 4096 else { return 0; }
+    if x <= 0.0 { return 0; }
+    if x >= 1.0 { return 255; }
+    let idx = ((x * 4095.0 + 0.5) as! i64) & 4095;
+    return srgb_lut[idx];
+}
+
+fn hdr_tonemap_rgb10(
+    r_i:      i32,
+    g_i:      i32,
+    b_i:      i32,
+    eotf_lut: const f32[:],
+    srgb_lut: const u8[:],
+    use_2020: bool,
+    inv_lw2:  f32,
+) -> u8, u8, u8 {
+    guard eotf_lut.len >= 1024 && srgb_lut.len >= 4096 else { return 0, 0, 0; }
+    let ri = (clamp(r_i, 0, 1023) as! i64) & 1023;
+    let gi = (clamp(g_i, 0, 1023) as! i64) & 1023;
+    let bi = (clamp(b_i, 0, 1023) as! i64) & 1023;
+    var r = eotf_lut[ri];
+    var g = eotf_lut[gi];
+    var b = eotf_lut[bi];
+    if use_2020 {
+        let r7: f32 = 1.6604910 * r - 0.5876411 * g - 0.0728499 * b;
+        let g7: f32 = -0.1245505 * r + 1.1328999 * g - 0.0083494 * b;
+        let b7: f32 = -0.0181508 * r - 0.1005789 * g + 1.1187297 * b;
+        r = if r7 > 0.0 { r7 } else { 0.0 };
+        g = if g7 > 0.0 { g7 } else { 0.0 };
+        b = if b7 > 0.0 { b7 } else { 0.0 };
+    }
+    let lum:   f32 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let scale: f32 = (1.0 + lum * inv_lw2) / (1.0 + lum);
+    return hdr_srgb_u8(srgb_lut, r * scale),
+        hdr_srgb_u8(srgb_lut, g * scale),
+        hdr_srgb_u8(srgb_lut, b * scale);
+}
+
+inline fn hdr_write_pixel(
+    dst_row:  u8[:],
+    d:        i64,
+    r_i:      i32,
+    g_i:      i32,
+    b_i:      i32,
+    p:        HdrParams,
+    eotf_lut: const f32[:],
+    srgb_lut: const u8[:],
+) {
+    guard d >= 0 && d + 4 <= dst_row.len else { return; }
+    let r, g, b = hdr_tonemap_rgb10(r_i, g_i, b_i, eotf_lut, srgb_lut, p.use_2020, p.inv_lw2);
+    if p.is_bgra {
+        write_px4_raw(dst_row, d, b, g, r);
+    } else {
+        write_px4_raw(dst_row, d, r, g, b);
+    }
+}
+
+inline fn hdr_write_yuv_sample(
+    dst_row:  u8[:],
+    d:        i64,
+    y_v:      i32,
+    u_v:      i32,
+    v_v:      i32,
+    c_mid:    i32,
+    round:    i32,
+    shift:    u32,
+    p:        HdrParams,
+    eotf_lut: const f32[:],
+    srgb_lut: const u8[:],
+) {
+    let yy = (y_v - p.c.y_off) * p.c.cy + round;
+    let du = u_v - c_mid;
+    let dv = v_v - c_mid;
+    let r_i = (yy + p.c.rv * dv) >> shift;
+    let g_i = (yy - p.c.gu * du - p.c.gv * dv) >> shift;
+    let b_i = (yy + p.c.bu * du) >> shift;
+    hdr_write_pixel(dst_row, d, r_i, g_i, b_i, p, eotf_lut, srgb_lut);
+}
+
+fn hdr_convert_gray_row(
+    y_row:    const u8[:],
+    dst_row:  u8[:],
+    width:    i64,
+    p:        HdrParams,
+    eotf_lut: const f32[:],
+    srgb_lut: const u8[:],
+) {
+    let pb: i64 = if p.is_10 { 2 } else { 1 };
+    guard width > 0 && y_row.len >= width * pb && dst_row.len >= width * 4 else { return; }
+    guard eotf_lut.len >= 1024 && srgb_lut.len >= 4096 else { return; }
+    let c = p.c;
+    let round: i32 = if p.is_10 { 8192 } else { 2048 };
+    let shift: u32 = if p.is_10 { 14 } else { 12 };
+    for x in width {
+        let y_v = if p.is_10 { read_u10_le(y_row, x * 2) } else { y_row[x] as! i32 };
+        let luma_i = ((y_v - c.y_off) * c.cy + round) >> shift;
+        hdr_write_pixel(dst_row, x * 4, luma_i, luma_i, luma_i, p, eotf_lut, srgb_lut);
+    }
+}
+
+fn hdr_convert_yuv_row8(
+    y_row:    const u8[:],
+    u_row:    const u8[:],
+    v_row:    const u8[:],
+    dst_row:  u8[:],
+    width:    i64,
+    cw:       i64,
+    c_shift:  i64,
+    p:        HdrParams,
+    eotf_lut: const f32[:],
+    srgb_lut: const u8[:],
+) {
+    guard width > 0 && cw > 0 && dst_row.len >= width * 4 else { return; }
+    guard y_row.len >= width && u_row.len >= cw && v_row.len >= cw else { return; }
+    guard eotf_lut.len >= 1024 && srgb_lut.len >= 4096 else { return; }
+    for x in width {
+        let cx = min(x >> c_shift, cw - 1);
+        let y_v: i32 = y_row[x];
+        let u_v: i32 = u_row[cx];
+        let v_v: i32 = v_row[cx];
+        hdr_write_yuv_sample(dst_row, x * 4, y_v, u_v, v_v, 128, 2048, 12, p, eotf_lut, srgb_lut);
+    }
+}
+
+fn hdr_convert_yuv_row10(
+    y_row:    const u8[:],
+    u_row:    const u8[:],
+    v_row:    const u8[:],
+    dst_row:  u8[:],
+    width:    i64,
+    cw:       i64,
+    c_shift:  i64,
+    p:        HdrParams,
+    eotf_lut: const f32[:],
+    srgb_lut: const u8[:],
+) {
+    guard width > 0 && cw > 0 && dst_row.len >= width * 4 else { return; }
+    guard y_row.len >= width * 2 && u_row.len >= cw * 2 && v_row.len >= cw * 2 else { return; }
+    guard eotf_lut.len >= 1024 && srgb_lut.len >= 4096 else { return; }
+    for x in width {
+        let cx = min(x >> c_shift, cw - 1);
+        let y_v = read_u10_le(y_row, x * 2);
+        let u_v = read_u10_le(u_row, cx * 2);
+        let v_v = read_u10_le(v_row, cx * 2);
+        hdr_write_yuv_sample(dst_row, x * 4, y_v, u_v, v_v, 512, 8192, 14, p, eotf_lut, srgb_lut);
+    }
+}
+
+fn hdr_convert_gray_rows(
+    f:        const VideoFrame&,
+    out_buf:  u8[:],
+    stride:   i64,
+    p:        HdrParams,
+    eotf_lut: const f32[:],
+    srgb_lut: const u8[:],
+) -> VideoError {
+    let pb: i64 = if p.is_10 { 2 } else { 1 };
+    let row_bytes = f.width * 4;
+    let y_row_bytes = f.width * pb;
+    for row in f.height {
+        let dst_off = row * stride;
+        let y_off = row * f.y_stride;
+        guard dst_off >= 0 && dst_off + row_bytes <= out_buf.len else { return VideoError.InvalidDimensions; }
+        guard y_off >= 0 && y_off + y_row_bytes <= f.y_data.len else { return VideoError.InvalidDimensions; }
+        hdr_convert_gray_row(
+            f.y_data[y_off..y_off + y_row_bytes], out_buf[dst_off..dst_off + row_bytes],
+            f.width, p, eotf_lut, srgb_lut,
+        );
+    }
+    return VideoError.Ok;
+}
+
+fn hdr_convert_yuv_row_at(
+    f:            const VideoFrame&,
+    row:          i64,
+    dst_row:      u8[:],
+    y_row_bytes:  i64,
+    uv_row_bytes: i64,
+    cw:           i64,
+    c_shift:      i64,
+    is_420:       bool,
+    p:            HdrParams,
+    eotf_lut:     const f32[:],
+    srgb_lut:     const u8[:],
+) -> bool {
+    let uv_row = if is_420 { row >> 1 } else { row };
+    let y_off = row * f.y_stride;
+    let uv_off = uv_row * f.uv_stride;
+    guard y_off >= 0 && y_off + y_row_bytes <= f.y_data.len else { return false; }
+    guard uv_off >= 0 && uv_off + uv_row_bytes <= f.u_data.len && uv_off + uv_row_bytes <= f.v_data.len else {
+        return false;
+    }
+    if p.is_10 {
+        hdr_convert_yuv_row10(
+            f.y_data[y_off..y_off + y_row_bytes], f.u_data[uv_off..uv_off + uv_row_bytes],
+            f.v_data[uv_off..uv_off + uv_row_bytes], dst_row, f.width, cw, c_shift, p, eotf_lut, srgb_lut,
+        );
+    } else {
+        hdr_convert_yuv_row8(
+            f.y_data[y_off..y_off + y_row_bytes], f.u_data[uv_off..uv_off + uv_row_bytes],
+            f.v_data[uv_off..uv_off + uv_row_bytes], dst_row, f.width, cw, c_shift, p, eotf_lut, srgb_lut,
+        );
+    }
+    return true;
+}
+
+fn hdr_convert_yuv_rows(
+    f:        const VideoFrame&,
+    out_buf:  u8[:],
+    stride:   i64,
+    p:        HdrParams,
+    eotf_lut: const f32[:],
+    srgb_lut: const u8[:],
+) -> VideoError {
+    guard f.chroma_width > 0 else { return VideoError.InvalidDimensions; }
+    let pb: i64 = if p.is_10 { 2 } else { 1 };
+    let row_bytes = f.width * 4;
+    let y_row_bytes = f.width * pb;
+    let uv_row_bytes = f.chroma_width * pb;
+    let cw = if p.is_444 { f.width } else { (f.width + 1) >> 1 };
+    let c_shift: i64 = if p.is_444 { 0 } else { 1 };
+    let is_420 = is_420_format(f.format);
+    for row in f.height {
+        let dst_off = row * stride;
+        guard dst_off >= 0 && dst_off + row_bytes <= out_buf.len else { return VideoError.InvalidDimensions; }
+        if !hdr_convert_yuv_row_at(
+            f, row, out_buf[dst_off..dst_off + row_bytes], y_row_bytes, uv_row_bytes,
+            cw, c_shift, is_420, p, eotf_lut, srgb_lut,
+        ) {
+            return VideoError.InvalidDimensions;
+        }
+    }
+    return VideoError.Ok;
+}
+
+fn convert_hdr_frame(
+    f:       const VideoFrame&,
+    out_buf: u8[:],
+    stride:  i64,
+    is_bgra: bool,
+) -> VideoError {
+    guard f.width > 0 && f.height > 0 else { return VideoError.InvalidDimensions; }
+    let is_hlg = f.transfer_chars == 18;
+    var eotf_lut: f32[1024] = [0.0; 1024];
+    var srgb_lut: u8[4096]  = [0; 4096];
+    hdr_init_eotf_lut(eotf_lut[..], is_hlg);
+    hdr_init_srgb_lut(srgb_lut[..]);
+
+    let l_white: f32 = if is_hlg { 1000.0 / 203.0 } else { 10000.0 / 203.0 };
+    let is_10 = is_10bit_format(f.format);
+    let p = HdrParams {
+        c:        hdr_yuv_coeffs(f.color_space, f.color_range, is_10),
+        inv_lw2:  1.0 / (l_white * l_white),
+        use_2020: f.color_primaries == 9,
+        is_444:   is_444_format(f.format),
+        is_10:    is_10,
+        is_bgra:  is_bgra,
+    };
+    if is_gray_format(f.format) {
+        return hdr_convert_gray_rows(f, out_buf, stride, p, eotf_lut[..], srgb_lut[..]);
+    }
+    return hdr_convert_yuv_rows(f, out_buf, stride, p, eotf_lut[..], srgb_lut[..]);
+}
+
+// Converts planar `VideoFrame` pixels into packed 32-bit `RGBA8` or `BGRA8`.
+// `out_stride` must be `>= f.width * 4` (or `0` to default to `f.width * 4`).
 fn to_rgba8(
     f:          const VideoFrame&,
     out_buf:    u8[:],
@@ -1127,8 +1525,12 @@ fn to_rgba8(
         return VideoError.BufferTooSmall;
     }
 
-    let coeffs = yuv_coeffs_for_format(f.format, f.color_space, f.color_range);
     let is_bgra = order == RgbaOrder.Bgra;
+    if (f.transfer_chars == 16 || f.transfer_chars == 18) && f.format != PixelFormat.Rgba8 {
+        return convert_hdr_frame(f, out_buf, stride, is_bgra);
+    }
+
+    let coeffs = yuv_coeffs_for_format(f.format, f.color_space, f.color_range);
     match f.format {
         Rgba8 => { return copy_rgba8_frame(f, out_buf, stride, is_bgra); },
         Gray8 => { return convert_gray_frame(f, out_buf, stride, coeffs, false); },

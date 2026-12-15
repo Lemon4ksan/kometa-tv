@@ -62,6 +62,8 @@ struct H264Sps {
     width:                 i64,
     height:                i64,
     full_range:            bool,
+    color_primaries:       i32 = 2,
+    transfer_chars:        i32 = 2,
     matrix_coeffs:         i32,
     num_reorder_frames:    i32,
     has_scaling_matrix:    bool,
@@ -179,6 +181,8 @@ fn h264_empty_sps() -> H264Sps {
         width:                 0,
         height:                0,
         full_range:            false,
+        color_primaries:       2,
+        transfer_chars:        2,
         matrix_coeffs:         5,
         num_reorder_frames:    -1,
         has_scaling_matrix:    false,
@@ -450,8 +454,8 @@ fn h264_parse_sps_vui(br: H264BitReader&, rbsp: const u8[:], sps: H264Sps&) {
         let _vf = h264_br_read_bits(br, rbsp, 3);
         sps.full_range = h264_br_read_bit(br, rbsp) != 0;
         if h264_br_read_bit(br, rbsp) != 0 {
-            let _cp = h264_br_read_bits(br, rbsp, 8);
-            let _tc = h264_br_read_bits(br, rbsp, 8);
+            sps.color_primaries = h264_br_read_bits(br, rbsp, 8) as! i32;
+            sps.transfer_chars = h264_br_read_bits(br, rbsp, 8) as! i32;
             sps.matrix_coeffs = h264_br_read_bits(br, rbsp, 8) as! i32;
         }
     }

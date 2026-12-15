@@ -129,13 +129,19 @@ fn h264_dispatch_slice(
     var slice_mbs: i64 = 0;
     var slice_ok = false;
     if sh.slice_type == H264_SLICE_B {
-        if !pps.entropy_coding_mode { return false; }
         h264_prepare_mv_l1_grid(dec, sps.mb_width * sps.mb_height * 16);
         dec.has_b_slice = true;
-        slice_ok = h264_decode_cabac_b_slice(
-            dec.cabac, ctx, dpb, br, dec.rbsp[..], pps, sh, dec.frame_poc, sps.direct_8x8_inf,
-            dec.slice_id, dec.mv_l1_grid[..], slice_mbs,
-        );
+        if pps.entropy_coding_mode {
+            slice_ok = h264_decode_cabac_b_slice(
+                dec.cabac, ctx, dpb, br, dec.rbsp[..], pps, sh, dec.frame_poc, sps.direct_8x8_inf,
+                dec.slice_id, dec.mv_l1_grid[..], slice_mbs,
+            );
+        } else {
+            slice_ok = h264_decode_cavlc_b_slice(
+                ctx, dpb, br, dec.rbsp[..], pps, sh, dec.frame_poc, sps.direct_8x8_inf,
+                dec.slice_id, dec.mv_l1_grid[..], slice_mbs,
+            );
+        }
     } else if pps.entropy_coding_mode {
         slice_ok = h264_decode_cabac_ip_slice(
             dec.cabac, ctx, dpb, br, dec.rbsp[..], pps, sh, dec.slice_id, slice_mbs,
@@ -174,9 +180,6 @@ fn h264_decode_slice_nal(
     let sps = dec.sps_tbl[sid];
     h264_resolve_pps_scaling(pps_ref, sps);
     let pps = pps_ref;
-    if sh.slice_type == H264_SLICE_B && !pps.entropy_coding_mode {
-        return h264_fail_slice(dec, VideoError.UnsupportedFormat);
-    }
 
     if !dec.in_frame {
         let berr = h264_begin_picture(dec, dpb, ctx, sps, sh);
@@ -302,6 +305,8 @@ fn h264_export_dpb_slot(dpb: H264Dpb&, slot: i32, out: VideoFrame&) -> VideoErro
         h264_dpb_slot_v(dpb, slot), uv_off,
     );
     if !ok(err) { return err; }
+    out.color_primaries = sl.color_primaries;
+    out.transfer_chars = sl.transfer_chars;
     h264_dpb_mark_output_done(dpb, slot);
     return VideoError.Ok;
 }

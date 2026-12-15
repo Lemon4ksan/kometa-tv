@@ -37,6 +37,7 @@ import codec.h264_cabac_ctx;
 import codec.h264_cabac_res;
 import codec.h264_cabac_mb;
 import codec.h264_cabac_b;
+import codec.h264_cavlc_b;
 import codec.h264;
 import codec.vp9_tables;
 import codec.vp9_scan;

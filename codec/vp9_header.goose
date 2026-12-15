@@ -109,6 +109,7 @@ struct Vp9SegHdr {
 
 struct Vp9FrameHeader {
     profile:                 i32              = 0,
+    bit_depth:               i32              = 8,
     show_existing_frame:     bool             = false,
     frame_to_show_idx:       i32              = -1,
     frame_type:              i32              = 0,
@@ -172,17 +173,23 @@ fn vp9_read_sync_code(rb: Vp9RawBitReader&, src: const u8[:]) -> bool {
 }
 
 fn vp9_read_bitdepth_color(hdr: Vp9FrameHeader&, rb: Vp9RawBitReader&, src: const u8[:]) -> bool {
-    guard hdr.profile < 2 else { return false; }
+    guard hdr.profile >= 0 && hdr.profile <= 3 else { return false; }
+    if hdr.profile >= 2 {
+        if vp9_rb_read_bit(rb, src) != 0 { return false; }
+        hdr.bit_depth = 10;
+    } else {
+        hdr.bit_depth = 8;
+    }
     hdr.color_space = vp9_rb_read_lit(rb, src, 3);
     if hdr.color_space == 7 {
         hdr.color_range = 1;
-        guard hdr.profile == 1 else { return false; }
+        guard hdr.profile == 1 || hdr.profile == 3 else { return false; }
         hdr.subsampling_x = 0;
         hdr.subsampling_y = 0;
         return vp9_rb_read_bit(rb, src) == 0 && !rb.error;
     }
     hdr.color_range = vp9_rb_read_bit(rb, src);
-    if hdr.profile != 1 {
+    if hdr.profile != 1 && hdr.profile != 3 {
         hdr.subsampling_x = 1;
         hdr.subsampling_y = 1;
         return !rb.error;
@@ -280,16 +287,28 @@ fn vp9_read_seg_data(seg: Vp9SegHdr&, rb: Vp9RawBitReader&, src: const u8[:]) {
 
 fn vp9_build_seg_dequant(hdr: Vp9FrameHeader&) {
     let seg_count: i64 = if hdr.seg.enabled { 8 } else { 1 };
+    let is_10 = hdr.bit_depth == 10;
     for seg_id in seg_count {
         var q = hdr.base_qindex;
         if hdr.seg.enabled && (hdr.seg.feature_mask[seg_id] & 1) != 0 {
             let alt = hdr.seg.feature_data[seg_id * 4];
             q = iclip(if hdr.seg.abs_delta { alt } else { hdr.base_qindex + alt }, 0, 255);
         }
-        hdr.y_dequant[seg_id * 2] = VP9_DC_QLOOKUP[iclip(q + hdr.y_dc_delta_q, 0, 255)];
-        hdr.y_dequant[seg_id * 2 + 1] = VP9_AC_QLOOKUP[iclip(q, 0, 255)];
-        hdr.uv_dequant[seg_id * 2] = VP9_DC_QLOOKUP[iclip(q + hdr.uv_dc_delta_q, 0, 255)];
-        hdr.uv_dequant[seg_id * 2 + 1] = VP9_AC_QLOOKUP[iclip(q + hdr.uv_ac_delta_q, 0, 255)];
+        let y_dc_idx = iclip(q + hdr.y_dc_delta_q, 0, 255);
+        let y_ac_idx = iclip(q, 0, 255);
+        let uv_dc_idx = iclip(q + hdr.uv_dc_delta_q, 0, 255);
+        let uv_ac_idx = iclip(q + hdr.uv_ac_delta_q, 0, 255);
+        if is_10 {
+            hdr.y_dequant[seg_id * 2] = VP9_DC_QLOOKUP_10[y_dc_idx];
+            hdr.y_dequant[seg_id * 2 + 1] = VP9_AC_QLOOKUP_10[y_ac_idx];
+            hdr.uv_dequant[seg_id * 2] = VP9_DC_QLOOKUP_10[uv_dc_idx];
+            hdr.uv_dequant[seg_id * 2 + 1] = VP9_AC_QLOOKUP_10[uv_ac_idx];
+        } else {
+            hdr.y_dequant[seg_id * 2] = VP9_DC_QLOOKUP[y_dc_idx];
+            hdr.y_dequant[seg_id * 2 + 1] = VP9_AC_QLOOKUP[y_ac_idx];
+            hdr.uv_dequant[seg_id * 2] = VP9_DC_QLOOKUP[uv_dc_idx];
+            hdr.uv_dequant[seg_id * 2 + 1] = VP9_AC_QLOOKUP[uv_ac_idx];
+        }
     }
 }
 
@@ -387,6 +406,7 @@ fn vp9_parse_inter_refs_and_size(
         }
     }
     if !found { vp9_read_frame_dims(hdr, rb, src); }
+    hdr.bit_depth = if hdr.profile >= 2 { 10 } else { 8 };
     if !vp9_validate_inter_refs(hdr, slot_w, slot_h, slot_ssx, slot_ssy) { return false; }
     vp9_read_render_dims(hdr, rb, src);
     hdr.allow_high_precision_mv = vp9_rb_read_bit(rb, src) != 0;
@@ -408,6 +428,7 @@ fn vp9_parse_intra_only_hdr(
     if hdr.profile > 0 {
         if !vp9_read_bitdepth_color(hdr, rb, src) { return false; }
     } else {
+        hdr.bit_depth = 8;
         hdr.color_space = 1;
         hdr.color_range = 0;
         hdr.subsampling_x = 1;
@@ -446,7 +467,7 @@ fn vp9_parse_uncomp_prefix(
     if vp9_rb_read_lit(rb, src, 2) != 2 { return false; }
     var prof = vp9_rb_read_bit(rb, src) | (vp9_rb_read_bit(rb, src) << 1);
     if prof > 2 { prof += vp9_rb_read_bit(rb, src); }
-    if prof >= 2 || rb.error { return false; }
+    if prof > 3 || rb.error { return false; }
     hdr.profile = prof;
     hdr.show_existing_frame = vp9_rb_read_bit(rb, src) != 0;
     if !hdr.show_existing_frame { return true; }

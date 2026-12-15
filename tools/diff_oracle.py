@@ -203,7 +203,19 @@ CASES: list[OracleCase] = [
         width=128,
         height=96,
         frames=16,
-        extra_args=["-profile:v", "main", "-coder", "0", "-bf", "0", "-weightp", "2", "-refs", "3", "-crf", "22"],
+        extra_args=[
+            "-profile:v", "main", "-coder", "0", "-bf", "0", "-weightp", "2", "-refs", "3", "-crf", "22",
+        ],
+    ),
+    OracleCase(
+        name="h264_main_cavlc_b_mp4",
+        fmt="mp4",
+        codec="libx264",
+        lavfi_src="life=s=160x120:rate=25:mold=10",
+        width=160,
+        height=120,
+        frames=18,
+        extra_args=["-profile:v", "main", "-coder", "0", "-bf", "2", "-refs", "3", "-crf", "20"],
     ),
     OracleCase(
         name="h264_main_b_default_mp4",
@@ -398,6 +410,17 @@ CASES: list[OracleCase] = [
         frames=10,
         extra_args=["-profile:v", "1", "-b:v", "160k"],
         pix_fmt="yuv444p",
+    ),
+    OracleCase(
+        name="vp9_ivf_profile2_10bit",
+        fmt="ivf",
+        codec="libvpx-vp9",
+        lavfi_src="testsrc2=s=162x122:rate=25",
+        width=162,
+        height=122,
+        frames=10,
+        extra_args=["-profile:v", "2", "-g", "5", "-crf", "26", "-b:v", "0"],
+        pix_fmt="yuv420p10le",
     ),
     OracleCase(
         name="av1_ivf_317x193_life",
