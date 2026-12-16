@@ -6084,6 +6084,7 @@ static inline void av1_mt_wake_waiters(ktv_av1_mt_ctx *c, int32_t phase) {
 }
 
 static inline void av1_mt_wait_barrier_ge(ktv_av1_mt_ctx *c, int32_t phase, int32_t bar_idx, int32_t target) {
+    (void)phase;
     for (int32_t spin = 0; spin < 2048; spin++) {
         if (__atomic_load_n(&c->pf_bar_count[bar_idx], __ATOMIC_ACQUIRE) >= target) return;
 #if defined(__x86_64__) || defined(__i386__)
