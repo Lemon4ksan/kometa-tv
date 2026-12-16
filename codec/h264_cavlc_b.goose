@@ -55,7 +55,9 @@ fn h264_cavlc_b_read_one_list_mv(
     let slot: i64 = if is_l1 { dpb.l1_list[ri] } else { dpb.l0_list[ri] };
     guard slot >= 0 && slot < 17 else { return false; }
 
-    let pmx, pmy = h264_b_predict_mv(ctx, dst_grid, gx, gy, bw, ref_i, part_tag, slice_id);
+    var pmx: i16 = 0;
+    var pmy: i16 = 0;
+    h264_b_predict_mv_xy(ctx, dst_grid, gx, gy, bw, ref_i, part_tag, slice_id, pmx, pmy);
     out_mv = H264Mv {
         x:       (pmx + (mvd_x as! i16)),
         y:       (pmy + (mvd_y as! i16)),
@@ -86,7 +88,10 @@ fn h264_cavlc_b_read_split_mvds(
     let list_bit: i32 = if is_l1 { 2 } else { 1 };
     guard n_parts >= 0 && n_parts <= masks.len && n_parts <= refs.len && n_parts <= out_mvs.len else { return false; }
     for p in n_parts {
-        let gx, gy, tag = h264_b_part_coords(mb_x, mb_y, bw, bh, p);
+        var gx:  i64 = 0;
+        var gy:  i64 = 0;
+        var tag: i32 = 0;
+        h264_b_part_coords_out(mb_x, mb_y, bw, bh, p, gx, gy, tag);
         if (masks[p] & list_bit) != 0 {
             var mv = H264Mv {};
             if !h264_cavlc_b_read_one_list_mv(
@@ -118,7 +123,11 @@ fn h264_cavlc_decode_b_16_or_split(
     mv_l1:    H264Mv[:],
 ) -> bool {
     guard mt >= 1 && mt <= 21 else { return false; }
-    let n_parts, bw, bh = h264_b_split_geom(mt);
+    var n_parts: i64 = 1;
+    var bw:      i64 = 4;
+    var bh:      i64 = 4;
+    h264_b_split_geom_out(mt, n_parts, bw, bh);
+    guard n_parts >= 1 && n_parts <= 2 else { return false; }
     let masks: i32[2] = [H264_B_PART0_MASK[mt], H264_B_PART1_MASK[mt]];
 
     var r0: i8[2] = [-1; 2];
@@ -144,7 +153,10 @@ fn h264_cavlc_decode_b_16_or_split(
     }
 
     for p in n_parts {
-        let gx, gy, _tag = h264_b_part_coords(mb_x, mb_y, bw, bh, p);
+        var gx:  i64 = 0;
+        var gy:  i64 = 0;
+        var tag: i32 = 0;
+        h264_b_part_coords_out(mb_x, mb_y, bw, bh, p, gx, gy, tag);
         let u0 = (masks[p] & 1) != 0;
         let u1 = (masks[p] & 2) != 0;
         if !h264_apply_mv_pair_rect(ctx, dpb, pps, sh, cur_poc, gx, gy, bw, bh, mv0[p], u0, mv1[p], u1, mv_l1, true) {
@@ -217,7 +229,9 @@ fn h264_cavlc_b_read_sub_mvds(
 ) -> bool {
     guard sb >= 0 && sb < 4 && n_sub >= 0 && n_sub <= 4 && out_mvs.len >= 16 else { return false; }
     for sp in n_sub {
-        let gx, gy = h264_b_sub_part_xy(mb_x, mb_y, sb, bw, bh, sp);
+        var gx: i64 = 0;
+        var gy: i64 = 0;
+        h264_b_sub_part_xy_out(mb_x, mb_y, sb, bw, bh, sp, gx, gy);
         var mv = H264Mv {};
         if !h264_cavlc_b_read_one_list_mv(
             br, ctx, dpb, rbsp, gx, gy, bw, bh, ref_i, H264_PART_OTHER, slice_id, is_l1, dst_grid, mv,
@@ -248,8 +262,11 @@ fn h264_cavlc_b_read_8x8_mvds(
     for sb in 4 {
         let st = sub_types[sb];
         if st == 0 { continue; }
-        let ok, mask, bw, bh, n_sub = h264_b_sub_geom(st);
-        if !ok { return false; }
+        var mask:  i32 = 0;
+        var bw:    i64 = 1;
+        var bh:    i64 = 1;
+        var n_sub: i64 = 0;
+        if !h264_b_sub_geom_out(st, mask, bw, bh, n_sub) { return false; }
         let gx0 = mb_x * 4 + (sb & 1) * 2;
         let gy0 = mb_y * 4 + (sb >> 1) * 2;
         if (mask & list_bit) == 0 {
@@ -334,11 +351,13 @@ fn h264_cavlc_b_skip_mb(
 ) -> bool {
     let mb_idx = mb_y * ctx.mb_w + mb_x;
     if !h264_cavlc_b_set_mb_flags(ctx, mb_idx, slice_id, true) { return false; }
-    if !h264_b_direct_mb(ctx, dpb, pps, sh, cur_poc, mb_x, mb_y, slice_id, direct_8x8_inf, mv_l1) {
+    var mv_uniform = false;
+    if !h264_b_direct_mb_ex(ctx, dpb, pps, sh, cur_poc, mb_x, mb_y, slice_id, direct_8x8_inf, mv_l1, mv_uniform) {
         return false;
     }
     h264_clear_mb_nz_ipcm(ctx, mb_x, mb_y, 0);
     h264_set_mb_meta(ctx, mb_x, mb_y, slice_id, false, false, qp_y, 0, pps, sh);
+    if mv_uniform { h264_mark_mb_mv_uniform(ctx, mb_x, mb_y); }
     return true;
 }
 
@@ -363,17 +382,21 @@ fn h264_cavlc_decode_b_inter_mb(
     if !h264_cavlc_b_set_mb_flags(ctx, mb_idx, slice_id, false) { return false; }
 
     var no_sub_8x8 = true;
+    var mv_uniform = false;
     var mc_ok = false;
     if mt == 0 {
         no_sub_8x8 = direct_8x8_inf;
-        mc_ok = h264_b_direct_mb(ctx, dpb, pps, sh, cur_poc, mb_x, mb_y, slice_id, direct_8x8_inf, mv_l1);
+        mc_ok = h264_b_direct_mb_ex(ctx, dpb, pps, sh, cur_poc, mb_x, mb_y, slice_id, direct_8x8_inf, mv_l1, mv_uniform);
     } else if mt <= 21 {
+        mv_uniform = mt <= 3;
         mc_ok = h264_cavlc_decode_b_16_or_split(br, ctx, dpb, rbsp, pps, sh, cur_poc, mb_x, mb_y, mt, slice_id, mv_l1);
     } else {
         mc_ok = h264_cavlc_decode_b_8x8(br, ctx, dpb, rbsp, pps, sh, cur_poc, direct_8x8_inf, mb_x, mb_y, slice_id, mv_l1, no_sub_8x8);
     }
     if !mc_ok { return false; }
-    return h264_decode_p_residual(ctx, br, rbsp, pps, sh, mb_x, mb_y, slice_id, no_sub_8x8, qp_y);
+    if !h264_decode_p_residual(ctx, br, rbsp, pps, sh, mb_x, mb_y, slice_id, no_sub_8x8, qp_y) { return false; }
+    if mv_uniform { h264_mark_mb_mv_uniform(ctx, mb_x, mb_y); }
+    return true;
 }
 
 fn h264_cavlc_decode_coded_b(

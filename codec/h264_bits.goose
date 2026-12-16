@@ -59,9 +59,13 @@ fn h264_br_align(br: H264BitReader&) {
     if rem != 0 { br.bit_pos += 8 - rem; }
 }
 
-fn h264_br_read_bit(br: H264BitReader&, rbsp: const u8[:]) -> u32 {
+checkfree fn h264_br_read_bit(br: H264BitReader&, rbsp: const u8[:]) -> u32 {
+    if br.bit_pos < 0 {
+        br.overread = true;
+        return 0;
+    }
     let byte_i = br.bit_pos >> 3;
-    if br.bit_pos < 0 || byte_i >= rbsp.len {
+    if byte_i < 0 || byte_i >= rbsp.len {
         br.overread = true;
         return 0;
     }
@@ -157,8 +161,9 @@ fn h264_next_annexb_nal(src: const u8[:], pos: i64&) -> i64, i64, bool {
     var end = next_sc;
     if next_sc < src.len {
         for _ in start..next_sc {
-            if src[end - 1] != 0 { break; }
-            end -= 1;
+            let p_idx = end - 1;
+            if p_idx < 0 || p_idx >= src.len || src[p_idx] != 0 { break; }
+            end = p_idx;
         }
     }
     pos = next_sc;
@@ -173,9 +178,14 @@ fn h264_next_avcc_nal(src: const u8[:], nal_len_size: i32, pos: i64&) -> i64, i6
         pos = src.len;
         return 0, 0, false;
     }
+    let tail = src[p..p + nls];
+    guard tail.len >= nls else {
+        pos = src.len;
+        return 0, 0, false;
+    }
     var sz: i64 = 0;
     for k in nls {
-        let b: i64 = src[p + k];
+        let b: i64 = tail[k];
         sz = (sz << 8) | b;
     }
     let start = p + nls;

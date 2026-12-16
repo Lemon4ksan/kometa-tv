@@ -32,7 +32,37 @@ fn h264_chroma_qp(qp_y: i32, offset: i32) -> i32 {
 // Inverse quantizes scan-order 4x4 levels into `dst_raster[0..16]` with raster `weight_scale[0..16]`.
 // Assumes flat `16` scaling when `weight_scale.len < 16`.
 // When `preserve_dc` is true, `dst_raster[0]` (already holding Hadamard DC) is kept intact.
-fn h264_dequant_4x4_ws(
+checkfree inline fn h264_dequant_4x4_scale_prod(prod: i64, qp_per: i32) -> i32 {
+    let scaled: i64 = if qp_per >= 4 {
+        prod << (qp_per - 4)
+    } else {
+        let half: i64 = 1 << (3 - qp_per);
+        (prod + half) >> (4 - qp_per)
+    };
+    return scaled as! i32;
+}
+
+checkfree inline fn h264_dequant_4x4_ws_step(
+    scan_levels:  const i16[:],
+    dst_raster:   i32[:],
+    weight_scale: const u8[:],
+    rem_base:     i64,
+    qp_per:       i32,
+    k:            i64,
+) {
+    guard k >= 0 && k < 16 && scan_levels.len >= 16 && dst_raster.len >= 16 else { return; }
+    guard rem_base >= 0 && rem_base + 3 <= H264_DEQUANT_4X4_NORM.len else { return; }
+    let rpos: i64 = H264_ZIGZAG_4X4[k];
+    guard rpos >= 0 && rpos < 16 else { return; }
+    let cat: i64 = H264_POS_PARITY_CAT[rpos];
+    guard cat >= 0 && cat < 3 else { return; }
+    let norm: i64 = H264_DEQUANT_4X4_NORM[rem_base + cat];
+    let ws:   i64 = if weight_scale.len >= 16 { weight_scale[rpos] } else { 16 };
+    let lvl:  i64 = scan_levels[k];
+    dst_raster[rpos] = h264_dequant_4x4_scale_prod(lvl * ws * norm, qp_per);
+}
+
+checkfree fn h264_dequant_4x4_ws(
     scan_levels:  const i16[:],
     dst_raster:   i32[:],
     qp:           i32,
@@ -42,21 +72,10 @@ fn h264_dequant_4x4_ws(
     guard scan_levels.len >= 16 && dst_raster.len >= 16 && qp >= 0 && qp <= 51 else { return; }
     let qp_per:   i32 = qp / 6;
     let rem_base: i64 = (qp % 6) * 3;
-    let start:    i64 = if preserve_dc { 1 } else { 0 };
+    guard rem_base >= 0 && rem_base + 3 <= H264_DEQUANT_4X4_NORM.len else { return; }
+    let start: i64 = if preserve_dc { 1 } else { 0 };
     for k in start..16 {
-        let rpos: i64 = H264_ZIGZAG_4X4[k];
-        let cat:  i64 = H264_POS_PARITY_CAT[rpos];
-        let norm: i64 = H264_DEQUANT_4X4_NORM[rem_base + cat];
-        let ws:   i64 = if weight_scale.len >= 16 { weight_scale[rpos] } else { 16 };
-        let lvl:  i64 = scan_levels[k];
-        let prod: i64 = lvl * ws * norm;
-        let scaled: i64 = if qp_per >= 4 {
-            prod << (qp_per - 4)
-        } else {
-            let half: i64 = 1 << (3 - qp_per);
-            (prod + half) >> (4 - qp_per)
-        };
-        dst_raster[rpos] = scaled as! i32;
+        h264_dequant_4x4_ws_step(scan_levels, dst_raster, weight_scale, rem_base, qp_per, k);
     }
 }
 
@@ -69,7 +88,7 @@ fn h264_dequant_4x4(scan_levels: const i16[:], dst_raster: i32[:], qp: i32, pres
 
 // Inverse quantizes scan-order 8x8 levels into `dst_raster[0..64]` (ITU-T Section 8.5.11.1).
 // Assumes flat `16` scaling when `weight_scale.len < 64`.
-fn h264_dequant_8x8(
+checkfree fn h264_dequant_8x8(
     scan_levels:  const i16[:],
     dst_raster:   i32[:],
     qp:           i32,
@@ -78,9 +97,12 @@ fn h264_dequant_8x8(
     guard scan_levels.len >= 64 && dst_raster.len >= 64 && qp >= 0 && qp <= 51 else { return; }
     let qp_per:   i32 = qp / 6;
     let rem_base: i64 = (qp % 6) * 6;
+    guard rem_base >= 0 && rem_base + 6 <= H264_DEQUANT_8X8_NORM.len else { return; }
     for k in 64 {
         let rpos: i64 = H264_ZIGZAG_8X8[k];
-        let cat:  i64 = H264_POS_PARITY_CAT_8X8[rpos];
+        guard rpos >= 0 && rpos < 64 else { return; }
+        let cat: i64 = H264_POS_PARITY_CAT_8X8[rpos];
+        guard cat >= 0 && cat < 6 else { return; }
         let norm: i64 = H264_DEQUANT_8X8_NORM[rem_base + cat];
         let ws:   i64 = if weight_scale.len >= 64 { weight_scale[rpos] } else { 16 };
         let lvl:  i64 = scan_levels[k];
@@ -110,6 +132,7 @@ fn h264_hadamard4x4_dc_ws(dc_scan: const i16[:], dst_dc: i32[:], qp_y: i32, ws0:
     var tmp: i32[16] = [0; 16];
     for k in 16 {
         let rpos: i64 = H264_ZIGZAG_4X4[k];
+        guard rpos >= 0 && rpos < 16 else { return; }
         tmp[rpos] = dc_scan[k];
     }
     var hor: i32[16] = [0; 16];
@@ -223,24 +246,32 @@ fn h264_idct4x4_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]
     h264_idct4x4_residuals(c, res[..]);
     for r in 4 {
         let ro = off + r * stride;
+        let re = ro + 4;
+        guard ro >= 0 && ro <= re && re <= plane.len else { return; }
+        let row = plane[ro..re];
         let rb = r * 4;
+        guard row.len >= 4 else { return; }
         for col in 4 {
-            let p: i32 = plane[ro + col];
-            plane[ro + col] = clamp_u8(p + res[rb + col]);
+            let p: i32 = row[col];
+            row[col] = clamp_u8(p + res[rb + col]);
         }
     }
 }
 
 // Fast path adding a single DC-only 4x4 residual `(dc + 32) >> 6` in-place.
-fn h264_idct4x4_dc_add_inplace(plane: u8[:], off: i64, stride: i64, dc: i32) {
+checkfree fn h264_idct4x4_dc_add_inplace(plane: u8[:], off: i64, stride: i64, dc: i32) {
     guard stride >= 4 && off >= 0 && off + 3 * stride + 4 <= plane.len else { return; }
     let delta = (dc + 32) >> 6;
     if delta == 0 { return; }
     for r in 4 {
         let ro = off + r * stride;
+        let re = ro + 4;
+        guard ro >= 0 && ro <= re && re <= plane.len else { return; }
+        let row = plane[ro..re];
+        guard row.len >= 4 else { return; }
         for col in 4 {
-            let p: i32 = plane[ro + col];
-            plane[ro + col] = clamp_u8(p + delta);
+            let p: i32 = row[col];
+            row[col] = clamp_u8(p + delta);
         }
     }
 }
@@ -323,10 +354,14 @@ fn h264_idct8x8_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]
     h264_idct8x8_residuals(c, res[..]);
     for r in 8 {
         let ro = off + r * stride;
+        let re = ro + 8;
+        guard ro >= 0 && ro <= re && re <= plane.len else { return; }
+        let row = plane[ro..re];
         let rb = r * 8;
+        guard row.len >= 8 else { return; }
         for col in 8 {
-            let p: i32 = plane[ro + col];
-            plane[ro + col] = clamp_u8(p + res[rb + col]);
+            let p: i32 = row[col];
+            row[col] = clamp_u8(p + res[rb + col]);
         }
     }
 }

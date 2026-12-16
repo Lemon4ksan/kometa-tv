@@ -120,16 +120,28 @@ struct Av1BlockCtx {
     pal_sz:    u8[32] = [0; 32],
 }
 
-fn av1_fill_u8(buf: u8[:], off: i64, cnt: i64, val: u8) {
-    for i in cnt { buf[off + i] = val; }
+checkfree fn av1_fill_u8(buf: u8[:], off: i64, cnt: i64, val: u8) {
+    if cnt <= 0 { return; }
+    guard off >= 0 && off <= buf.len else { return; }
+    let sub = buf[off..];
+    guard cnt <= sub.len else { return; }
+    for i in cnt { sub[i] = val; }
 }
 
-fn av1_fill_u16(buf: u16[:], off: i64, cnt: i64, val: u16) {
-    for i in cnt { buf[off + i] = val; }
+checkfree fn av1_fill_u16(buf: u16[:], off: i64, cnt: i64, val: u16) {
+    if cnt <= 0 { return; }
+    guard off >= 0 && off <= buf.len else { return; }
+    let sub = buf[off..];
+    guard cnt <= sub.len else { return; }
+    for i in cnt { sub[i] = val; }
 }
 
-fn av1_fill_i8(buf: i8[:], off: i64, cnt: i64, val: i8) {
-    for i in cnt { buf[off + i] = val; }
+checkfree fn av1_fill_i8(buf: i8[:], off: i64, cnt: i64, val: i8) {
+    if cnt <= 0 { return; }
+    guard off >= 0 && off <= buf.len else { return; }
+    let sub = buf[off..];
+    guard cnt <= sub.len else { return; }
+    for i in cnt { sub[i] = val; }
 }
 
 fn av1_reset_block_ctx(ctx: Av1BlockCtx&, keyframe: bool) {
@@ -370,22 +382,24 @@ fn av1_get_prev_segid(by4: i32, bx4: i32, w4: i32, h4: i32, segmap: const u8[:],
     return seg_id;
 }
 
-fn av1_get_cur_segid(by4: i32, bx4: i32, has_t: bool, has_l: bool, segmap: const u8[:], stride: i64) -> i32, i64 {
+fn av1_get_cur_segid(by4: i32, bx4: i32, has_t: bool, has_l: bool, segmap: const u8[:], stride: i64, seg_ctx: i64&) -> i32 {
     if has_t && has_l {
         let p0 = segmap[(by4 - 1) * stride + bx4] as! i32;
         let p1 = segmap[by4 * stride + bx4 - 1] as! i32;
         let p2 = segmap[(by4 - 1) * stride + bx4 - 1] as! i32;
-        if p0 == p1 && p0 == p2 { return p0, 2; }
-        if p0 == p1 || p0 == p2 { return p0, 1; }
-        if p1 == p2 { return p1, 1; }
-        return p1, 0;
+        if p0 == p1 && p0 == p2 { seg_ctx = 2; return p0; }
+        if p0 == p1 || p0 == p2 { seg_ctx = 1; return p0; }
+        if p1 == p2 { seg_ctx = 1; return p1; }
+        seg_ctx = 0;
+        return p1;
     }
-    if has_t { return segmap[(by4 - 1) * stride + bx4], 0; }
-    if has_l { return segmap[by4 * stride + bx4 - 1], 0; }
-    return 0, 0;
+    seg_ctx = 0;
+    if has_t { return segmap[(by4 - 1) * stride + bx4]; }
+    if has_l { return segmap[by4 * stride + bx4 - 1]; }
+    return 0;
 }
 
-fn av1_any_non_skip(buf: const u8[:], off: i64, cnt: i64) -> i64 {
+inline fn av1_any_non_skip(buf: const u8[:], off: i64, cnt: i64) -> i64 {
     for i in cnt { if buf[off + i] != 0x40 { return 1; } }
     return 0;
 }
@@ -436,7 +450,7 @@ fn av1_ctx_skip(
     return AV1_SKIP_CTX[imin(la & 0x3f, 4) * 5 + imin(ll & 0x3f, 4)];
 }
 
-fn av1_ctx_dc_sign(tx: i32, a: const u8[:], a_off: i64, l: const u8[:], l_off: i64) -> i64 {
+inline fn av1_ctx_dc_sign(tx: i32, a: const u8[:], a_off: i64, l: const u8[:], l_off: i64) -> i64 {
     let tw4: i64 = 1 << AV1_TXFM_DIMS[tx * 8 + 2];
     let th4: i64 = 1 << AV1_TXFM_DIMS[tx * 8 + 3];
     var s: i32 = 0;

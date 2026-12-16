@@ -356,3 +356,203 @@ fn av1_cdf_end_update(dst: Av1CdfContext&, src: const Av1CdfContext&, key_or_int
     av1_cdf_copy_inter_suffix(dst, src);
     av1_cdf_clear_inter_counts(dst);
 }
+
+const AV1_CDF_U16_LEN: i64 = 6254;
+
+fn av1_cdf_put_u16(dst: u16[:], pos: i64&, src: const u16[:]) {
+    guard pos >= 0 && pos + src.len <= dst.len else { return; }
+    simd_copy_u16(dst[pos..(pos + src.len)], src);
+    pos += src.len;
+}
+
+fn av1_cdf_get_u16(src: const u16[:], pos: i64&, dst: u16[:]) {
+    guard pos >= 0 && pos + dst.len <= src.len else { return; }
+    simd_copy_u16(dst, src[pos..(pos + dst.len)]);
+    pos += dst.len;
+}
+
+fn av1_cdf_pack_coef(ctx: const Av1CdfContext&, dst: u16[:], pos: i64&) {
+    av1_cdf_put_u16(dst, pos, ctx.coef_eob_bin_16[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_eob_bin_32[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_eob_bin_64[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_eob_bin_128[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_eob_bin_256[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_eob_bin_512[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_eob_bin_1024[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_eob_base_tok[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_base_tok_2d[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_base_tok_1d[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_br_tok[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_eob_hi_bit[..]);
+    av1_cdf_put_u16(dst, pos, ctx.coef_skip[..]);
+}
+
+fn av1_cdf_pack_modes(ctx: const Av1CdfContext&, dst: u16[:], pos: i64&) {
+    av1_cdf_put_u16(dst, pos, ctx.m_uv_mode[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_partition[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_cfl_alpha[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_txtp_inter1[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_txtp_inter2[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_txtp_intra1[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_txtp_intra2[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_cfl_sign[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_angle_delta[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_filter_intra[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_seg_id[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_pal_sz[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_color_map[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_txsz[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_delta_q[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_delta_lf[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_restore_switchable[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_restore_wiener[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_restore_sgrproj[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_txtp_inter3[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_use_filter_intra[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_txpart[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_skip[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_pal_y[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_pal_uv[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_dc_sign[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_intrabc[..]);
+}
+
+fn av1_cdf_pack_inter(ctx: const Av1CdfContext&, dst: u16[:], pos: i64&) {
+    av1_cdf_put_u16(dst, pos, ctx.m_y_mode[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_wedge_idx[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_comp_inter_mode[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_filter[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_interintra_mode[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_motion_mode[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_skip_mode[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_newmv_mode[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_globalmv_mode[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_refmv_mode[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_drl_bit[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_intra[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_comp[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_comp_dir[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_jnt_comp[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_mask_comp[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_wedge_comp[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_ref[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_comp_fwd_ref[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_comp_bwd_ref[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_comp_uni_ref[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_seg_pred[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_interintra[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_interintra_wedge[..]);
+    av1_cdf_put_u16(dst, pos, ctx.m_obmc[..]);
+    for k in 2 {
+        av1_cdf_put_u16(dst, pos, ctx.mv_comp[k].classes[..]);
+        av1_cdf_put_u16(dst, pos, ctx.mv_comp[k].sign[..]);
+        av1_cdf_put_u16(dst, pos, ctx.mv_comp[k].class0[..]);
+        av1_cdf_put_u16(dst, pos, ctx.mv_comp[k].class0_fp[..]);
+        av1_cdf_put_u16(dst, pos, ctx.mv_comp[k].class0_hp[..]);
+        av1_cdf_put_u16(dst, pos, ctx.mv_comp[k].classN[..]);
+        av1_cdf_put_u16(dst, pos, ctx.mv_comp[k].classN_fp[..]);
+        av1_cdf_put_u16(dst, pos, ctx.mv_comp[k].classN_hp[..]);
+    }
+    av1_cdf_put_u16(dst, pos, ctx.mv_joint[..]);
+    av1_cdf_put_u16(dst, pos, ctx.kfym[..]);
+}
+
+fn av1_cdf_pack(ctx: const Av1CdfContext&, dst: u16[:]) {
+    var pos: i64 = 0;
+    av1_cdf_pack_coef(ctx, dst, pos);
+    av1_cdf_pack_modes(ctx, dst, pos);
+    av1_cdf_pack_inter(ctx, dst, pos);
+}
+
+fn av1_cdf_unpack_coef(src: const u16[:], pos: i64&, dst: Av1CdfContext&) {
+    av1_cdf_get_u16(src, pos, dst.coef_eob_bin_16[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_eob_bin_32[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_eob_bin_64[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_eob_bin_128[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_eob_bin_256[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_eob_bin_512[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_eob_bin_1024[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_eob_base_tok[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_base_tok_2d[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_base_tok_1d[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_br_tok[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_eob_hi_bit[..]);
+    av1_cdf_get_u16(src, pos, dst.coef_skip[..]);
+}
+
+fn av1_cdf_unpack_modes(src: const u16[:], pos: i64&, dst: Av1CdfContext&) {
+    av1_cdf_get_u16(src, pos, dst.m_uv_mode[..]);
+    av1_cdf_get_u16(src, pos, dst.m_partition[..]);
+    av1_cdf_get_u16(src, pos, dst.m_cfl_alpha[..]);
+    av1_cdf_get_u16(src, pos, dst.m_txtp_inter1[..]);
+    av1_cdf_get_u16(src, pos, dst.m_txtp_inter2[..]);
+    av1_cdf_get_u16(src, pos, dst.m_txtp_intra1[..]);
+    av1_cdf_get_u16(src, pos, dst.m_txtp_intra2[..]);
+    av1_cdf_get_u16(src, pos, dst.m_cfl_sign[..]);
+    av1_cdf_get_u16(src, pos, dst.m_angle_delta[..]);
+    av1_cdf_get_u16(src, pos, dst.m_filter_intra[..]);
+    av1_cdf_get_u16(src, pos, dst.m_seg_id[..]);
+    av1_cdf_get_u16(src, pos, dst.m_pal_sz[..]);
+    av1_cdf_get_u16(src, pos, dst.m_color_map[..]);
+    av1_cdf_get_u16(src, pos, dst.m_txsz[..]);
+    av1_cdf_get_u16(src, pos, dst.m_delta_q[..]);
+    av1_cdf_get_u16(src, pos, dst.m_delta_lf[..]);
+    av1_cdf_get_u16(src, pos, dst.m_restore_switchable[..]);
+    av1_cdf_get_u16(src, pos, dst.m_restore_wiener[..]);
+    av1_cdf_get_u16(src, pos, dst.m_restore_sgrproj[..]);
+    av1_cdf_get_u16(src, pos, dst.m_txtp_inter3[..]);
+    av1_cdf_get_u16(src, pos, dst.m_use_filter_intra[..]);
+    av1_cdf_get_u16(src, pos, dst.m_txpart[..]);
+    av1_cdf_get_u16(src, pos, dst.m_skip[..]);
+    av1_cdf_get_u16(src, pos, dst.m_pal_y[..]);
+    av1_cdf_get_u16(src, pos, dst.m_pal_uv[..]);
+    av1_cdf_get_u16(src, pos, dst.m_dc_sign[..]);
+    av1_cdf_get_u16(src, pos, dst.m_intrabc[..]);
+}
+
+fn av1_cdf_unpack_inter(src: const u16[:], pos: i64&, dst: Av1CdfContext&) {
+    av1_cdf_get_u16(src, pos, dst.m_y_mode[..]);
+    av1_cdf_get_u16(src, pos, dst.m_wedge_idx[..]);
+    av1_cdf_get_u16(src, pos, dst.m_comp_inter_mode[..]);
+    av1_cdf_get_u16(src, pos, dst.m_filter[..]);
+    av1_cdf_get_u16(src, pos, dst.m_interintra_mode[..]);
+    av1_cdf_get_u16(src, pos, dst.m_motion_mode[..]);
+    av1_cdf_get_u16(src, pos, dst.m_skip_mode[..]);
+    av1_cdf_get_u16(src, pos, dst.m_newmv_mode[..]);
+    av1_cdf_get_u16(src, pos, dst.m_globalmv_mode[..]);
+    av1_cdf_get_u16(src, pos, dst.m_refmv_mode[..]);
+    av1_cdf_get_u16(src, pos, dst.m_drl_bit[..]);
+    av1_cdf_get_u16(src, pos, dst.m_intra[..]);
+    av1_cdf_get_u16(src, pos, dst.m_comp[..]);
+    av1_cdf_get_u16(src, pos, dst.m_comp_dir[..]);
+    av1_cdf_get_u16(src, pos, dst.m_jnt_comp[..]);
+    av1_cdf_get_u16(src, pos, dst.m_mask_comp[..]);
+    av1_cdf_get_u16(src, pos, dst.m_wedge_comp[..]);
+    av1_cdf_get_u16(src, pos, dst.m_ref[..]);
+    av1_cdf_get_u16(src, pos, dst.m_comp_fwd_ref[..]);
+    av1_cdf_get_u16(src, pos, dst.m_comp_bwd_ref[..]);
+    av1_cdf_get_u16(src, pos, dst.m_comp_uni_ref[..]);
+    av1_cdf_get_u16(src, pos, dst.m_seg_pred[..]);
+    av1_cdf_get_u16(src, pos, dst.m_interintra[..]);
+    av1_cdf_get_u16(src, pos, dst.m_interintra_wedge[..]);
+    av1_cdf_get_u16(src, pos, dst.m_obmc[..]);
+    for k in 2 {
+        av1_cdf_get_u16(src, pos, dst.mv_comp[k].classes[..]);
+        av1_cdf_get_u16(src, pos, dst.mv_comp[k].sign[..]);
+        av1_cdf_get_u16(src, pos, dst.mv_comp[k].class0[..]);
+        av1_cdf_get_u16(src, pos, dst.mv_comp[k].class0_fp[..]);
+        av1_cdf_get_u16(src, pos, dst.mv_comp[k].class0_hp[..]);
+        av1_cdf_get_u16(src, pos, dst.mv_comp[k].classN[..]);
+        av1_cdf_get_u16(src, pos, dst.mv_comp[k].classN_fp[..]);
+        av1_cdf_get_u16(src, pos, dst.mv_comp[k].classN_hp[..]);
+    }
+    av1_cdf_get_u16(src, pos, dst.mv_joint[..]);
+    av1_cdf_get_u16(src, pos, dst.kfym[..]);
+}
+
+fn av1_cdf_unpack(src: const u16[:], dst: Av1CdfContext&) {
+    var pos: i64 = 0;
+    av1_cdf_unpack_coef(src, pos, dst);
+    av1_cdf_unpack_modes(src, pos, dst);
+    av1_cdf_unpack_inter(src, pos, dst);
+}

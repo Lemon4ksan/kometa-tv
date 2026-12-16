@@ -22,21 +22,56 @@ extern fn ktv_av1_cdef_find_dir_u8(
     out_var: i32[:],
 ) -> i32 = "ktv_av1_cdef_find_dir_u8";
 
-extern fn ktv_av1_cdef_filter_block_u8(
-    dst:     u8[:],
-    pre:     const u8[:],
-    stride:  i64,
-    x0:      i32,
-    y0:      i32,
-    bw:      i32,
-    bh:      i32,
-    pw:      i32,
-    ph:      i32,
-    pri:     i32,
-    sec:     i32,
-    dir:     i32,
-    damping: i32,
-) = "ktv_av1_cdef_filter_block_u8";
+extern fn ktv_av1_cdef_frame_u8(
+    y:         u8[:],
+    u:         u8[:],
+    v:         u8[:],
+    pre_y:     const u8[:],
+    pre_u:     const u8[:],
+    pre_v:     const u8[:],
+    y_stride:  i64,
+    uv_stride: i64,
+    pw:        i32,
+    ph:        i32,
+    iw4:       i32,
+    ih4:       i32,
+    ss_hor:    i32,
+    ss_ver:    i32,
+    has_uv:    i32,
+    damping:   i32,
+    y_str:     const i32[:],
+    uv_str:    const i32[:],
+    cdef_idx:  const u8[:],
+    noskip:    const u16[:],
+    sb128w:    i32,
+    sb128h:    i32,
+) = "ktv_av1_cdef_frame_u8";
+
+extern fn ktv_av1_cdef_frame_u16(
+    y:         u16[:],
+    u:         u16[:],
+    v:         u16[:],
+    pre_y:     const u16[:],
+    pre_u:     const u16[:],
+    pre_v:     const u16[:],
+    y_stride:  i64,
+    uv_stride: i64,
+    pw:        i32,
+    ph:        i32,
+    iw4:       i32,
+    ih4:       i32,
+    ss_hor:    i32,
+    ss_ver:    i32,
+    has_uv:    i32,
+    damping:   i32,
+    y_str:     const i32[:],
+    uv_str:    const i32[:],
+    cdef_idx:  const u8[:],
+    noskip:    const u16[:],
+    sb128w:    i32,
+    sb128h:    i32,
+    bd:        i32,
+) = "ktv_av1_cdef_frame_u16";
 
 extern fn ktv_av1_loop_filter_edge_u16(
     buf:     u16[:],
@@ -50,32 +85,6 @@ extern fn ktv_av1_loop_filter_edge_u16(
     f_scale: i32,
     max_px:  i32,
 ) = "ktv_av1_loop_filter_edge_u16";
-
-extern fn ktv_av1_cdef_find_dir_u16(
-    src:     const u16[:],
-    off:     i64,
-    stride:  i64,
-    out_var: i32[:],
-    bd_min8: i32,
-) -> i32 = "ktv_av1_cdef_find_dir_u16";
-
-extern fn ktv_av1_cdef_filter_block_u16(
-    dst:     u16[:],
-    pre:     const u16[:],
-    stride:  i64,
-    x0:      i32,
-    y0:      i32,
-    bw:      i32,
-    bh:      i32,
-    pw:      i32,
-    ph:      i32,
-    pri:     i32,
-    sec:     i32,
-    dir:     i32,
-    damping: i32,
-    bd_min8: i32,
-    max_px:  i32,
-) = "ktv_av1_cdef_filter_block_u16";
 
 extern fn ktv_av1_lr_pad_u8(
     tmp:     u8[:],
@@ -435,7 +444,7 @@ fn av1_mask_inter_inner_h(f: Av1Filter&, txa: const u8[:], by4: i32, bx4: i32, w
     }
 }
 
-fn av1_mask_edges_inter(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i32, skip: bool, max_tx: i32, tm0: u16, tm1: u16, a: u8[:], l: u8[:]) {
+fn av1_mask_edges_inter_splits(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i32, skip: bool, max_tx: i32, tm0: u16, tm1: u16, a: u8[:], l: u8[:]) {
     var txa: u8[4096] = [0; 4096];
     let tw = AV1_TXFM_DIMS[max_tx * 8] as! i32;
     let th = AV1_TXFM_DIMS[max_tx * 8 + 1] as! i32;
@@ -464,13 +473,65 @@ fn av1_mask_edges_inter(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i32, ski
     for xi in 0..w4 { a[xi] = txa[2048 + (h4 - 1) * 32 + xi]; }
 }
 
+fn av1_mask_edges_inter_grid(
+    f:   Av1Filter&,
+    bx4: i32,
+    by4: i32,
+    w4:  i32,
+    h4:  i32,
+    tw:  i32,
+    th:  i32,
+    lwc: i32,
+    lhc: i32,
+) {
+    var x = tw;
+    while x < w4 {
+        for yi in 0..h4 { av1_or_fy(f, 0, bx4 + x, lwc, by4 + yi); }
+        x += tw;
+    }
+    var y = th;
+    while y < h4 {
+        for xi in 0..w4 { av1_or_fy(f, 1, by4 + y, lhc, bx4 + xi); }
+        y += th;
+    }
+}
+
+fn av1_mask_edges_inter(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i32, skip: bool, max_tx: i32, tm0: u16, tm1: u16, a: u8[:], l: u8[:]) {
+    if (tm0 != 0 || tm1 != 0) && max_tx != 0 {
+        av1_mask_edges_inter_splits(f, by4, bx4, w4, h4, skip, max_tx, tm0, tm1, a, l);
+        return;
+    }
+    let base = max_tx * 8;
+    let tw = AV1_TXFM_DIMS[base] as! i32;
+    let th = AV1_TXFM_DIMS[base + 1] as! i32;
+    let lwc = imin(2, AV1_TXFM_DIMS[base + 2]);
+    let lhc = imin(2, AV1_TXFM_DIMS[base + 3]);
+    for yi in 0..h4 {
+        av1_or_fy(f, 0, bx4, imin(lwc, l[yi]), by4 + yi);
+    }
+    for xi in 0..w4 {
+        av1_or_fy(f, 1, by4, imin(lhc, a[xi]), bx4 + xi);
+    }
+    if !skip { av1_mask_edges_inter_grid(f, bx4, by4, w4, h4, tw, th, lwc, lhc); }
+    for yi in 0..h4 { l[yi] = lwc as! u8; }
+    for xi in 0..w4 { a[xi] = lhc as! u8; }
+}
+
 fn av1_fill_lf_lvl_plane(lvl: u8[:], b4_stride: i64, bx4: i32, by4: i32, w4: i32, h4: i32, v0: u8, v1: u8, slot: i64) {
-    for dy in 0..h4 {
-        let base = ((by4 + dy) * b4_stride + bx4) * 4 + slot;
-        for dx in 0..w4 {
-            lvl[base + dx * 4] = v0;
-            lvl[base + dx * 4 + 1] = v1;
+    guard bx4 >= 0 && by4 >= 0 && w4 > 0 && h4 > 0 && slot >= 0 && b4_stride >= bx4 + w4 else { return; }
+    var row_off = (by4 * b4_stride + bx4) * 4 + slot;
+    let step = b4_stride * 4;
+    let row_span: i64 = ((w4 as! i64) - 1) * 4 + 2;
+    for _ in 0..h4 {
+        guard row_off >= 0 && row_off <= lvl.len else { return; }
+        let row = lvl[row_off..];
+        guard row_span <= row.len else { return; }
+        for dx in w4 {
+            let p = dx * 4;
+            row[p] = v0;
+            row[p + 1] = v1;
         }
+        row_off += step;
     }
 }
 
@@ -1000,24 +1061,6 @@ fn av1_loopfilter_frame_u16(
     }
 }
 
-fn av1_cdef_filter_block(
-    dst:     u8[:],
-    pre:     const u8[:],
-    stride:  i64,
-    x0:      i32,
-    y0:      i32,
-    bw:      i32,
-    bh:      i32,
-    pw:      i32,
-    ph:      i32,
-    pri:     i32,
-    sec:     i32,
-    dir:     i32,
-    damping: i32,
-) {
-    ktv_av1_cdef_filter_block_u8(dst, pre, stride, x0, y0, bw, bh, pw, ph, pri, sec, dir, damping);
-}
-
 fn av1_cdef_find_dir(src: const u8[:], off: i64, stride: i64, variance: i32&) -> i32 {
     var out_v: i32[1] = [0];
     let d = ktv_av1_cdef_find_dir_u8(src, off, stride, out_v[..]);
@@ -1025,93 +1068,16 @@ fn av1_cdef_find_dir(src: const u8[:], off: i64, stride: i64, variance: i32&) ->
     return d;
 }
 
-fn av1_cdef_adjust_strength(strength: i32, variance: i32) -> i32 {
-    if variance == 0 { return 0; }
-    let v = variance >> 6;
-    let i = if v > 0 { imin(floor_log2_u64(v as! u64) as! i32, 12) } else { 0 };
-    return (strength * (4 + i) + 8) >> 4;
+fn av1_cdef_pack_one_sb(f: const Av1Filter&, cidx: u8[:], coff: i64, nsm: u16[:], noff: i64) {
+    for k in 4 { cidx[coff + k] = f.cdef_idx[k] as! u8; }
+    for k in 32 { nsm[noff + k] = f.noskip_mask[k]; }
 }
 
-fn av1_cdef_sec(lvl: i32) -> i32 {
-    let s = lvl & 3;
-    return if s == 3 { 4 } else { s };
-}
-
-fn av1_cdef_filter_uv(
-    u:         u8[:],
-    v:         u8[:],
-    pre_u:     const u8[:],
-    pre_v:     const u8[:],
-    uv_stride: i64,
-    pw:        i32,
-    ph:        i32,
-    ss_hor:    i32,
-    ss_ver:    i32,
-    uv_lvl:    i32,
-    dir:       i32,
-    damping:   i32,
-    bx:        i32,
-    by:        i32,
-) {
-    let uv_pri = uv_lvl >> 2;
-    let uv_sec = av1_cdef_sec(uv_lvl);
-    var uv_dir: i32 = 0;
-    if uv_pri != 0 {
-        uv_dir = if ss_hor == 1 && ss_ver == 0 { AV1_UV_DIRS_422[dir] } else { dir };
-    }
-    let uv_w: i32 = 8 >> (ss_hor as! u32);
-    let uv_h: i32 = 8 >> (ss_ver as! u32);
-    let upw = (pw + ss_hor) >> ss_hor;
-    let uph = (ph + ss_ver) >> ss_ver;
-    let ux0 = (bx * 4) >> ss_hor;
-    let uy0 = (by * 4) >> ss_ver;
-    av1_cdef_filter_block(u, pre_u, uv_stride, ux0, uy0, uv_w, uv_h, upw, uph, uv_pri, uv_sec, uv_dir, damping - 1);
-    av1_cdef_filter_block(v, pre_v, uv_stride, ux0, uy0, uv_w, uv_h, upw, uph, uv_pri, uv_sec, uv_dir, damping - 1);
-}
-
-fn av1_cdef_filter_cell(
-    y:         u8[:],
-    u:         u8[:],
-    v:         u8[:],
-    pre_y:     const u8[:],
-    pre_u:     const u8[:],
-    pre_v:     const u8[:],
-    y_stride:  i64,
-    uv_stride: i64,
-    pw:        i32,
-    ph:        i32,
-    ss_hor:    i32,
-    ss_ver:    i32,
-    has_uv:    bool,
-    f:         const Av1Filter&,
-    bx:        i32,
-    by:        i32,
-    hdr:       const Av1FrameHeader&,
-) {
-    let sb64_idx = ((by & 16) >> 3) + ((bx & 16) >> 4);
-    let cidx = f.cdef_idx[sb64_idx] as! i32;
-    if cidx < 0 { return; }
-    let y_lvl = hdr.cdef.y_strength[cidx];
-    let uv_lvl = hdr.cdef.uv_strength[cidx];
-    if y_lvl == 0 && uv_lvl == 0 { return; }
-    let by_idx = (by & 30) >> 1;
-    let nsm: u32 = f.noskip_mask[av1_noskip_idx(by_idx, 0)] | ((f.noskip_mask[av1_noskip_idx(by_idx, 1)] as! u32) << 16);
-    if (nsm & (3 << ((bx & 30) as! u32))) == 0 { return; }
-    let y_pri = y_lvl >> 2;
-    let uv_pri = uv_lvl >> 2;
-    var variance: i32 = 0;
-    var dir:      i32 = 0;
-    if y_pri != 0 || uv_pri != 0 {
-        dir = av1_cdef_find_dir(pre_y, (by * 4) * y_stride + bx * 4, y_stride, variance);
-    }
-    let y_sec = av1_cdef_sec(y_lvl);
-    let adj_pri = if y_pri != 0 { av1_cdef_adjust_strength(y_pri, variance) } else { 0 };
-    if adj_pri != 0 || y_sec != 0 {
-        let y_dir = if y_pri != 0 { dir } else { 0 };
-        av1_cdef_filter_block(y, pre_y, y_stride, bx * 4, by * 4, 8, 8, pw, ph, adj_pri, y_sec, y_dir, hdr.cdef.damping);
-    }
-    if has_uv && uv_lvl != 0 {
-        av1_cdef_filter_uv(u, v, pre_u, pre_v, uv_stride, pw, ph, ss_hor, ss_ver, uv_lvl, dir, hdr.cdef.damping, bx, by);
+fn av1_cdef_pack_masks(masks: const Av1Filter[:], sb128w: i32, sb128h: i32, cidx: u8[:], nsm: u16[:]) {
+    let nsb = (sb128w as! i64) * sb128h;
+    let lim = if masks.len < nsb { masks.len } else { nsb };
+    for i in 0..lim {
+        av1_cdef_pack_one_sb(masks[i], cidx, i * 4, nsm, i * 32);
     }
 }
 
@@ -1135,129 +1101,20 @@ fn av1_cdef_frame(
     masks:     const Av1Filter[:],
     sb128w:    i32,
 ) {
-    var by: i32 = 0;
-    while by < ih4 {
-        let sb_y = by >> 5;
-        var bx: i32 = 0;
-        while bx < iw4 {
-            let f = masks[sb_y * sb128w + (bx >> 5)];
-            av1_cdef_filter_cell(y, u, v, pre_y, pre_u, pre_v, y_stride, uv_stride, pw, ph, ss_hor, ss_ver, has_uv, f, bx, by, hdr);
-            bx += 2;
-        }
-        by += 2;
-    }
-}
-
-fn av1_cdef_filter_block_u16(
-    dst:     u16[:],
-    pre:     const u16[:],
-    stride:  i64,
-    x0:      i32,
-    y0:      i32,
-    bw:      i32,
-    bh:      i32,
-    pw:      i32,
-    ph:      i32,
-    pri:     i32,
-    sec:     i32,
-    dir:     i32,
-    damping: i32,
-    bd_min8: i32,
-    max_px:  i32,
-) {
-    ktv_av1_cdef_filter_block_u16(dst, pre, stride, x0, y0, bw, bh, pw, ph, pri, sec, dir, damping, bd_min8, max_px);
-}
-
-fn av1_cdef_find_dir_u16(src: const u16[:], off: i64, stride: i64, variance: i32&, bd_min8: i32) -> i32 {
-    var out_v: i32[1] = [0];
-    let dir = ktv_av1_cdef_find_dir_u16(src, off, stride, out_v[..], bd_min8);
-    variance = out_v[0];
-    return dir;
-}
-
-fn av1_cdef_filter_uv_u16(
-    u:           u16[:],
-    v:           u16[:],
-    pre_u:       const u16[:],
-    pre_v:       const u16[:],
-    uv_stride:   i64,
-    pw:          i32,
-    ph:          i32,
-    ss_hor:      i32,
-    ss_ver:      i32,
-    uv_lvl:      i32,
-    dir:         i32,
-    damping_eff: i32,
-    bx:          i32,
-    by:          i32,
-    bd_min8:     i32,
-    max_px:      i32,
-) {
-    let sh: u32 = bd_min8 as! u32;
-    let uv_pri = (uv_lvl >> 2) << sh;
-    let uv_sec = av1_cdef_sec(uv_lvl) << sh;
-    var uv_dir: i32 = 0;
-    if uv_pri != 0 {
-        uv_dir = if ss_hor == 1 && ss_ver == 0 { AV1_UV_DIRS_422[dir] } else { dir };
-    }
-    let uv_w: i32 = 8 >> (ss_hor as! u32);
-    let uv_h: i32 = 8 >> (ss_ver as! u32);
-    let upw = (pw + ss_hor) >> ss_hor;
-    let uph = (ph + ss_ver) >> ss_ver;
-    let ux0 = (bx * 4) >> ss_hor;
-    let uy0 = (by * 4) >> ss_ver;
-    av1_cdef_filter_block_u16(u, pre_u, uv_stride, ux0, uy0, uv_w, uv_h, upw, uph, uv_pri, uv_sec, uv_dir, damping_eff - 1, bd_min8, max_px);
-    av1_cdef_filter_block_u16(v, pre_v, uv_stride, ux0, uy0, uv_w, uv_h, upw, uph, uv_pri, uv_sec, uv_dir, damping_eff - 1, bd_min8, max_px);
-}
-
-fn av1_cdef_filter_cell_u16(
-    y:         u16[:],
-    u:         u16[:],
-    v:         u16[:],
-    pre_y:     const u16[:],
-    pre_u:     const u16[:],
-    pre_v:     const u16[:],
-    y_stride:  i64,
-    uv_stride: i64,
-    pw:        i32,
-    ph:        i32,
-    ss_hor:    i32,
-    ss_ver:    i32,
-    has_uv:    bool,
-    f:         const Av1Filter&,
-    bx:        i32,
-    by:        i32,
-    hdr:       const Av1FrameHeader&,
-    bd_min8:   i32,
-    max_px:    i32,
-) {
-    let sb64_idx = ((by & 16) >> 3) + ((bx & 16) >> 4);
-    let cidx = f.cdef_idx[sb64_idx] as! i32;
-    if cidx < 0 { return; }
-    let y_lvl:  i32 = hdr.cdef.y_strength[cidx];
-    let uv_lvl: i32 = hdr.cdef.uv_strength[cidx];
-    if y_lvl == 0 && uv_lvl == 0 { return; }
-    let by_idx = (by & 30) >> 1;
-    let nsm: u32 = f.noskip_mask[av1_noskip_idx(by_idx, 0)] | ((f.noskip_mask[av1_noskip_idx(by_idx, 1)] as! u32) << 16);
-    if (nsm & (3 << ((bx & 30) as! u32))) == 0 { return; }
-    let sh: u32 = bd_min8 as! u32;
-    let y_pri = (y_lvl >> 2) << sh;
-    let uv_pri = (uv_lvl >> 2) << sh;
-    var variance: i32 = 0;
-    var dir:      i32 = 0;
-    if y_pri != 0 || uv_pri != 0 {
-        dir = av1_cdef_find_dir_u16(pre_y, (by * 4) * y_stride + bx * 4, y_stride, variance, bd_min8);
-    }
-    let y_sec = av1_cdef_sec(y_lvl) << sh;
-    let adj_pri = if y_pri != 0 { av1_cdef_adjust_strength(y_pri, variance) } else { 0 };
-    let damping_eff = hdr.cdef.damping + bd_min8;
-    if adj_pri != 0 || y_sec != 0 {
-        let y_dir = if y_pri != 0 { dir } else { 0 };
-        av1_cdef_filter_block_u16(y, pre_y, y_stride, bx * 4, by * 4, 8, 8, pw, ph, adj_pri, y_sec, y_dir, damping_eff, bd_min8, max_px);
-    }
-    if has_uv && uv_lvl != 0 {
-        av1_cdef_filter_uv_u16(u, v, pre_u, pre_v, uv_stride, pw, ph, ss_hor, ss_ver, uv_lvl, dir, damping_eff, bx, by, bd_min8, max_px);
-    }
+    let sb128h: i32 = (ih4 + 31) >> 5;
+    let nsb = (sb128w as! i64) * sb128h;
+    guard nsb > 0 && masks.len >= nsb else { return; }
+    var cidx_buf: u8[>..]  = [];
+    var nsm_buf:  u16[>..] = [];
+    cidx_buf.resize(nsb * 4, 255);
+    nsm_buf.resize(nsb * 32, 0);
+    av1_cdef_pack_masks(masks, sb128w, sb128h, cidx_buf[..], nsm_buf[..]);
+    ktv_av1_cdef_frame_u8(
+        y, u, v, pre_y, pre_u, pre_v, y_stride, uv_stride,
+        pw, ph, iw4, ih4, ss_hor, ss_ver, if has_uv { 1 } else { 0 },
+        hdr.cdef.damping, hdr.cdef.y_strength[..], hdr.cdef.uv_strength[..],
+        cidx_buf[..], nsm_buf[..], sb128w, sb128h,
+    );
 }
 
 fn av1_cdef_frame_u16(
@@ -1281,19 +1138,20 @@ fn av1_cdef_frame_u16(
     sb128w:    i32,
     bd:        i32,
 ) {
-    let bd_min8 = bd - 8;
-    let max_px: i32 = (1 << (bd as! u32)) - 1;
-    var by: i32 = 0;
-    while by < ih4 {
-        let sb_y = by >> 5;
-        var bx: i32 = 0;
-        while bx < iw4 {
-            let f = masks[sb_y * sb128w + (bx >> 5)];
-            av1_cdef_filter_cell_u16(y, u, v, pre_y, pre_u, pre_v, y_stride, uv_stride, pw, ph, ss_hor, ss_ver, has_uv, f, bx, by, hdr, bd_min8, max_px);
-            bx += 2;
-        }
-        by += 2;
-    }
+    let sb128h: i32 = (ih4 + 31) >> 5;
+    let nsb = (sb128w as! i64) * sb128h;
+    guard nsb > 0 && masks.len >= nsb else { return; }
+    var cidx_buf: u8[>..]  = [];
+    var nsm_buf:  u16[>..] = [];
+    cidx_buf.resize(nsb * 4, 255);
+    nsm_buf.resize(nsb * 32, 0);
+    av1_cdef_pack_masks(masks, sb128w, sb128h, cidx_buf[..], nsm_buf[..]);
+    ktv_av1_cdef_frame_u16(
+        y, u, v, pre_y, pre_u, pre_v, y_stride, uv_stride,
+        pw, ph, iw4, ih4, ss_hor, ss_ver, if has_uv { 1 } else { 0 },
+        hdr.cdef.damping, hdr.cdef.y_strength[..], hdr.cdef.uv_strength[..],
+        cidx_buf[..], nsm_buf[..], sb128w, sb128h, bd,
+    );
 }
 
 fn av1_lr_padding(

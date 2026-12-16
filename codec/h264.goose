@@ -82,10 +82,13 @@ fn h264_sps_reorder_limit(sps: const H264Sps&) -> i32 {
     return if sps.max_num_ref_frames > 0 { sps.max_num_ref_frames } else { 2 };
 }
 
-fn h264_prepare_mv_l1_grid(dec: H264Decoder&, n4: i64) {
+fn h264_prepare_mv_l1_grid(dec: H264Decoder&, n4: i64, clear_prefix_n: i64) {
     guard n4 >= 0 else { return; }
-    if dec.l1_ready && dec.mv_l1_grid.len == n4 { return; }
-    codec_reset_buf(dec.mv_l1_grid, n4, H264Mv {});
+    if dec.mv_l1_grid.len != n4 {
+        codec_reset_buf(dec.mv_l1_grid, n4, H264Mv {});
+    } else if clear_prefix_n > 0 && clear_prefix_n <= n4 {
+        fill(dec.mv_l1_grid[0..clear_prefix_n], H264Mv {});
+    }
     dec.l1_ready = true;
 }
 
@@ -103,7 +106,6 @@ fn h264_begin_picture(
     dec.in_frame = true;
     dec.frame_keyframe = sh.is_idr;
     dec.has_b_slice = false;
-    dec.l1_ready = false;
     dec.reorder_limit = h264_sps_reorder_limit(sps);
     dec.frame_poc = h264_calc_poc(dpb, sps, sh);
     dec.mbs_done = 0;
@@ -129,7 +131,8 @@ fn h264_dispatch_slice(
     var slice_mbs: i64 = 0;
     var slice_ok = false;
     if sh.slice_type == H264_SLICE_B {
-        h264_prepare_mv_l1_grid(dec, sps.mb_width * sps.mb_height * 16);
+        let clear_n = if !dec.has_b_slice && sh.first_mb_in_slice > 0 { sh.first_mb_in_slice * 16 } else { 0 };
+        h264_prepare_mv_l1_grid(dec, sps.mb_width * sps.mb_height * 16, clear_n);
         dec.has_b_slice = true;
         if pps.entropy_coding_mode {
             slice_ok = h264_decode_cabac_b_slice(
@@ -357,6 +360,45 @@ fn h264_flush_frame(dpb: H264Dpb&, out: VideoFrame&, got_frame: bool&) -> VideoE
     return VideoError.Ok;
 }
 
+fn h264_try_direct_nonref_export(
+    dec:       const H264Decoder&,
+    dpb:       H264Dpb&,
+    ctx:       const H264FrameCtx&,
+    sps:       const H264Sps&,
+    out:       VideoFrame&,
+    got_frame: bool&,
+) -> bool {
+    if dec.defer_export || dec.last_sh.nal_ref_idc != 0 || dec.last_sh.is_idr { return false; }
+    let best_slot, out_cnt, has_old_epoch = h264_dpb_best_output_slot(dpb, dpb.num_slots);
+    if has_old_epoch || (out_cnt + 1) <= dec.reorder_limit { return false; }
+    let bs: i64 = best_slot;
+    if bs >= 0 {
+        guard bs < dpb.slots.len else { return false; }
+        if dec.frame_poc >= dpb.slots[bs].poc { return false; }
+    }
+    let ox = sps.crop_left * 2;
+    let oy = sps.crop_top * 2;
+    guard ox >= 0 && oy >= 0 && ox + sps.width <= ctx.mb_w * 16 && oy + sps.height <= ctx.mb_h * 16 else {
+        return false;
+    }
+    let cs = color_space_from_mc(sps.matrix_coeffs);
+    let cr = if sps.full_range { ColorRange.Full } else { ColorRange.Limited };
+    let y_off = oy * ctx.y_stride + ox;
+    let uv_off = sps.crop_top * ctx.c_stride + sps.crop_left;
+    let err = export_planar_frame(
+        out, sps.width, sps.height, PixelFormat.Yuv420p, cs, cr, false,
+        ctx.y[..], y_off, ctx.y_stride,
+        ctx.u[..], uv_off, ctx.c_stride,
+        ctx.v[..], uv_off,
+    );
+    if !ok(err) { return false; }
+    out.color_primaries = sps.color_primaries;
+    out.transfer_chars = sps.transfer_chars;
+    dpb.next_uid += 1;
+    got_frame = true;
+    return true;
+}
+
 fn h264_finish_frame(
     dec:       H264Decoder&,
     dpb:       H264Dpb&,
@@ -389,6 +431,9 @@ fn h264_finish_frame(
             ctx.y_stride, ctx.c_stride, ctx.mb_w, ctx.mb_h,
             ctx.mb_deblock[..], ctx.mv_grid[..],
         );
+    }
+    if h264_try_direct_nonref_export(dec, dpb, ctx, sps, out, got_frame) {
+        return VideoError.Ok;
     }
     let _s = h264_dpb_store_frame(
         dpb, sps, dec.last_sh, dec.frame_poc, true,
@@ -518,7 +563,7 @@ fn h264_capture_mb_cell(
     let idx = mb_y * ctx.mb_w + mb_x;
     guard idx >= 0 && idx < ctx.mb_deblock.len && idx < ctx.mb_is_intra.len else { return; }
     let qp_i: i32 = ctx.mb_deblock[idx].qp_y;
-    let qp = iclip(qp_i, 0, 51) as! u8;
+    let qp = clamp(qp_i, 0, 51) as! u8;
     if ctx.mb_is_intra[idx] {
         telemetry_record_cell(telem, mb_x as! i32, mb_y as! i32, TELEM_MODE_INTRA, qp, 0, 0);
         return;

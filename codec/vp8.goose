@@ -83,6 +83,8 @@ root struct Vp8Decoder {
     above_ctx:     i32[>..],
     row_coeffs:    i16[>..],
     row_eobs:      i32[>..],
+    inter_info:    i32[>..],
+    lf_params:     i32[>..],
 }
 
 fn vp8_init(dec: Vp8Decoder&) {
@@ -159,6 +161,9 @@ fn vp8_alloc_buffers(dec: Vp8Decoder&) {
 
     dec.row_eobs.clear();
     for _ in mb_cols * 25 { dec.row_eobs.push(0); }
+
+    dec.inter_info.resize(mb_cols * 4, -1);
+    dec.lf_params.resize(mb_cols * 4, 0);
 
     for i in 4 { dec.ref_slots[i] = i; }
 }
@@ -623,6 +628,7 @@ fn vp8_pack_row_inter_info(
             inter_info[col * 4 + 2] = dec.mbs[m_base + col].mv_y;
             inter_info[col * 4 + 3] = if dec.mbs[m_base + col].has_nonzero { 1 } else { 0 };
         } else {
+            inter_info[col * 4] = -1;
             has_special = true;
         }
         dec.lf_mbs[lf_base + col] = Vp8LfMbInfo {
@@ -646,20 +652,19 @@ fn vp8_reconstruct_row_fast(
     m_base:   i64,
     lf_base:  i64,
 ) {
-    var inter_info: i32[2048] = [-1; 2048];
-    let has_special = vp8_pack_row_inter_info(dec, m_base, lf_base, inter_info[..]);
+    let has_special = vp8_pack_row_inter_info(dec, m_base, lf_base, dec.inter_info[..]);
     let full_pix: i32 = if dec.frame_hdr.version == 3 { 1 } else { 0 };
     let is_bilin: i32 = if dec.frame_hdr.version != 0 { 1 } else { 0 };
     if !has_special {
         ktv_vp8_reconstruct_inter_range(
             dec.buf_y[..], dec.buf_u[..], dec.buf_v[..], dec.y_slot_sz, dec.uv_slot_sz, cur_slot,
             dec.y_stride, dec.uv_stride, dec.mb_cols, dec.mb_rows, row, 0, dec.mb_cols,
-            full_pix, is_bilin, inter_info[..], dec.row_coeffs[..], dec.row_eobs[..],
+            full_pix, is_bilin, dec.inter_info[..], dec.row_coeffs[..], dec.row_eobs[..],
         );
     } else {
         vp8_reconstruct_row_mixed(
             dec, cur_slot, row, y_off, uv_off, cy_s, cuv_s, m_base, full_pix, is_bilin,
-            inter_info[..],
+            dec.inter_info[..],
         );
     }
     vp8_extend_row_right_edge(
@@ -770,16 +775,16 @@ fn vp8_decode_rows(
         );
         vp8_reconstruct_row(dec, cur_slot, row);
         if run_lf && row > 0 {
-            vp8_loopfilter_row(
+            vp8_loopfilter_row_scratch(
                 dec.lf_hdr, dec.lf_mbs[..], dec.buf_y[..], yo, dec.y_stride, dec.buf_u[..],
-                dec.buf_v[..], uvo, dec.uv_stride, row - 1, dec.mb_cols,
+                dec.buf_v[..], uvo, dec.uv_stride, row - 1, dec.mb_cols, dec.lf_params[..],
             );
         }
     }
     if run_lf && dec.mb_rows > 0 {
-        vp8_loopfilter_row(
+        vp8_loopfilter_row_scratch(
             dec.lf_hdr, dec.lf_mbs[..], dec.buf_y[..], yo, dec.y_stride, dec.buf_u[..],
-            dec.buf_v[..], uvo, dec.uv_stride, dec.mb_rows - 1, dec.mb_cols,
+            dec.buf_v[..], uvo, dec.uv_stride, dec.mb_rows - 1, dec.mb_cols, dec.lf_params[..],
         );
     }
     return true;
@@ -848,7 +853,11 @@ fn vp8_decode_frame(dec: Vp8Decoder&, data: const u8[:], out: VideoFrame&) -> Vi
     if !dec.ref_hdr.refresh_entropy { dec.entropy_hdr = dec.saved_entropy; }
     vp8_update_ref_slots(dec, cur_slot);
     dec.last_shown = dec.frame_hdr.is_shown;
-    return if dec.last_shown { vp8_export_video_frame(dec, cur_slot, out) } else { VideoError.Ok };
+    var rerr = VideoError.Ok;
+    if dec.last_shown {
+        rerr = vp8_export_video_frame(dec, cur_slot, out);
+    }
+    return rerr;
 }
 
 fn vp8_telem_frame_type(dec: const Vp8Decoder&) -> CodecFrameType {

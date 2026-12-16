@@ -260,26 +260,28 @@ fn av1_scan_pick(tbl: const u16[:], idx: i64) -> i64 {
     return tbl[idx];
 }
 
-fn av1_scan_pos_hi(txsz: i32, idx: i64) -> i64 {
-    if txsz == 14 { return av1_scan_pick(AV1_SCAN_16X4[..], idx); }
-    if txsz == 15 { return av1_scan_pick(AV1_SCAN_8X32[..], idx); }
-    if txsz == 16 { return av1_scan_pick(AV1_SCAN_32X8[..], idx); }
-    if txsz == 17 { return av1_scan_pick(AV1_SCAN_16X32[..], idx); }
-    if txsz == 18 { return av1_scan_pick(AV1_SCAN_32X16[..], idx); }
-    return 0;
+fn av1_scan_table_hi(txsz: i32) -> const u16[:] {
+    if txsz == 9 || txsz == 17 { return AV1_SCAN_16X32[..]; }
+    if txsz == 10 || txsz == 18 { return AV1_SCAN_32X16[..]; }
+    if txsz == 13 { return AV1_SCAN_4X16[..]; }
+    if txsz == 14 { return AV1_SCAN_16X4[..]; }
+    if txsz == 15 { return AV1_SCAN_8X32[..]; }
+    if txsz == 16 { return AV1_SCAN_32X8[..]; }
+    return AV1_SCAN_32X32[..];
+}
+
+fn av1_scan_table(txsz: i32) -> const u16[:] {
+    if txsz == 0 { return AV1_SCAN_4X4[..]; }
+    if txsz == 1 { return AV1_SCAN_8X8[..]; }
+    if txsz == 2 { return AV1_SCAN_16X16[..]; }
+    if txsz <= 4 || txsz == 11 || txsz == 12 { return AV1_SCAN_32X32[..]; }
+    if txsz == 5 { return AV1_SCAN_4X8[..]; }
+    if txsz == 6 { return AV1_SCAN_8X4[..]; }
+    if txsz == 7 { return AV1_SCAN_8X16[..]; }
+    if txsz == 8 { return AV1_SCAN_16X8[..]; }
+    return av1_scan_table_hi(txsz);
 }
 
 fn av1_scan_pos(txsz: i32, idx: i64) -> i64 {
-    if txsz == 0 { return av1_scan_pick(AV1_SCAN_4X4[..], idx); }
-    if txsz == 1 { return av1_scan_pick(AV1_SCAN_8X8[..], idx); }
-    if txsz == 2 { return av1_scan_pick(AV1_SCAN_16X16[..], idx); }
-    if txsz <= 4 || txsz == 11 || txsz == 12 { return av1_scan_pick(AV1_SCAN_32X32[..], idx); }
-    if txsz == 5 { return av1_scan_pick(AV1_SCAN_4X8[..], idx); }
-    if txsz == 6 { return av1_scan_pick(AV1_SCAN_8X4[..], idx); }
-    if txsz == 7 { return av1_scan_pick(AV1_SCAN_8X16[..], idx); }
-    if txsz == 8 { return av1_scan_pick(AV1_SCAN_16X8[..], idx); }
-    if txsz == 9 { return av1_scan_pick(AV1_SCAN_16X32[..], idx); }
-    if txsz == 10 { return av1_scan_pick(AV1_SCAN_32X16[..], idx); }
-    if txsz == 13 { return av1_scan_pick(AV1_SCAN_4X16[..], idx); }
-    return av1_scan_pos_hi(txsz, idx);
+    return av1_scan_pick(av1_scan_table(txsz), idx);
 }

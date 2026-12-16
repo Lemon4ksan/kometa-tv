@@ -332,44 +332,52 @@ fn vp8_left_b_mode(mb: const Vp8MbInfo&, left: const Vp8MbInfo&, b: i64) -> i32 
     return VP8_B_DC_PRED;
 }
 
-fn vp8_read_kf_mb_mode(
-    d:     Vp8BoolDecoder&,
+inline fn vp8_read_kf_mb_mode(
+    rng:   u32&,
+    val:   u64&,
+    bc:    i32&,
+    pos:   i64&,
+    ov:    i64&,
     src:   const u8[:],
     mb:    Vp8MbInfo&,
     left:  const Vp8MbInfo&,
     above: const Vp8MbInfo&,
 ) {
-    let ym = d.read_tree(src, VP8_KF_YMODE_TREE[..], VP8_KF_YMODE_PROBS[..]);
+    let ym = read_tree_local(rng, val, bc, pos, ov, src, VP8_KF_YMODE_TREE[..], VP8_KF_YMODE_PROBS[..]);
     if ym == VP8_B_PRED {
         for b in 16 {
             let am = vp8_above_b_mode(mb, above, b);
             let lm = vp8_left_b_mode(mb, left, b);
             let p_off: i64 = (am * 10 + lm) * 9;
             guard p_off >= 0 && p_off + 9 <= VP8_KF_BMODE_PROBS.len else { break; }
-            mb.b_modes[b] = d.read_tree(src, VP8_BMODE_TREE[..], VP8_KF_BMODE_PROBS[p_off..]);
+            mb.b_modes[b] = read_tree_local(rng, val, bc, pos, ov, src, VP8_BMODE_TREE[..], VP8_KF_BMODE_PROBS[p_off..]);
         }
     }
     mb.y_mode = ym;
-    mb.uv_mode = d.read_tree(src, VP8_UVMODE_TREE[..], VP8_KF_UVMODE_PROBS[..]);
+    mb.uv_mode = read_tree_local(rng, val, bc, pos, ov, src, VP8_UVMODE_TREE[..], VP8_KF_UVMODE_PROBS[..]);
     mb.mv_x = 0;
     mb.mv_y = 0;
     mb.ref_frame = VP8_REF_CURRENT;
 }
 
-fn vp8_read_intra_mb_mode(
-    d:   Vp8BoolDecoder&,
+inline fn vp8_read_intra_mb_mode(
+    rng: u32&,
+    val: u64&,
+    bc:  i32&,
+    pos: i64&,
+    ov:  i64&,
     src: const u8[:],
     mb:  Vp8MbInfo&,
     hdr: const Vp8EntropyHdr&,
 ) {
-    let ym = d.read_tree(src, VP8_YMODE_TREE[..], hdr.y_mode_probs[..]);
+    let ym = read_tree_local(rng, val, bc, pos, ov, src, VP8_YMODE_TREE[..], hdr.y_mode_probs[..]);
     if ym == VP8_B_PRED {
         for b in 16 {
-            mb.b_modes[b] = d.read_tree(src, VP8_BMODE_TREE[..], VP8_DEF_BMODE_PROBS[..]);
+            mb.b_modes[b] = read_tree_local(rng, val, bc, pos, ov, src, VP8_BMODE_TREE[..], VP8_DEF_BMODE_PROBS[..]);
         }
     }
     mb.y_mode = ym;
-    mb.uv_mode = d.read_tree(src, VP8_UVMODE_TREE[..], hdr.uv_mode_probs[..]);
+    mb.uv_mode = read_tree_local(rng, val, bc, pos, ov, src, VP8_UVMODE_TREE[..], hdr.uv_mode_probs[..]);
     mb.mv_x = 0;
     mb.mv_y = 0;
     mb.ref_frame = VP8_REF_CURRENT;
@@ -385,41 +393,66 @@ fn vp8_clamp_mv(mv_x: i32, mv_y: i32, bounds: const Vp8MvClampRect&) -> i32, i32
     return x, y;
 }
 
-fn vp8_read_long_mv_mag(d: Vp8BoolDecoder&, src: const u8[:], mvc: const u8[:]) -> i32 {
+checkfree inline fn vp8_read_long_mv_mag(
+    rng: u32&,
+    val: u64&,
+    bc:  i32&,
+    pos: i64&,
+    ov:  i64&,
+    src: const u8[:],
+    mvc: const u8[:],
+) -> i32 {
     guard mvc.len >= 19 else { return 0; }
     var x: i32 = 0;
     for i in 3 {
-        if d.read_bool(src, mvc[9 + i]) != 0 { x += 1 << (i as! i32); }
+        if read_bool_local(rng, val, bc, pos, ov, src, mvc[9 + i]) != 0 { x += 1 << (i as! i32); }
     }
     var j: i64 = 9;
     while j > 3 {
-        if d.read_bool(src, mvc[9 + j]) != 0 { x += 1 << (j as! i32); }
+        if read_bool_local(rng, val, bc, pos, ov, src, mvc[9 + j]) != 0 { x += 1 << (j as! i32); }
         j -= 1;
     }
-    if (x & 0xFFF0) == 0 || d.read_bool(src, mvc[12]) != 0 {
+    if (x & 0xFFF0) == 0 || read_bool_local(rng, val, bc, pos, ov, src, mvc[12]) != 0 {
         x += 8;
     }
     return x;
 }
 
-fn vp8_read_mv_comp(d: Vp8BoolDecoder&, src: const u8[:], mvc: const u8[:]) -> i32 {
+checkfree inline fn vp8_read_mv_comp(
+    rng: u32&,
+    val: u64&,
+    bc:  i32&,
+    pos: i64&,
+    ov:  i64&,
+    src: const u8[:],
+    mvc: const u8[:],
+) -> i32 {
     guard mvc.len >= 19 else { return 0; }
-    var x = if d.read_bool(src, mvc[0]) != 0 {
-        vp8_read_long_mv_mag(d, src, mvc)
+    var x = if read_bool_local(rng, val, bc, pos, ov, src, mvc[0]) != 0 {
+        vp8_read_long_mv_mag(rng, val, bc, pos, ov, src, mvc)
     } else {
-        d.read_tree(src, VP8_SMALL_MV_TREE[..], mvc[2..])
+        read_tree_local(rng, val, bc, pos, ov, src, VP8_SMALL_MV_TREE[..], mvc[2..])
     };
-    if x != 0 && d.read_bool(src, mvc[1]) != 0 {
+    if x != 0 && read_bool_local(rng, val, bc, pos, ov, src, mvc[1]) != 0 {
         x = -x;
     }
     return x << 1;
 }
 
-fn vp8_read_mv(d: Vp8BoolDecoder&, src: const u8[:], probs: const u8[:]) -> i32, i32 {
-    guard probs.len >= 38 else { return 0, 0; }
-    let my = vp8_read_mv_comp(d, src, probs[0..]);
-    let mx = vp8_read_mv_comp(d, src, probs[19..]);
-    return mx, my;
+checkfree inline fn vp8_read_mv(
+    rng:    u32&,
+    val:    u64&,
+    bc:     i32&,
+    pos:    i64&,
+    ov:     i64&,
+    src:    const u8[:],
+    probs:  const u8[:],
+    mx_out: i32&,
+    my_out: i32&,
+) {
+    guard probs.len >= 38 else { mx_out = 0; my_out = 0; return; }
+    my_out = vp8_read_mv_comp(rng, val, bc, pos, ov, src, probs[0..]);
+    mx_out = vp8_read_mv_comp(rng, val, bc, pos, ov, src, probs[19..]);
 }
 
 fn vp8_apply_mv_bias(
@@ -549,7 +582,11 @@ fn vp8_sub_mv_neighbor(
 }
 
 fn vp8_read_split_sub_mv(
-    d:       Vp8BoolDecoder&,
+    rng:     u32&,
+    val:     u64&,
+    bc:      i32&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
     mb:      const Vp8MbInfo&,
     left:    const Vp8MbInfo&,
@@ -573,11 +610,13 @@ fn vp8_read_split_sub_mv(
     } else if lez {
         ctx = 1;
     }
-    let sub_mode = d.read_tree(src, VP8_SUBMV_REF_TREE[..], VP8_SUBMV_REF_PROBS[ctx * 3..]);
+    let sub_mode = read_tree_local(rng, val, bc, pos, ov, src, VP8_SUBMV_REF_TREE[..], VP8_SUBMV_REF_PROBS[ctx * 3..]);
     if sub_mode == VP8_LEFT4X4 { return lx, ly; }
     if sub_mode == VP8_ABOVE4X4 { return ax, ay; }
     if sub_mode == VP8_NEW4X4 {
-        let rx, ry = vp8_read_mv(d, src, hdr.mv_probs[..]);
+        var rx: i32 = 0;
+        var ry: i32 = 0;
+        vp8_read_mv(rng, val, bc, pos, ov, src, hdr.mv_probs[..], rx, ry);
         return rx + best_x, ry + best_y;
     }
     return 0, 0;
@@ -592,7 +631,11 @@ fn vp8_find_part_first(p_off: i64, part_id: i32) -> i64 {
 }
 
 fn vp8_read_split_mv(
-    d:      Vp8BoolDecoder&,
+    rng:    u32&,
+    val:    u64&,
+    bc:     i32&,
+    pos:    i64&,
+    ov:     i64&,
     src:    const u8[:],
     mb:     Vp8MbInfo&,
     left:   const Vp8MbInfo&,
@@ -601,7 +644,7 @@ fn vp8_read_split_mv(
     best_x: i32,
     best_y: i32,
 ) {
-    let pid = d.read_tree(src, VP8_SPLIT_MV_TREE[..], VP8_SPLIT_MV_PROBS[..]);
+    let pid = read_tree_local(rng, val, bc, pos, ov, src, VP8_SPLIT_MV_TREE[..], VP8_SPLIT_MV_PROBS[..]);
     let p_off: i64 = pid * 16;
     guard p_off >= 0 && p_off + 16 <= VP8_MV_PARTITIONS.len else { return; }
     var mask: u32 = 0;
@@ -609,7 +652,7 @@ fn vp8_read_split_mv(
     while mask < 0xFFFF {
         let first_k = vp8_find_part_first(p_off, j);
         guard first_k < 16 else { break; }
-        let mvx, mvy = vp8_read_split_sub_mv(d, src, mb, left, above, hdr, first_k, best_x, best_y);
+        let mvx, mvy = vp8_read_split_sub_mv(rng, val, bc, pos, ov, src, mb, left, above, hdr, first_k, best_x, best_y);
         for k in 16 {
             if VP8_MV_PARTITIONS[p_off + k] == j {
                 mb.b_mvs_x[k] = mvx;
@@ -623,15 +666,27 @@ fn vp8_read_split_mv(
     mb.mv_y = mb.b_mvs_y[15];
 }
 
-fn vp8_read_segment_id(d: Vp8BoolDecoder&, src: const u8[:], seg: const Vp8SegHdr&) -> i32 {
-    if d.read_bool(src, seg.tree_probs[0]) != 0 {
-        return 2 + d.read_bool(src, seg.tree_probs[2]);
+inline fn vp8_read_segment_id(
+    rng: u32&,
+    val: u64&,
+    bc:  i32&,
+    pos: i64&,
+    ov:  i64&,
+    src: const u8[:],
+    seg: const Vp8SegHdr&,
+) -> i32 {
+    if read_bool_local(rng, val, bc, pos, ov, src, seg.tree_probs[0]) != 0 {
+        return 2 + read_bool_local(rng, val, bc, pos, ov, src, seg.tree_probs[2]);
     }
-    return d.read_bool(src, seg.tree_probs[1]);
+    return read_bool_local(rng, val, bc, pos, ov, src, seg.tree_probs[1]);
 }
 
-fn vp8_read_inter_mb_mode(
-    d:         Vp8BoolDecoder&,
+inline fn vp8_read_inter_mb_mode(
+    rng:       u32&,
+    val:       u64&,
+    bc:        i32&,
+    pos:       i64&,
+    ov:        i64&,
     src:       const u8[:],
     mb:        Vp8MbInfo&,
     left:      const Vp8MbInfo&,
@@ -641,8 +696,8 @@ fn vp8_read_inter_mb_mode(
     sign_bias: const bool[:],
     bounds:    const Vp8MvClampRect&,
 ) {
-    mb.ref_frame = if d.read_bool(src, ent.prob_last) != 0 {
-        2 + d.read_bool(src, ent.prob_gf)
+    mb.ref_frame = if read_bool_local(rng, val, bc, pos, ov, src, ent.prob_last) != 0 {
+        2 + read_bool_local(rng, val, bc, pos, ov, src, ent.prob_gf)
     } else {
         VP8_REF_LAST
     };
@@ -658,7 +713,7 @@ fn vp8_read_inter_mb_mode(
         if c > 5 { c = 5; }
         probs[i] = VP8_MV_COUNTS_TO_PROBS[c * 4 + i];
     }
-    let ym = d.read_tree(src, VP8_MV_REF_TREE[..], probs[..]);
+    let ym = read_tree_local(rng, val, bc, pos, ov, src, VP8_MV_REF_TREE[..], probs[..]);
     mb.y_mode = ym;
     mb.uv_mode = ym;
 
@@ -675,17 +730,23 @@ fn vp8_read_inter_mb_mode(
         mb.mv_y = 0;
     } else if ym == VP8_NEWMV {
         let bx, by = vp8_clamp_mv(near_x[0], near_y[0], bounds);
-        let dx, dy = vp8_read_mv(d, src, ent.mv_probs[..]);
+        var dx: i32 = 0;
+        var dy: i32 = 0;
+        vp8_read_mv(rng, val, bc, pos, ov, src, ent.mv_probs[..], dx, dy);
         mb.mv_x = bx + dx;
         mb.mv_y = by + dy;
     } else {
         let bx, by = vp8_clamp_mv(near_x[0], near_y[0], bounds);
-        vp8_read_split_mv(d, src, mb, left, above, ent, bx, by);
+        vp8_read_split_mv(rng, val, bc, pos, ov, src, mb, left, above, ent, bx, by);
     }
 }
 
-fn vp8_decode_one_mb_mode(
-    d:         Vp8BoolDecoder&,
+inline fn vp8_decode_one_mb_mode(
+    rng:       u32&,
+    val:       u64&,
+    bc:        i32&,
+    pos:       i64&,
+    ov:        i64&,
     src:       const u8[:],
     mb:        Vp8MbInfo&,
     left:      const Vp8MbInfo&,
@@ -698,21 +759,21 @@ fn vp8_decode_one_mb_mode(
     bounds:    const Vp8MvClampRect&,
 ) {
     if seg.update_map {
-        mb.segment_id = vp8_read_segment_id(d, src, seg);
+        mb.segment_id = vp8_read_segment_id(rng, val, bc, pos, ov, src, seg);
     } else if is_kf {
         mb.segment_id = 0;
     }
     mb.skip_coeff = if ent.coeff_skip_enabled {
-        d.read_bool(src, ent.coeff_skip_prob) != 0
+        read_bool_local(rng, val, bc, pos, ov, src, ent.coeff_skip_prob) != 0
     } else {
         false
     };
     if is_kf {
-        vp8_read_kf_mb_mode(d, src, mb, left, above);
-    } else if d.read_bool(src, ent.prob_inter) != 0 {
-        vp8_read_inter_mb_mode(d, src, mb, left, above, aboveleft, ent, sign_bias, bounds);
+        vp8_read_kf_mb_mode(rng, val, bc, pos, ov, src, mb, left, above);
+    } else if read_bool_local(rng, val, bc, pos, ov, src, ent.prob_inter) != 0 {
+        vp8_read_inter_mb_mode(rng, val, bc, pos, ov, src, mb, left, above, aboveleft, ent, sign_bias, bounds);
     } else {
-        vp8_read_intra_mb_mode(d, src, mb, ent);
+        vp8_read_intra_mb_mode(rng, val, bc, pos, ov, src, mb, ent);
     }
 }
 
@@ -743,11 +804,16 @@ fn vp8_decode_mb_row_modes(
         to_bottom: ((mb_rows - row) as! i32) * 128,
     };
 
+    var rng = d.range;
+    var val = d.value;
+    var bc = d.bit_count;
+    var pos = d.pos;
+    var ov = d.overread_bytes;
     for col in mb_cols {
         let cur = cur_base + col;
         let abv = abv_base + col;
         vp8_decode_one_mb_mode(
-            d, src, mbs[cur], mbs[cur - 1], mbs[abv], mbs[abv - 1], is_kf, seg, ent, sign_bias,
+            rng, val, bc, pos, ov, src, mbs[cur], mbs[cur - 1], mbs[abv], mbs[abv - 1], is_kf, seg, ent, sign_bias,
             bounds,
         );
         if !is_kf {
@@ -755,4 +821,9 @@ fn vp8_decode_mb_row_modes(
             bounds.to_right -= 128;
         }
     }
+    d.range = rng;
+    d.value = val;
+    d.bit_count = bc;
+    d.pos = pos;
+    d.overread_bytes = ov;
 }

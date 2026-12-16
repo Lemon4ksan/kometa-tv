@@ -162,11 +162,13 @@ fn h264_read_total_zeros(br: H264BitReader&, rbsp: const u8[:], tc: i32, max_coe
     if max_coeff == 4 {
         let s: i64 = H264_TZ2_OFF[tc - 1];
         let e: i64 = H264_TZ2_OFF[tc];
+        guard s >= 0 && s <= e && e <= H264_TZ2_VLC.len else { return false; }
         v, ok = h264_read_vlc(br, rbsp, H264_TZ2_VLC[s..e], 3);
     } else {
         guard tc <= 15 else { return false; }
         let s: i64 = H264_TZ4_OFF[tc - 1];
         let e: i64 = H264_TZ4_OFF[tc];
+        guard s >= 0 && s <= e && e <= H264_TZ4_VLC.len else { return false; }
         v, ok = h264_read_vlc(br, rbsp, H264_TZ4_VLC[s..e], 9);
     }
     if !ok { return false; }
@@ -182,6 +184,7 @@ fn h264_read_run_before(br: H264BitReader&, rbsp: const u8[:], zeros_left: i32, 
     if zeros_left <= 6 {
         let s: i64 = H264_RUN_OFF[zeros_left - 1];
         let e: i64 = H264_RUN_OFF[zeros_left];
+        guard s >= 0 && s <= e && e <= H264_RUN_VLC.len else { return false; }
         let v, ok = h264_read_vlc(br, rbsp, H264_RUN_VLC[s..e], 3);
         if !ok { return false; }
         let r = v as! i32;
@@ -235,7 +238,8 @@ fn h264_place_cavlc_coeffs(
     }
     var coeff_num: i32 = -1;
     for j in 0..tc {
-        let idx = tc - 1 - j;
+        let idx = (tc - 1 - j) as! i64;
+        guard idx >= 0 && idx < 16 else { return false; }
         coeff_num += runs[idx] + 1;
         if coeff_num < 0 || coeff_num >= max_coeff { return false; }
         out_scan[coeff_num] = level_vals[idx] as! i16;
@@ -283,7 +287,28 @@ fn h264_combine_nc(avail_a: bool, na: i32, avail_b: bool, nb: i32) -> i32 {
     return 0;
 }
 
-fn h264_cavlc_grid_nc(
+checkfree inline fn h264_cavlc_nb_nz(
+    b_local:     i64,
+    mb_coord:    i64,
+    nb_mb_idx:   i64,
+    nb_nz_idx:   i64,
+    cur_slice:   i32,
+    mb_slice_id: const i32[:],
+    nz_grid:     const u8[:],
+    n_out:       i32&,
+) -> bool {
+    let avail = if b_local > 0 {
+        true
+    } else if mb_coord > 0 && nb_mb_idx >= 0 && nb_mb_idx < mb_slice_id.len {
+        mb_slice_id[nb_mb_idx] == cur_slice
+    } else {
+        false
+    };
+    n_out = if avail && nb_nz_idx >= 0 && nb_nz_idx < nz_grid.len { nz_grid[nb_nz_idx] } else { 0 };
+    return avail;
+}
+
+checkfree fn h264_cavlc_grid_nc(
     mb_x:        i64,
     mb_y:        i64,
     bx:          i64,
@@ -299,12 +324,18 @@ fn h264_cavlc_grid_nc(
     let stride = mb_width * blocks_per;
     let gx = mb_x * blocks_per + bx;
     let gy = mb_y * blocks_per + by;
-    guard gy * stride + gx < nz_grid.len && mb_y * mb_width + mb_x < mb_slice_id.len else { return 0; }
+    let mb_idx = mb_y * mb_width + mb_x;
+    let nz_idx = gy * stride + gx;
+    guard gx > 0 || mb_x == 0 else { return 0; }
+    guard gy > 0 || mb_y == 0 else { return 0; }
+    guard mb_idx >= 0 && mb_idx < mb_slice_id.len && nz_idx >= 0 && nz_idx < nz_grid.len else { return 0; }
 
-    let avail_a = bx > 0 || (mb_x > 0 && mb_slice_id[mb_y * mb_width + mb_x - 1] == cur_slice);
-    let na: i32 = if avail_a { nz_grid[gy * stride + gx - 1] } else { 0 };
-    let avail_b = by > 0 || (mb_y > 0 && mb_slice_id[(mb_y - 1) * mb_width + mb_x] == cur_slice);
-    let nb: i32 = if avail_b { nz_grid[(gy - 1) * stride + gx] } else { 0 };
+    var na: i32 = 0;
+    let avail_a = h264_cavlc_nb_nz(bx, mb_x, mb_idx - 1, nz_idx - 1, cur_slice, mb_slice_id, nz_grid, na);
+    var nb: i32 = 0;
+    let avail_b = h264_cavlc_nb_nz(
+        by, mb_y, (mb_y - 1) * mb_width + mb_x, (gy - 1) * stride + gx, cur_slice, mb_slice_id, nz_grid, nb,
+    );
     return h264_combine_nc(avail_a, na, avail_b, nb);
 }
 

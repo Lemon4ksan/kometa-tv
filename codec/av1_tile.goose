@@ -22,13 +22,13 @@ fn av1_read_mv_component(ts: Av1TileState&, src: const u8[:], comp: i64, use_fp:
     if cl == 0 {
         up = av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.mv_comp[comp].class0[..]);
         if use_fp {
-            fp = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.mv_comp[comp].class0_fp[up * 4..], 3);
+            fp = av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.mv_comp[comp].class0_fp[up * 4..], 3);
             if use_hp { hp = av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.mv_comp[comp].class0_hp[..]); }
         }
     } else {
         up = av1_read_mv_comp_bits(ts, src, comp, cl);
         if use_fp {
-            fp = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.mv_comp[comp].classN_fp[..], 3);
+            fp = av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.mv_comp[comp].classN_fp[..], 3);
             if use_hp { hp = av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.mv_comp[comp].classN_hp[..]); }
         }
     }
@@ -37,7 +37,7 @@ fn av1_read_mv_component(ts: Av1TileState&, src: const u8[:], comp: i64, use_fp:
 }
 
 fn av1_read_mv_residual(ts: Av1TileState&, src: const u8[:], mv: Av1Mv&, use_fp: bool, use_hp: bool) {
-    let j = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.mv_joint[..], 3);
+    let j = av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.mv_joint[..], 3);
     var dy: i32 = 0;
     var dx: i32 = 0;
     if (j & AV1_MV_JOINT_V) != 0 { dy = av1_read_mv_component(ts, src, 0, use_fp, use_hp); }
@@ -47,6 +47,7 @@ fn av1_read_mv_residual(ts: Av1TileState&, src: const u8[:], mv: Av1Mv&, use_fp:
 }
 
 fn av1_findoddzero(buf: const u8[:], off: i64, cnt: i32) -> bool {
+    guard cnt > 0 && off >= 0 && off + ((cnt as! i64) - 1) * 2 < buf.len else { return false; }
     for n in 0..cnt {
         if buf[off + n * 2] == 0 { return true; }
     }
@@ -361,14 +362,16 @@ fn av1_warp_add_sample(
     sy:    i32,
     rp:    const Av1RefMvBlock&,
 ) {
-    let rw: i32 = AV1_BLOCK_DIMS[(rp.bs as! i32) * 4];
-    let rh: i32 = AV1_BLOCK_DIMS[(rp.bs as! i32) * 4 + 1];
+    let rw:  i32 = AV1_BLOCK_DIMS[(rp.bs as! i32) * 4];
+    let rh:  i32 = AV1_BLOCK_DIMS[(rp.bs as! i32) * 4 + 1];
+    let idx: i64 = np;
+    guard idx >= 0 && idx < in_x.len && idx < in_y.len && idx < out_x.len && idx < out_y.len else { return; }
     let px = 16 * (2 * dx + sx * rw) - 8;
     let py = 16 * (2 * dy + sy * rh) - 8;
-    in_x[np] = px;
-    in_y[np] = py;
-    out_x[np] = px + rp.mv0.x;
-    out_y[np] = py + rp.mv0.y;
+    in_x[idx] = px;
+    in_y[idx] = py;
+    out_x[idx] = px + rp.mv0.x;
+    out_y[idx] = py + rp.mv0.y;
     np += 1;
 }
 
@@ -525,7 +528,8 @@ fn av1_read_seg_id(
         seg_pred = av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.m_seg_pred[ctx * 2..]);
         if seg_pred != 0 { return av1_read_temporal_seg(w, w4, h4, err); }
     }
-    let pred_id, seg_ctx = av1_get_cur_segid(w.by, w.bx, have_t, have_l, w.cur_seg[..], w.b4_stride);
+    var seg_ctx: i64 = 0;
+    let pred_id = av1_get_cur_segid(w.by, w.bx, have_t, have_l, w.cur_seg[..], w.b4_stride, seg_ctx);
     if skip_blk { return pred_id; }
     let diff = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_seg_id[seg_ctx * 8..], 7);
     let max_active = hdr.seg.seg_data.last_active_segid + 1;
@@ -558,7 +562,7 @@ fn av1_read_cdef_idx(
 }
 
 fn av1_decode_delta_sym(ts: Av1TileState&, src: const u8[:], cdf: u16[:], res_log2: i32) -> i32 {
-    var d = av1_msac_decode_symbol_adapt(ts.msac, src, cdf, 3);
+    var d = av1_msac_decode_symbol_const(ts.msac, src, cdf, 3);
     if d == 3 {
         let n_bits = 1 + av1_msac_decode_bools(ts.msac, src, 3);
         d = av1_msac_decode_bools(ts.msac, src, n_bits) + 1 + (1 << (n_bits as! u32));
@@ -687,7 +691,7 @@ fn av1_read_filter_intra(ts: Av1TileState&, seq: const Av1SequenceHeader&, src: 
     if b.y_mode != AV1_DC_PRED || b.pal_sz[0] != 0 || imax(blw, blh) > 3 || !seq.filter_intra { return; }
     if av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.m_use_filter_intra[(bs - AV1_BS_32x32) * 2..]) != 0 {
         b.y_mode = AV1_FILTER_PRED;
-        b.y_angle = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_filter_intra[..], 4);
+        b.y_angle = av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.m_filter_intra[..], 4);
     }
 }
 
@@ -744,7 +748,11 @@ fn av1_read_intra_tx(w: const Av1TileWork&, ts: Av1TileState&, hdr: const Av1Fra
         let lw: i32 = AV1_TXFM_DIMS[b.tx * 8 + 2];
         let lh: i32 = AV1_TXFM_DIMS[b.tx * 8 + 3];
         let tctx = av1_ctx_tx(a_ctx, w.l_ctx, lw, lh, by4, bx4);
-        var depth = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_txsz[((tmax - 1) * 3 + tctx) * 4..], imin(tmax, 2));
+        var depth = if tmax >= 2 {
+            av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.m_txsz[((tmax - 1) * 3 + tctx) * 4..], 2)
+        } else {
+            av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.m_txsz[((tmax - 1) * 3 + tctx) * 4..], 1)
+        };
         while depth > 0 {
             b.tx = AV1_TXFM_DIMS[b.tx * 8 + 6];
             depth -= 1;
@@ -1256,7 +1264,7 @@ fn av1_decode_inter_ii(ts: Av1TileState&, seq: const Av1SequenceHeader&, src: co
         b.ii_type = AV1_II_NONE;
         return;
     }
-    b.ii_mode = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_interintra_mode[ii_grp * 4..], 3);
+    b.ii_mode = av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.m_interintra_mode[ii_grp * 4..], 3);
     let wc: i64 = AV1_WEDGE_CTX_LUT[bs];
     b.ii_type = AV1_II_BLEND + av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.m_interintra_wedge[wc * 2..]);
     if b.ii_type == AV1_II_WEDGE { b.wedge_idx = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_wedge_idx[wc * 16..], 15); }
@@ -1299,7 +1307,7 @@ fn av1_decode_inter_ii_and_mm(
     av1_find_matching_ref(w, ts, rf, intra_ef, bw4, bh4, w4, h4, have_l, have_t, b.ref_i[0], mask[..]);
     let allow_warp = w.ref_scale_x[b.ref_i[0]] == 0 && !hdr.force_integer_mv && hdr.warp_motion && (mask[0] | mask[1]) != 0;
     b.motion_mode = if allow_warp {
-        av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_motion_mode[bs * 4..], 2)
+        av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.m_motion_mode[bs * 4..], 2)
     } else {
         av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.m_obmc[bs * 2..])
     };
@@ -1359,10 +1367,10 @@ inline fn av1_read_inter_filter(
     if !has_subpel { return (AV1_FILTER_8TAP_REGULAR << 8) | AV1_FILTER_8TAP_REGULAR; }
     let comp: i32 = if b.comp_type != AV1_COMP_INTER_NONE { 1 } else { 0 };
     let c1 = av1_ctx_filter(a_ctx, l_ctx, comp, 0, b.ref_i[0], by4, bx4);
-    let f0 = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_filter[c1 * 4..], 2);
+    let f0 = av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.m_filter[c1 * 4..], 2);
     if !seq.dual_filter { return (f0 << 8) | f0; }
     let c2 = av1_ctx_filter(a_ctx, l_ctx, comp, 1, b.ref_i[0], by4, bx4);
-    let f1 = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_filter[(8 + c2) * 4..], 2);
+    let f1 = av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.m_filter[(8 + c2) * 4..], 2);
     return (f1 << 8) | f0;
 }
 
@@ -1378,21 +1386,34 @@ fn av1_update_inter_side(
     f1:       u8,
     seg_pred: u8,
 ) {
+    let o:   i64 = off;
+    let cnt: i64 = sz4;
+    if cnt <= 0 { return; }
+    let po = pal_off + o;
+    guard o >= 0 && o + cnt <= 32 && po >= 0 && po <= pal_uv.len else { return; }
+    let puv = pal_uv[po..];
+    guard cnt <= puv.len else { return; }
     let sm: u8 = if b.skip_mode { 1 } else { 0 };
     let sk: u8 = if b.skip { 1 } else { 0 };
-    av1_fill_u8(edge.seg_pred[..], off, sz4, seg_pred);
-    av1_fill_u8(edge.skip_mode[..], off, sz4, sm);
-    av1_fill_u8(edge.intra[..], off, sz4, 0);
-    av1_fill_u8(edge.skip[..], off, sz4, sk);
-    av1_fill_u8(edge.pal_sz[..], off, sz4, 0);
-    av1_fill_u8(pal_uv, pal_off + off, sz4, 0);
-    av1_fill_i8(edge.tx_intra[..], off, sz4, tx_lsz);
-    av1_fill_u8(edge.comp_type[..], off, sz4, b.comp_type as! u8);
-    av1_fill_u8(edge.filter[..], off, sz4, f0);
-    av1_fill_u8(edge.filter[..], 32 + off, sz4, f1);
-    av1_fill_u8(edge.mode[..], off, sz4, b.inter_mode as! u8);
-    av1_fill_i8(edge.ref_i[..], off, sz4, b.ref_i[0] as! i8);
-    av1_fill_i8(edge.ref_i[..], 32 + off, sz4, b.ref_i[1] as! i8);
+    let ct = b.comp_type as! u8;
+    let md = b.inter_mode as! u8;
+    let r0 = b.ref_i[0] as! i8;
+    let r1 = b.ref_i[1] as! i8;
+    for i in cnt {
+        edge.seg_pred[o + i] = seg_pred;
+        edge.skip_mode[o + i] = sm;
+        edge.intra[o + i] = 0;
+        edge.skip[o + i] = sk;
+        edge.pal_sz[o + i] = 0;
+        puv[i] = 0;
+        edge.tx_intra[o + i] = tx_lsz;
+        edge.comp_type[o + i] = ct;
+        edge.filter[o + i] = f0;
+        edge.filter[32 + o + i] = f1;
+        edge.mode[o + i] = md;
+        edge.ref_i[o + i] = r0;
+        edge.ref_i[32 + o + i] = r1;
+    }
 }
 
 fn av1_read_inter_is_comp(
@@ -1410,7 +1431,8 @@ fn av1_read_inter_is_comp(
     have_l: bool,
 ) -> bool {
     if b.skip_mode { return true; }
-    let seg_clear = !hdr.seg.enabled || (hdr.seg.seg_data.d[b.seg_id].ref_frame == -1 && !hdr.seg.seg_data.d[b.seg_id].globalmv && !hdr.seg.seg_data.d[b.seg_id].skip);
+    let sd = hdr.seg.seg_data.d[b.seg_id];
+    let seg_clear = !hdr.seg.enabled || (sd.ref_frame == -1 && !sd.globalmv && !sd.skip);
     if !seg_clear || !hdr.switchable_comp_refs || imin(bw4, bh4) <= 1 { return false; }
     let cctx = av1_ctx_comp(w.a_ctx[a_idx], w.l_ctx, by4, bx4, have_t, have_l);
     let res = av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.m_comp[cctx * 2..]) != 0;
@@ -1542,12 +1564,13 @@ fn av1_decode_b_skip_flags(
     bw4:   i32,
     bh4:   i32,
 ) {
-    let seg_clear = !hdr.seg.enabled || (hdr.seg.seg_data.d[b.seg_id].ref_frame == -1 && !hdr.seg.seg_data.d[b.seg_id].globalmv && !hdr.seg.seg_data.d[b.seg_id].skip);
+    let sd = hdr.seg.seg_data.d[b.seg_id];
+    let seg_clear = !hdr.seg.enabled || (sd.ref_frame == -1 && !sd.globalmv && !sd.skip);
     if seg_clear && hdr.skip_mode_enabled && imin(bw4, bh4) > 1 {
         let smctx: i64 = (a_ctx.skip_mode[bx4] as! i64) + w.l_ctx.skip_mode[by4];
         b.skip_mode = av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.m_skip_mode[smctx * 2..]) != 0;
     }
-    if b.skip_mode || (hdr.seg.enabled && hdr.seg.seg_data.d[b.seg_id].skip) {
+    if b.skip_mode || (hdr.seg.enabled && sd.skip) {
         b.skip = true;
     } else {
         let sctx: i64 = (a_ctx.skip[bx4] as! i64) + w.l_ctx.skip[by4];
@@ -1931,7 +1954,7 @@ fn av1_read_lr_sgrproj(lr: Av1LrUnit&, lr_ref: Av1LrUnit&, ts: Av1TileState&, sr
 
 fn av1_read_lr_info(lr: Av1LrUnit&, lr_ref: Av1LrUnit&, ts: Av1TileState&, src: const u8[:], p: i64, ftype: i32) {
     if ftype == AV1_RESTORATION_SWITCHABLE {
-        let f = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_restore_switchable[..], 2);
+        let f = av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.m_restore_switchable[..], 2);
         lr.rest_type = (f + (if f != 0 { 1 } else { 0 })) as! u8;
     } else {
         let cdf = if ftype == AV1_RESTORATION_WIENER { ts.cdf.m_restore_wiener[..] } else { ts.cdf.m_restore_sgrproj[..] };

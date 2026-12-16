@@ -119,26 +119,28 @@ fn av1_cfl_delta(alpha: i32, ac_val: i32) -> i32 {
     return if diff < 0 { -mag } else { mag };
 }
 
-fn av1_resolve_angle_mode(mode: i32, angle_delta: i32, have_left: bool, have_top: bool) -> i32, i32 {
+inline fn av1_resolve_angle_mode(mode: i32, angle_delta: i32, have_left: bool, have_top: bool, ang_out: i32&) -> i32 {
     let ang: i32 = AV1_BASE_ANGLES[mode - AV1_VERT_PRED] + 3 * angle_delta;
-    if ang < 90 && have_top { return AV1_IMPL_Z1, ang; }
-    if ang <= 90 { return AV1_IMPL_VERT, ang; }
-    if ang < 180 { return AV1_IMPL_Z2, ang; }
-    if ang > 180 && have_left { return AV1_IMPL_Z3, ang; }
-    return AV1_IMPL_HOR, ang;
+    ang_out = ang;
+    if ang < 90 && have_top { return AV1_IMPL_Z1; }
+    if ang <= 90 { return AV1_IMPL_VERT; }
+    if ang < 180 { return AV1_IMPL_Z2; }
+    if ang > 180 && have_left { return AV1_IMPL_Z3; }
+    return AV1_IMPL_HOR;
 }
 
-fn av1_resolve_intra_mode(mode: i32, angle_delta: i32, have_left: bool, have_top: bool) -> i32, i32 {
+inline fn av1_resolve_intra_mode(mode: i32, angle_delta: i32, have_left: bool, have_top: bool, ang_out: i32&) -> i32 {
     if mode >= AV1_VERT_PRED && mode <= AV1_VERT_LEFT_PRED {
-        return av1_resolve_angle_mode(mode, angle_delta, have_left, have_top);
+        return av1_resolve_angle_mode(mode, angle_delta, have_left, have_top, ang_out);
     }
     let idx: i64 = (if have_left { 2 } else { 0 }) + (if have_top { 1 } else { 0 });
-    if mode == AV1_DC_PRED { return AV1_DC_MODE_MAP[idx], 0; }
-    if mode == AV1_PAETH_PRED { return AV1_PAETH_MODE_MAP[idx], 0; }
-    if mode == AV1_SMOOTH_PRED { return AV1_IMPL_SMOOTH, 0; }
-    if mode == AV1_SMOOTH_V_PRED { return AV1_IMPL_SMOOTH_V, 0; }
-    if mode == AV1_SMOOTH_H_PRED { return AV1_IMPL_SMOOTH_H, 0; }
-    return AV1_IMPL_FILTER, angle_delta;
+    if mode == AV1_DC_PRED { ang_out = 0; return AV1_DC_MODE_MAP[idx]; }
+    if mode == AV1_PAETH_PRED { ang_out = 0; return AV1_PAETH_MODE_MAP[idx]; }
+    if mode == AV1_SMOOTH_PRED { ang_out = 0; return AV1_IMPL_SMOOTH; }
+    if mode == AV1_SMOOTH_V_PRED { ang_out = 0; return AV1_IMPL_SMOOTH_V; }
+    if mode == AV1_SMOOTH_H_PRED { ang_out = 0; return AV1_IMPL_SMOOTH_H; }
+    ang_out = angle_delta;
+    return AV1_IMPL_FILTER;
 }
 
 fn av1_prep_bl_edge(
@@ -181,13 +183,15 @@ fn av1_prep_left_edge(
 ) {
     let sz:        i64 = th4 * 4;
     let left_base: i64 = AV1_EDGE_TL - sz;
+    guard sz > 0 && left_base >= 0 && AV1_EDGE_TL < edge.len else { return; }
     if !have_left {
-        let fill: u8 = if have_top { top_src[top_off] } else { 129 };
+        let fill: u8 = if have_top && top_off >= 0 && top_off < top_src.len { top_src[top_off] } else { 129 };
         for i in sz { edge[left_base + i] = fill; }
         return;
     }
     let avail:   i64 = (h4 - y4) * 4;
     let px_have: i64 = if sz < avail { sz } else { avail };
+    guard px_have > 0 && stride > 0 && dst_off >= 1 && dst_off + (px_have - 1) * stride - 1 < dst.len else { return; }
     for i in px_have { edge[left_base + sz - 1 - i] = dst[dst_off + i * stride - 1]; }
     let fill = edge[left_base + sz - px_have];
     for i in 0..(sz - px_have) { edge[left_base + i] = fill; }
@@ -205,6 +209,7 @@ fn av1_prep_tr_edge(
 ) {
     let sz:       i64 = tw4 * 4;
     let top_base: i64 = AV1_EDGE_TL + 1;
+    guard sz > 0 && top_base + 2 * sz <= edge.len else { return; }
     if !have_tr || !have_top || x4 + tw4 >= w4 {
         let fill = edge[top_base + sz - 1];
         for i in sz { edge[top_base + sz + i] = fill; }
@@ -212,6 +217,7 @@ fn av1_prep_tr_edge(
     }
     let avail:   i64 = (w4 - x4 - tw4) * 4;
     let px_have: i64 = if sz < avail { sz } else { avail };
+    guard px_have > 0 && top_off + sz >= 0 && top_off + sz + px_have <= top_src.len else { return; }
     for i in px_have { edge[top_base + sz + i] = top_src[top_off + sz + i]; }
     let fill = edge[top_base + sz + px_have - 1];
     for i in px_have..sz { edge[top_base + sz + i] = fill; }
@@ -231,13 +237,15 @@ fn av1_prep_top_edge(
 ) {
     let sz:       i64 = tw4 * 4;
     let top_base: i64 = AV1_EDGE_TL + 1;
+    guard sz > 0 && top_base + sz <= edge.len else { return; }
     if !have_top {
-        let fill: u8 = if have_lft { dst[dst_off - 1] } else { 127 };
+        let fill: u8 = if have_lft && dst_off >= 1 && dst_off - 1 < dst.len { dst[dst_off - 1] } else { 127 };
         for i in sz { edge[top_base + i] = fill; }
         return;
     }
     let avail:   i64 = (w4 - x4) * 4;
     let px_have: i64 = if sz < avail { sz } else { avail };
+    guard px_have > 0 && top_off >= 0 && top_off + px_have <= top_src.len else { return; }
     for i in px_have { edge[top_base + i] = top_src[top_off + i]; }
     let fill = edge[top_base + px_have - 1];
     for i in px_have..sz { edge[top_base + i] = fill; }
@@ -288,7 +296,8 @@ fn av1_prepare_intra_edges(
     angle_delta: i32,
     edge:        u8[:],
 ) -> i32, i32 {
-    let mode, ang = av1_resolve_intra_mode(raw_mode, angle_delta, have_left, have_top);
+    var ang: i32 = 0;
+    let mode = av1_resolve_intra_mode(raw_mode, angle_delta, have_left, have_top, ang);
     let mask: i32 = AV1_IMPL_EDGE_MASK[mode];
     let top_src = if has_top_sb { top_sb } else { dst };
     let top_off: i64 = if has_top_sb { top_sb_off + x4 * 4 } else { dst_off - stride };
@@ -329,76 +338,126 @@ fn av1_dc_gen(edge: const u8[:], w: i64, h: i64, mode: i32) -> i32 {
     return av1_dc_scale_rect(s, w, h, 8);
 }
 
-fn av1_ipred_splat(dst: u8[:], dst_off: i64, stride: i64, w: i64, h: i64, dc: u8) {
-    for y in h {
-        let roff = dst_off + y * stride;
-        for x in w { dst[roff + x] = dc; }
+checkfree fn av1_ipred_splat(dst: u8[:], dst_off: i64, stride: i64, w: i64, h: i64, dc: u8) {
+    guard w > 0 && h > 0 && stride >= w && dst_off >= 0 else { return; }
+    var roff = dst_off;
+    for _ in h {
+        guard roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
+        for x in w { row[x] = dc; }
+        roff += stride;
     }
 }
 
-fn av1_ipred_vert(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
-    for y in h {
-        let roff = dst_off + y * stride;
-        for x in w { dst[roff + x] = edge[AV1_EDGE_TL + 1 + x]; }
+checkfree fn av1_ipred_vert(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
+    guard w > 0 && h > 0 && stride >= w && dst_off >= 0 && AV1_EDGE_TL + 1 <= edge.len else { return; }
+    let top_sub = edge[AV1_EDGE_TL + 1..];
+    guard w <= top_sub.len else { return; }
+    var roff = dst_off;
+    for _ in h {
+        guard roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
+        for x in w { row[x] = top_sub[x]; }
+        roff += stride;
     }
 }
 
-fn av1_ipred_hor(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
+checkfree fn av1_ipred_hor(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
+    guard w > 0 && h > 0 && stride >= w && dst_off >= 0 && h <= AV1_EDGE_TL && AV1_EDGE_TL <= edge.len else { return; }
+    var roff = dst_off;
     for y in h {
-        let roff = dst_off + y * stride;
-        let px: u8 = edge[AV1_EDGE_TL - 1 - y];
-        for x in w { dst[roff + x] = px; }
+        let li = AV1_EDGE_TL - 1 - y;
+        guard li >= 0 && li < edge.len && roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
+        let px: u8 = edge[li];
+        for x in w { row[x] = px; }
+        roff += stride;
     }
 }
 
-fn av1_ipred_paeth(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
+checkfree fn av1_ipred_paeth(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
+    guard w > 0 && h > 0 && stride >= w && dst_off >= 0 && h <= AV1_EDGE_TL && AV1_EDGE_TL + 1 <= edge.len else { return; }
     let tl: i32 = edge[AV1_EDGE_TL];
+    let top_sub = edge[AV1_EDGE_TL + 1..];
+    guard w <= top_sub.len else { return; }
+    var roff = dst_off;
     for y in h {
-        let roff = dst_off + y * stride;
-        let left: i32 = edge[AV1_EDGE_TL - 1 - y];
+        let li = AV1_EDGE_TL - 1 - y;
+        guard li >= 0 && li < edge.len && roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
+        let left: i32 = edge[li];
         for x in w {
-            let top: i32 = edge[AV1_EDGE_TL + 1 + x];
-            dst[roff + x] = av1_paeth_px(left, top, tl) as! u8;
+            let top: i32 = top_sub[x];
+            row[x] = av1_paeth_px(left, top, tl) as! u8;
         }
+        roff += stride;
     }
 }
 
-fn av1_ipred_smooth(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
+checkfree fn av1_ipred_smooth(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
+    guard w > 0 && h > 0 && w <= 64 && h <= 64 && stride >= w && dst_off >= 0 && h <= AV1_EDGE_TL && AV1_EDGE_TL + 1 + w <= edge.len else { return; }
     let right: i32 = edge[AV1_EDGE_TL + w];
     let bot:   i32 = edge[AV1_EDGE_TL - h];
+    let top_sub = edge[AV1_EDGE_TL + 1..];
+    let sm_x = AV1_SM_WEIGHTS[w..];
+    guard w <= top_sub.len && w <= sm_x.len && h + h <= AV1_SM_WEIGHTS.len else { return; }
+    var roff = dst_off;
     for y in h {
-        let roff = dst_off + y * stride;
+        let li = AV1_EDGE_TL - 1 - y;
+        guard li >= 0 && li < edge.len && roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
         let wy:   i32 = AV1_SM_WEIGHTS[h + y];
-        let left: i32 = edge[AV1_EDGE_TL - 1 - y];
+        let left: i32 = edge[li];
         for x in w {
-            let wx:  i32 = AV1_SM_WEIGHTS[w + x];
-            let top: i32 = edge[AV1_EDGE_TL + 1 + x];
-            dst[roff + x] = av1_smooth_px(top, bot, left, right, wy, wx) as! u8;
+            let wx:  i32 = sm_x[x];
+            let top: i32 = top_sub[x];
+            row[x] = av1_smooth_px(top, bot, left, right, wy, wx) as! u8;
         }
+        roff += stride;
     }
 }
 
-fn av1_ipred_smooth_v(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
+checkfree fn av1_ipred_smooth_v(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
+    guard w > 0 && h > 0 && w <= 64 && h <= 64 && stride >= w && dst_off >= 0 && h <= AV1_EDGE_TL && AV1_EDGE_TL + 1 <= edge.len else { return; }
     let bot: i32 = edge[AV1_EDGE_TL - h];
+    let top_sub = edge[AV1_EDGE_TL + 1..];
+    guard w <= top_sub.len && h + h <= AV1_SM_WEIGHTS.len else { return; }
+    var roff = dst_off;
     for y in h {
-        let roff = dst_off + y * stride;
+        guard roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
         let wy: i32 = AV1_SM_WEIGHTS[h + y];
         for x in w {
-            let top: i32 = edge[AV1_EDGE_TL + 1 + x];
-            dst[roff + x] = av1_smooth_1d_px(top, bot, wy) as! u8;
+            let top: i32 = top_sub[x];
+            row[x] = av1_smooth_1d_px(top, bot, wy) as! u8;
         }
+        roff += stride;
     }
 }
 
-fn av1_ipred_smooth_h(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
+checkfree fn av1_ipred_smooth_h(dst: u8[:], dst_off: i64, stride: i64, edge: const u8[:], w: i64, h: i64) {
+    guard w > 0 && h > 0 && w <= 64 && h <= 64 && stride >= w && dst_off >= 0 && h <= AV1_EDGE_TL && AV1_EDGE_TL + 1 + w <= edge.len else { return; }
     let right: i32 = edge[AV1_EDGE_TL + w];
+    let sm_x = AV1_SM_WEIGHTS[w..];
+    guard w <= sm_x.len else { return; }
+    var roff = dst_off;
     for y in h {
-        let roff = dst_off + y * stride;
-        let left: i32 = edge[AV1_EDGE_TL - 1 - y];
+        let li = AV1_EDGE_TL - 1 - y;
+        guard li >= 0 && li < edge.len && roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
+        let left: i32 = edge[li];
         for x in w {
-            let wx: i32 = AV1_SM_WEIGHTS[w + x];
-            dst[roff + x] = av1_smooth_1d_px(left, right, wx) as! u8;
+            let wx: i32 = sm_x[x];
+            row[x] = av1_smooth_1d_px(left, right, wx) as! u8;
         }
+        roff += stride;
     }
 }
 
@@ -890,6 +949,7 @@ fn av1_prep_tr_edge_u16(
 ) {
     let sz:       i64 = tw4 * 4;
     let top_base: i64 = AV1_EDGE_TL + 1;
+    guard sz > 0 && top_base + 2 * sz <= edge.len else { return; }
     if !have_tr || !have_top || x4 + tw4 >= w4 {
         let fill = edge[top_base + sz - 1];
         for i in sz { edge[top_base + sz + i] = fill; }
@@ -897,6 +957,7 @@ fn av1_prep_tr_edge_u16(
     }
     let avail:   i64 = (w4 - x4 - tw4) * 4;
     let px_have: i64 = if sz < avail { sz } else { avail };
+    guard px_have > 0 && top_off + sz >= 0 && top_off + sz + px_have <= top_src.len else { return; }
     for i in px_have { edge[top_base + sz + i] = top_src[top_off + sz + i]; }
     let fill = edge[top_base + sz + px_have - 1];
     for i in px_have..sz { edge[top_base + sz + i] = fill; }
@@ -944,7 +1005,8 @@ fn av1_prepare_intra_edges_u16(
     raw_mode:   i32, angle_delta: i32, edge: u16[:], bd: i32,
 ) -> i32, i32 {
     let mid_px: u16 = (1 << (bd - 1)) as! u16;
-    let mode, ang = av1_resolve_intra_mode(raw_mode, angle_delta, have_left, have_top);
+    var ang: i32 = 0;
+    let mode = av1_resolve_intra_mode(raw_mode, angle_delta, have_left, have_top, ang);
     let mask: i32 = AV1_IMPL_EDGE_MASK[mode];
     let top_src = if has_top_sb { top_sb } else { dst };
     let top_off: i64 = if has_top_sb { top_sb_off + x4 * 4 } else { dst_off - stride };
@@ -985,76 +1047,126 @@ fn av1_dc_gen_u16(edge: const u16[:], w: i64, h: i64, mode: i32, bd: i32) -> i32
     return av1_dc_scale_rect(s, w, h, bd);
 }
 
-fn av1_ipred_splat_u16(dst: u16[:], dst_off: i64, stride: i64, w: i64, h: i64, dc: u16) {
-    for y in h {
-        let roff = dst_off + y * stride;
-        for x in w { dst[roff + x] = dc; }
+checkfree fn av1_ipred_splat_u16(dst: u16[:], dst_off: i64, stride: i64, w: i64, h: i64, dc: u16) {
+    guard w > 0 && h > 0 && stride >= w && dst_off >= 0 else { return; }
+    var roff = dst_off;
+    for _ in h {
+        guard roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
+        for x in w { row[x] = dc; }
+        roff += stride;
     }
 }
 
-fn av1_ipred_vert_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64) {
-    for y in h {
-        let roff = dst_off + y * stride;
-        for x in w { dst[roff + x] = edge[AV1_EDGE_TL + 1 + x]; }
+checkfree fn av1_ipred_vert_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64) {
+    guard w > 0 && h > 0 && stride >= w && dst_off >= 0 && AV1_EDGE_TL + 1 <= edge.len else { return; }
+    let top_sub = edge[AV1_EDGE_TL + 1..];
+    guard w <= top_sub.len else { return; }
+    var roff = dst_off;
+    for _ in h {
+        guard roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
+        for x in w { row[x] = top_sub[x]; }
+        roff += stride;
     }
 }
 
-fn av1_ipred_hor_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64) {
+checkfree fn av1_ipred_hor_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64) {
+    guard w > 0 && h > 0 && stride >= w && dst_off >= 0 && h <= AV1_EDGE_TL && AV1_EDGE_TL <= edge.len else { return; }
+    var roff = dst_off;
     for y in h {
-        let roff = dst_off + y * stride;
-        let px: u16 = edge[AV1_EDGE_TL - 1 - y];
-        for x in w { dst[roff + x] = px; }
+        let li = AV1_EDGE_TL - 1 - y;
+        guard li >= 0 && li < edge.len && roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
+        let px: u16 = edge[li];
+        for x in w { row[x] = px; }
+        roff += stride;
     }
 }
 
-fn av1_ipred_paeth_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64, max_px: i32) {
+checkfree fn av1_ipred_paeth_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64, max_px: i32) {
+    guard w > 0 && h > 0 && stride >= w && dst_off >= 0 && h <= AV1_EDGE_TL && AV1_EDGE_TL + 1 <= edge.len else { return; }
     let tl: i32 = edge[AV1_EDGE_TL];
+    let top_sub = edge[AV1_EDGE_TL + 1..];
+    guard w <= top_sub.len else { return; }
+    var roff = dst_off;
     for y in h {
-        let roff = dst_off + y * stride;
-        let left: i32 = edge[AV1_EDGE_TL - 1 - y];
+        let li = AV1_EDGE_TL - 1 - y;
+        guard li >= 0 && li < edge.len && roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
+        let left: i32 = edge[li];
         for x in w {
-            let top: i32 = edge[AV1_EDGE_TL + 1 + x];
-            dst[roff + x] = iclip(av1_paeth_px(left, top, tl), 0, max_px) as! u16;
+            let top: i32 = top_sub[x];
+            row[x] = iclip(av1_paeth_px(left, top, tl), 0, max_px) as! u16;
         }
+        roff += stride;
     }
 }
 
-fn av1_ipred_smooth_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64, max_px: i32) {
+checkfree fn av1_ipred_smooth_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64, max_px: i32) {
+    guard w > 0 && h > 0 && w <= 64 && h <= 64 && stride >= w && dst_off >= 0 && h <= AV1_EDGE_TL && AV1_EDGE_TL + 1 + w <= edge.len else { return; }
     let right: i32 = edge[AV1_EDGE_TL + w];
     let bot:   i32 = edge[AV1_EDGE_TL - h];
+    let top_sub = edge[AV1_EDGE_TL + 1..];
+    let sm_x = AV1_SM_WEIGHTS[w..];
+    guard w <= top_sub.len && w <= sm_x.len && h + h <= AV1_SM_WEIGHTS.len else { return; }
+    var roff = dst_off;
     for y in h {
-        let roff = dst_off + y * stride;
+        let li = AV1_EDGE_TL - 1 - y;
+        guard li >= 0 && li < edge.len && roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
         let wy:   i32 = AV1_SM_WEIGHTS[h + y];
-        let left: i32 = edge[AV1_EDGE_TL - 1 - y];
+        let left: i32 = edge[li];
         for x in w {
-            let wx:  i32 = AV1_SM_WEIGHTS[w + x];
-            let top: i32 = edge[AV1_EDGE_TL + 1 + x];
-            dst[roff + x] = iclip(av1_smooth_px(top, bot, left, right, wy, wx), 0, max_px) as! u16;
+            let wx:  i32 = sm_x[x];
+            let top: i32 = top_sub[x];
+            row[x] = iclip(av1_smooth_px(top, bot, left, right, wy, wx), 0, max_px) as! u16;
         }
+        roff += stride;
     }
 }
 
-fn av1_ipred_smooth_v_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64, max_px: i32) {
+checkfree fn av1_ipred_smooth_v_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64, max_px: i32) {
+    guard w > 0 && h > 0 && w <= 64 && h <= 64 && stride >= w && dst_off >= 0 && h <= AV1_EDGE_TL && AV1_EDGE_TL + 1 <= edge.len else { return; }
     let bot: i32 = edge[AV1_EDGE_TL - h];
+    let top_sub = edge[AV1_EDGE_TL + 1..];
+    guard w <= top_sub.len && h + h <= AV1_SM_WEIGHTS.len else { return; }
+    var roff = dst_off;
     for y in h {
-        let roff = dst_off + y * stride;
+        guard roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
         let wy: i32 = AV1_SM_WEIGHTS[h + y];
         for x in w {
-            let top: i32 = edge[AV1_EDGE_TL + 1 + x];
-            dst[roff + x] = iclip(av1_smooth_1d_px(top, bot, wy), 0, max_px) as! u16;
+            let top: i32 = top_sub[x];
+            row[x] = iclip(av1_smooth_1d_px(top, bot, wy), 0, max_px) as! u16;
         }
+        roff += stride;
     }
 }
 
-fn av1_ipred_smooth_h_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64, max_px: i32) {
+checkfree fn av1_ipred_smooth_h_u16(dst: u16[:], dst_off: i64, stride: i64, edge: const u16[:], w: i64, h: i64, max_px: i32) {
+    guard w > 0 && h > 0 && w <= 64 && h <= 64 && stride >= w && dst_off >= 0 && h <= AV1_EDGE_TL && AV1_EDGE_TL + 1 + w <= edge.len else { return; }
     let right: i32 = edge[AV1_EDGE_TL + w];
+    let sm_x = AV1_SM_WEIGHTS[w..];
+    guard w <= sm_x.len else { return; }
+    var roff = dst_off;
     for y in h {
-        let roff = dst_off + y * stride;
-        let left: i32 = edge[AV1_EDGE_TL - 1 - y];
+        let li = AV1_EDGE_TL - 1 - y;
+        guard li >= 0 && li < edge.len && roff >= 0 && roff <= dst.len else { return; }
+        let row = dst[roff..];
+        guard w <= row.len else { return; }
+        let left: i32 = edge[li];
         for x in w {
-            let wx: i32 = AV1_SM_WEIGHTS[w + x];
-            dst[roff + x] = iclip(av1_smooth_1d_px(left, right, wx), 0, max_px) as! u16;
+            let wx: i32 = sm_x[x];
+            row[x] = iclip(av1_smooth_1d_px(left, right, wx), 0, max_px) as! u16;
         }
+        roff += stride;
     }
 }
 

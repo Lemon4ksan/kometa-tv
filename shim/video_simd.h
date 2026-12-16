@@ -65,6 +65,11 @@ typedef struct {
     uint32_t *data;
     int64_t len;
 } ktv_u32_rw;
+
+typedef struct {
+    const int64_t *data;
+    int64_t len;
+} ktv_i64_ro;
 #pragma pack(pop)
 
 _Static_assert(sizeof(ktv_bytes_ro) == sizeof(void *) + sizeof(int64_t), "ktv_bytes_ro ABI mismatch");
@@ -326,5 +331,8 @@ static inline bool ktv_plane_bounds_ok(int64_t len, int64_t off, int64_t stride,
     if (!ktv_add_i64_ok(off, plane_span, &end)) return false;
     return end <= len;
 }
+
+void ktv_vp9_copy_u16_to_u8_le_rect(
+    ktv_bytes_rw dst, int64_t dst_stride, ktv_u16_ro src, int64_t src_off, int64_t src_stride, int64_t w, int64_t h);
 
 #endif /* KOMETA_VIDEO_SIMD_H */

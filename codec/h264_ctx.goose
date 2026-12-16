@@ -40,15 +40,15 @@ root struct H264FrameCtx {
     cbf_cr_dc:        u8[>..]                = [],
     cbf_cb_ac:        u8[>..]                = [],
     cbf_cr_ac:        u8[>..]                = [],
-    mvd_l0_x:         i16[>..]               = [],
-    mvd_l0_y:         i16[>..]               = [],
-    mvd_l1_x:         i16[>..]               = [],
-    mvd_l1_y:         i16[>..]               = [],
-    has_l0:           bool[>..]              = [],
-    has_l1:           bool[>..]              = [],
-    ref_l0_gt0:       bool[>..]              = [],
-    ref_l1_gt0:       bool[>..]              = [],
+    cabac_mv_l0:      u64[>..]               = [],
+    cabac_mv_l1:      u64[>..]               = [],
     prev_qp_delta_nz: bool                   = false,
+    b_p0y:            u8[256]                = [0; 256],
+    b_p0u:            u8[64]                 = [0; 64],
+    b_p0v:            u8[64]                 = [0; 64],
+    b_p1y:            u8[256]                = [0; 256],
+    b_p1u:            u8[64]                 = [0; 64],
+    b_p1v:            u8[64]                 = [0; 64],
 }
 
 fn h264_ensure_buf<T>(buf: T[>..]&, len: i64, val: T) {
@@ -77,12 +77,12 @@ fn h264_frame_ctx_prepare(ctx: H264FrameCtx&, mb_w: i64, mb_h: i64) -> bool {
     ctx.cabac_l1_ready = false;
     codec_reset_buf(ctx.mb_slice_id, n_mb, -1);
     h264_ensure_buf(ctx.mb_is_intra, n_mb, false);
-    codec_reset_buf(ctx.mb_deblock, n_mb, H264MbDeblockInfo {});
+    h264_ensure_buf(ctx.mb_deblock, n_mb, H264MbDeblockInfo {});
     codec_reset_buf(ctx.i4_modes, n_mb * 16, 2);
     h264_ensure_buf(ctx.nz_y, n_mb * 16, 0);
     h264_ensure_buf(ctx.nz_cb, n_mb * 4, 0);
     h264_ensure_buf(ctx.nz_cr, n_mb * 4, 0);
-    codec_reset_buf(ctx.mv_grid, n_mb * 16, H264Mv {});
+    h264_ensure_buf(ctx.mv_grid, n_mb * 16, H264Mv {});
     return true;
 }
 
@@ -107,17 +107,24 @@ fn h264_intra_mb_avail(
     return true;
 }
 
-fn h264_zero_luma_nz_block8x8(ctx: H264FrameCtx&, mb_x: i64, mb_y: i64, i8x8: i64) {
-    guard i8x8 >= 0 && i8x8 < 4 else { return; }
+checkfree inline fn h264_zero_luma_nz_block8x8(ctx: H264FrameCtx&, mb_x: i64, mb_y: i64, i8x8: i64) {
+    guard i8x8 >= 0 && i8x8 < 4 && mb_x >= 0 && mb_y >= 0 && ctx.mb_w > 0 else { return; }
     let s4 = ctx.mb_w * 4;
-    let base_idx = i8x8 * 4;
-    for k in 4 {
-        let b = base_idx + k;
-        let bx: i64 = H264_BLK4X4_X[b] >> 2;
-        let by: i64 = H264_BLK4X4_Y[b] >> 2;
-        let p = (mb_y * 4 + by) * s4 + mb_x * 4 + bx;
-        if p >= 0 && p < ctx.nz_y.len { ctx.nz_y[p] = 0; }
-    }
+    let x4 = mb_x * 4 + (i8x8 & 1) * 2;
+    let y4 = mb_y * 4 + (i8x8 & 2);
+    guard x4 >= 0 && x4 + 2 <= s4 else { return; }
+    let r0 = y4 * s4 + x4;
+    let e0 = r0 + 2;
+    let r1 = r0 + s4;
+    let e1 = r1 + 2;
+    guard r0 >= 0 && r0 <= e0 && e0 <= ctx.nz_y.len && r1 >= 0 && r1 <= e1 && e1 <= ctx.nz_y.len else { return; }
+    let s0 = ctx.nz_y[r0..e0];
+    let s1 = ctx.nz_y[r1..e1];
+    guard s0.len >= 2 && s1.len >= 2 else { return; }
+    s0[0] = 0;
+    s0[1] = 0;
+    s1[0] = 0;
+    s1[1] = 0;
 }
 
 fn h264_pred_i8x8_blk(
@@ -456,6 +463,7 @@ fn h264_res_chroma(
 
     let ws_cb = if is_intra { pps.weight_scale_4x4[16..32] } else { pps.weight_scale_4x4[64..80] };
     let ws_cr = if is_intra { pps.weight_scale_4x4[32..48] } else { pps.weight_scale_4x4[80..96] };
+    guard ws_cb.len >= 1 && ws_cr.len >= 1 else { return false; }
     var dc_cb: i32[4] = [0; 4];
     var dc_cr: i32[4] = [0; 4];
     if tc_cb > 0 { h264_hadamard2x2_dc_ws(dc_cb_scan[..], dc_cb[..], qp_cb, ws_cb[0]); }

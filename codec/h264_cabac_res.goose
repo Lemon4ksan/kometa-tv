@@ -22,21 +22,25 @@ checkfree inline fn h264_cabac_ws_4x4(weight_scale: const u8[:]) -> const u8[:] 
     return if weight_scale.len >= 16 { weight_scale } else { H264_CABAC_FLAT_WS_64[0..16] };
 }
 
+const H264_ZZ_CAT_4X4: u8[16] = [
+    0x00, 0x21, 0x24, 0x08, 0x15, 0x02, 0x23, 0x26,
+    0x29, 0x2C, 0x1D, 0x0A, 0x17, 0x2B, 0x2E, 0x1F,
+];
+
 checkfree inline fn h264_cabac_dequant_4x4_coeff(
-    lvl:      i64,
-    k:        i64,
-    rem_base: i64,
-    qp_per:   i32,
-    ws_arr:   const u8[:],
-    dst:      i32[:],
+    lvl:    i64,
+    k:      i64,
+    norm3:  const u8[:],
+    qp_per: i32,
+    ws_arr: const u8[:],
+    dst:    i32[:],
 ) {
-    guard k >= 0 && k < 16 && ws_arr.len >= 16 && dst.len >= 16 else { return; }
-    let rpos: i64 = H264_ZIGZAG_4X4[k];
-    guard rpos >= 0 && rpos < 16 else { return; }
-    let cat:      i64 = H264_POS_PARITY_CAT[rpos];
-    let norm_idx: i64 = rem_base + cat;
-    guard norm_idx >= 0 && norm_idx < H264_DEQUANT_4X4_NORM.len else { return; }
-    let norm: i64 = H264_DEQUANT_4X4_NORM[norm_idx];
+    guard k >= 0 && k < 16 && norm3.len >= 3 && ws_arr.len >= 16 && dst.len >= 16 else { return; }
+    let packed: i64 = H264_ZZ_CAT_4X4[k];
+    let rpos:   i64 = packed & 15;
+    let cat:    i64 = (packed >> 4) & 3;
+    guard rpos >= 0 && rpos < 16 && cat >= 0 && cat < 3 else { return; }
+    let norm: i64 = norm3[cat];
     let ws:   i64 = ws_arr[rpos];
     dst[rpos] = h264_cabac_scale_coeff(lvl, ws, norm, qp_per, 4);
 }
@@ -56,12 +60,15 @@ checkfree fn h264_cabac_dequant_4x4_sparse(
     let ws_arr = h264_cabac_ws_4x4(weight_scale);
     let qp_per:   i32 = qp / 6;
     let rem_base: i64 = (qp % 6) * 3;
-    let start:    i64 = if preserve_dc { 1 } else { 0 };
-    let end_k:    i64 = last_sig + 1;
+    guard rem_base >= 0 && rem_base + 3 <= H264_DEQUANT_4X4_NORM.len else { return; }
+    let norm3 = H264_DEQUANT_4X4_NORM[rem_base..(rem_base + 3)];
+    guard norm3.len >= 3 else { return; }
+    let start: i64 = if preserve_dc { 1 } else { 0 };
+    let end_k: i64 = last_sig + 1;
     for k in start..end_k {
         let lvl: i64 = scan_levels[k];
         if lvl != 0 {
-            h264_cabac_dequant_4x4_coeff(lvl, k, rem_base, qp_per, ws_arr, dst_raster);
+            h264_cabac_dequant_4x4_coeff(lvl, k, norm3, qp_per, ws_arr, dst_raster);
         }
     }
 }
@@ -111,38 +118,6 @@ checkfree fn h264_cabac_dequant_8x8_sparse(
     }
 }
 
-fn h264_cabac_apply_4x4_coded(
-    ctx:      H264FrameCtx&,
-    pps:      const H264Pps&,
-    mb_x:     i64,
-    mb_y:     i64,
-    pix_off:  i64,
-    bx:       i64,
-    by:       i64,
-    qp_y:     i32,
-    is_i16:   bool,
-    is_intra: bool,
-    dc_y_val: i32,
-    scan:     const i16[:],
-    last_sig: i64,
-    cur_cbf:  u16&,
-    cbf_mask: u16&,
-    blk_idx:  i64,
-) -> bool {
-    let mb_idx = mb_y * ctx.mb_w + mb_x;
-    guard bx >= 0 && bx < 4 && by >= 0 && by < 4 && mb_idx >= 0 && mb_idx < ctx.cbf_y.len else { return false; }
-    cur_cbf |= 1 << (blk_idx as! u32);
-    ctx.cbf_y[mb_idx] = cur_cbf;
-    cbf_mask |= 1 << ((by * 4 + bx) as! i32);
-
-    var scaled: i32[16] = [0; 16];
-    scaled[0] = dc_y_val;
-    let ws = if is_intra { pps.weight_scale_4x4[0..16] } else { pps.weight_scale_4x4[48..64] };
-    h264_cabac_dequant_4x4_sparse(scan, scaled[..], qp_y, is_i16, ws, last_sig);
-    h264_idct4x4_add_inplace(ctx.y[..], pix_off, ctx.y_stride, scaled[..]);
-    return true;
-}
-
 fn h264_cabac_decode_apply_4x4(
     c:        H264Cabac&,
     ctx:      H264FrameCtx&,
@@ -162,15 +137,18 @@ fn h264_cabac_decode_apply_4x4(
     cbf_mask: u16&,
     blk_idx:  i64,
 ) -> bool {
-    let cnt: i64 = if is_i16 { 15 } else { 16 };
-    let sp:  i64 = if is_i16 { 1 } else { 0 };
-    var scan: i16[16] = [0; 16];
-    let last_idx = h264_cabac_dec_residual_coded_i16(c, rbsp, cat, cnt, scan[..], sp);
-    if c.overread || last_idx < 0 { return false; }
-    return h264_cabac_apply_4x4_coded(
-        ctx, pps, mb_x, mb_y, pix_off, bx, by, qp_y, is_i16, is_intra, dc_y_val, scan[..], sp + last_idx,
-        cur_cbf, cbf_mask, blk_idx,
-    );
+    let mb_idx = mb_y * ctx.mb_w + mb_x;
+    guard bx >= 0 && bx < 4 && by >= 0 && by < 4 && mb_idx >= 0 && mb_idx < ctx.cbf_y.len else { return false; }
+    let sp: i64 = if is_i16 { 1 } else { 0 };
+    var scaled: i32[16] = [0; 16];
+    scaled[0] = dc_y_val;
+    let ws = if is_intra { pps.weight_scale_4x4[0..16] } else { pps.weight_scale_4x4[48..64] };
+    if !h264_cabac_dec_dequant_4x4(c, rbsp, cat, sp, qp_y, ws, scaled[..]) { return false; }
+    cur_cbf |= 1 << (blk_idx as! u32);
+    ctx.cbf_y[mb_idx] = cur_cbf;
+    cbf_mask |= 1 << ((by * 4 + bx) as! i32);
+    h264_idct4x4_add_inplace(ctx.y[..], pix_off, ctx.y_stride, scaled[..]);
+    return true;
 }
 
 fn h264_cabac_res_luma_block(
@@ -272,7 +250,9 @@ fn h264_cabac_res_luma_8x8(
         let bx = (H264_BLK4X4_X[blk_idx] >> 2) as! i64;
         let by = (H264_BLK4X4_Y[blk_idx] >> 2) as! i64;
         guard bx >= 0 && bx < 4 && by >= 0 && by < 4 else { return false; }
-        let dcv = if is_i16 { dc_raster[by * 4 + bx] } else { 0 };
+        let idx = by * 4 + bx;
+        guard idx >= 0 && idx < 16 else { return false; }
+        let dcv = if is_i16 { dc_raster[idx] } else { 0 };
         if !h264_cabac_res_luma_block(c, ctx, rbsp, pps, slice_id, mb_x, mb_y, blk_idx, qp_y, is_i16, is_intra, dcv, cur_cbf, cbf_mask) {
             return false;
         }
@@ -293,13 +273,9 @@ fn h264_cabac_res_luma_8x8_block(
     cbf_mask: u16&,
 ) -> bool {
     guard blk8 >= 0 && blk8 < 4 else { return false; }
-    var scan: i16[64] = [0; 64];
-    let last_idx = h264_cabac_dec_residual_coded_i16(c, rbsp, 5, 64, scan[..], 0);
-    if c.overread || last_idx < 0 { return false; }
-
     var scaled: i32[64] = [0; 64];
     let ws = if is_intra { pps.weight_scale_8x8[0..64] } else { pps.weight_scale_8x8[64..128] };
-    h264_cabac_dequant_8x8_sparse(scan[..], scaled[..], qp_y, ws, last_idx);
+    if !h264_cabac_dec_dequant_8x8(c, rbsp, qp_y, ws, scaled[..]) { return false; }
 
     let x8: i64 = H264_BLK8X8_X[blk8];
     let y8: i64 = H264_BLK8X8_Y[blk8];
@@ -347,6 +323,36 @@ fn h264_cabac_res_luma_t8x8(
     return true;
 }
 
+fn h264_cabac_res_luma_i16(
+    c:        H264Cabac&,
+    ctx:      H264FrameCtx&,
+    rbsp:     const u8[:],
+    pps:      const H264Pps&,
+    slice_id: i32,
+    mb_x:     i64,
+    mb_y:     i64,
+    qp_y:     i32,
+    cbp_luma: i32,
+    is_intra: bool,
+    cbf_mask: u16&,
+) -> bool {
+    var dc_raster: i32[16] = [0; 16];
+    if !h264_cabac_res_luma_i16_dc(c, ctx, rbsp, pps, slice_id, mb_x, mb_y, qp_y, dc_raster[..]) { return false; }
+    var cur_cbf: u16 = 0;
+    const for <B8> in [0, 1, 2, 3] {
+        if (cbp_luma & (1 << B8)) == 0 {
+            h264_zero_luma_nz_block8x8(ctx, mb_x, mb_y, B8);
+        } else if !h264_cabac_res_luma_8x8(c, ctx, rbsp, pps, slice_id, mb_x, mb_y, B8, qp_y, true, is_intra, dc_raster[..], cur_cbf, cbf_mask) {
+            return false;
+        }
+    }
+    let mb_idx = mb_y * ctx.mb_w + mb_x;
+    guard mb_idx >= 0 && mb_idx < ctx.cbf_y.len else { return false; }
+    ctx.cbf_y[mb_idx] = cur_cbf;
+    if cbp_luma == 0 { h264_res_luma_i16_dc_only(ctx, mb_x, mb_y, dc_raster[..]); }
+    return true;
+}
+
 fn h264_cabac_res_luma(
     c:        H264Cabac&,
     ctx:      H264FrameCtx&,
@@ -365,22 +371,21 @@ fn h264_cabac_res_luma(
     if is_t8x8 {
         return h264_cabac_res_luma_t8x8(c, ctx, rbsp, pps, mb_x, mb_y, qp_y, cbp_luma, is_intra, cbf_mask);
     }
-    var dc_raster: i32[16] = [0; 16];
     if is_i16 {
-        if !h264_cabac_res_luma_i16_dc(c, ctx, rbsp, pps, slice_id, mb_x, mb_y, qp_y, dc_raster[..]) { return false; }
+        return h264_cabac_res_luma_i16(c, ctx, rbsp, pps, slice_id, mb_x, mb_y, qp_y, cbp_luma, is_intra, cbf_mask);
     }
+    let empty_dc: i32[1] = [0];
     var cur_cbf: u16 = 0;
     const for <B8> in [0, 1, 2, 3] {
         if (cbp_luma & (1 << B8)) == 0 {
             h264_zero_luma_nz_block8x8(ctx, mb_x, mb_y, B8);
-        } else if !h264_cabac_res_luma_8x8(c, ctx, rbsp, pps, slice_id, mb_x, mb_y, B8, qp_y, is_i16, is_intra, dc_raster[..], cur_cbf, cbf_mask) {
+        } else if !h264_cabac_res_luma_8x8(c, ctx, rbsp, pps, slice_id, mb_x, mb_y, B8, qp_y, false, is_intra, empty_dc[0..0], cur_cbf, cbf_mask) {
             return false;
         }
     }
     let mb_idx = mb_y * ctx.mb_w + mb_x;
     guard mb_idx >= 0 && mb_idx < ctx.cbf_y.len else { return false; }
     ctx.cbf_y[mb_idx] = cur_cbf;
-    if is_i16 && cbp_luma == 0 { h264_res_luma_i16_dc_only(ctx, mb_x, mb_y, dc_raster[..]); }
     return true;
 }
 
@@ -457,13 +462,10 @@ fn h264_cabac_res_chroma_ac_blk(
         return true;
     }
 
-    var scan: i16[16] = [0; 16];
-    let last_idx = h264_cabac_dec_residual_coded_i16(c, rbsp, 4, 15, scan[..], 1);
-    if c.overread || last_idx < 0 { return false; }
-    out_mask |= (1 << (k as! u32)) as! u8;
     var scaled: i32[16] = [0; 16];
     scaled[0] = dc_val;
-    h264_cabac_dequant_4x4_sparse(scan[..], scaled[..], qp_c, true, ws, 1 + last_idx);
+    if !h264_cabac_dec_dequant_4x4(c, rbsp, 4, 1, qp_c, ws, scaled[..]) { return false; }
+    out_mask |= (1 << (k as! u32)) as! u8;
     h264_idct4x4_add_inplace(plane, off, ctx.c_stride, scaled[..]);
     return true;
 }

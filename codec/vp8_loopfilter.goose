@@ -344,8 +344,8 @@ fn vp8_lf_pack_row_params(
     }
 }
 
-// Run RFC 6386 Section 15 deblocking loop filter over macroblock row `row`.
-fn vp8_loopfilter_row(
+// Run RFC 6386 Section 15 deblocking loop filter over macroblock row `row` using caller `params`.
+fn vp8_loopfilter_row_scratch(
     hdr:       const Vp8LfHdr&,
     mbs:       const Vp8LfMbInfo[:],
     plane_y:   u8[:],
@@ -357,15 +357,15 @@ fn vp8_loopfilter_row(
     uv_stride: i64,
     row:       i64,
     mb_cols:   i64,
+    params:    i32[:],
 ) {
     guard mb_cols > 0 && row >= 0 && row * mb_cols + mb_cols <= mbs.len else { return; }
     let row_base = row * mb_cols;
-    if !hdr.use_simple && simd_enabled() && mb_cols <= 512 {
-        var params: i32[2048] = [0; 2048];
-        vp8_lf_pack_row_params(hdr, mbs, row_base, mb_cols, params[..]);
+    if !hdr.use_simple && simd_enabled() && params.len >= mb_cols * 4 {
+        vp8_lf_pack_row_params(hdr, mbs, row_base, mb_cols, params);
         ktv_vp8_lf_row_normal(
             plane_y, y_origin, y_stride, plane_u, plane_v, uv_origin, uv_stride, row, mb_cols,
-            params[..],
+            params,
         );
         return;
     }
@@ -387,4 +387,25 @@ fn vp8_loopfilter_row(
         y_off += 16;
         uv_off += 8;
     }
+}
+
+// Run RFC 6386 Section 15 deblocking loop filter over macroblock row `row`.
+fn vp8_loopfilter_row(
+    hdr:       const Vp8LfHdr&,
+    mbs:       const Vp8LfMbInfo[:],
+    plane_y:   u8[:],
+    y_origin:  i64,
+    y_stride:  i64,
+    plane_u:   u8[:],
+    plane_v:   u8[:],
+    uv_origin: i64,
+    uv_stride: i64,
+    row:       i64,
+    mb_cols:   i64,
+) {
+    var params: i32[2048] = [0; 2048];
+    vp8_loopfilter_row_scratch(
+        hdr, mbs, plane_y, y_origin, y_stride, plane_u, plane_v, uv_origin, uv_stride,
+        row, mb_cols, params[..],
+    );
 }

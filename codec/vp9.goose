@@ -15,6 +15,16 @@ extern fn ktv_vp9_pack_u16_to_u8_rect(
     h:          i64,
 ) = "ktv_vp9_pack_u16_to_u8_rect";
 
+extern fn ktv_vp9_copy_u16_to_u8_le_rect(
+    dst:        u8[:],
+    dst_stride: i64,
+    src:        const u16[:],
+    src_off:    i64,
+    src_stride: i64,
+    w:          i64,
+    h:          i64,
+) = "ktv_vp9_copy_u16_to_u8_le_rect";
+
 struct Vp9Decoder {
     hdr: Vp9FrameHeader  = Vp9FrameHeader { .. },
     fc:  Vp9FrameContext = Vp9FrameContext { .. },
@@ -159,6 +169,57 @@ fn vp9_export_u16_to_u8_plane(
     }
 }
 
+fn vp9_export_u16_le_plane(
+    dst:        u8[>..]&,
+    dst_stride: i64,
+    w:          i64,
+    h:          i64,
+    pad_val:    u16,
+    src:        const u16[:],
+    src_off:    i64,
+    src_stride: i64,
+) {
+    let need = dst_stride * h;
+    let valid = plane_copy_valid(need >> 1, dst_stride >> 1, src.len, src_off, src_stride, w, h);
+    let was_filled = ensure_plane_len(dst, need, 0);
+    if valid {
+        ktv_vp9_copy_u16_to_u8_le_rect(dst[..], dst_stride, src, src_off, src_stride, w, h);
+        let w_bytes = w * 2;
+        if (!was_filled || pad_val != 0) && dst_stride > w_bytes {
+            pad_plane_tail_u16_le(dst[..], dst_stride, w_bytes, h, pad_val);
+        }
+        return;
+    }
+    if !was_filled || pad_val != 0 {
+        fill_plane_u16_le(dst, need, pad_val);
+    }
+}
+
+fn vp9_export_slot_10bit(
+    w:   const Vp9TileWork&,
+    m:   const Vp9SlotMeta&,
+    yo:  i64,
+    uvo: i64,
+    fmt: PixelFormat,
+    cs:  ColorSpace,
+    cr:  ColorRange,
+    out: VideoFrame&,
+) -> VideoError {
+    let err = init_frame_meta(out, m.width, m.height, fmt, cs, cr);
+    if !ok(err) { return err; }
+    out.keyframe = m.keyframe;
+    let y_black10: u16 = if cr == ColorRange.Limited { 64 } else { 0 };
+    vp9_export_u16_le_plane(out.y_data, out.y_stride, out.width, out.height, y_black10, w.pool_y[..], yo, m.y_stride);
+    if is_gray_format(fmt) {
+        out.u_data.clear();
+        out.v_data.clear();
+    } else {
+        vp9_export_u16_le_plane(out.u_data, out.uv_stride, out.chroma_width, out.chroma_height, 512, w.pool_u[..], uvo, m.uv_stride);
+        vp9_export_u16_le_plane(out.v_data, out.uv_stride, out.chroma_width, out.chroma_height, 512, w.pool_v[..], uvo, m.uv_stride);
+    }
+    return VideoError.Ok;
+}
+
 fn vp9_export_slot(w: const Vp9TileWork&, slot: i64, out: VideoFrame&) -> VideoError {
     guard slot >= 0 && slot < VP9_POOL_SLOTS && w.slots[slot].valid else { return VideoError.InvalidHeader; }
     let m = w.slots[slot];
@@ -184,12 +245,7 @@ fn vp9_export_slot(w: const Vp9TileWork&, slot: i64, out: VideoFrame&) -> VideoE
     let yo = slot * w.y_slot_cap;
     let uvo = slot * w.uv_slot_cap;
     if m.bit_depth == 10 {
-        return export_planar_frame_u16(
-            out, m.width, m.height, fmt, cs, cr, m.keyframe,
-            w.pool_y[..], yo, m.y_stride,
-            w.pool_u[..], uvo, m.uv_stride,
-            w.pool_v[..], uvo,
-        );
+        return vp9_export_slot_10bit(w, m, yo, uvo, fmt, cs, cr, out);
     }
     let err = init_frame_meta(out, m.width, m.height, fmt, cs, cr);
     if !ok(err) { return err; }

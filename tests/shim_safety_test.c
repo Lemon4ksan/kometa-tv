@@ -166,6 +166,11 @@ void ktv_vp9_mt_commit_mi_grid(
     int64_t id, ktv_i32_ro src_grid, int64_t c0, int64_t tw, int64_t mi_rows, int64_t mi_cols);
 void ktv_vp9_mt_commit_lf_masks(
     int64_t id, int64_t sb_c0, int64_t sb_c1, int64_t sb_rows, int64_t sb_cols, ktv_u16_ro src_masks_u16);
+void ktv_vp9_mt_set_tiles(
+    int64_t id, ktv_bytes_ro tile_src, ktv_i64_ro starts, ktv_i64_ro ends, int32_t tile_cols);
+int32_t ktv_vp9_mt_claim_tile(int64_t id);
+int64_t ktv_vp9_mt_tile_len(int64_t id, int32_t tc);
+int64_t ktv_vp9_mt_pull_tile_bytes(int64_t id, int32_t tc, ktv_bytes_rw dst);
 
 void ktv_h264_mc_luma(
     ktv_bytes_rw dst, int64_t dst_off, int64_t dst_str,
@@ -236,6 +241,39 @@ int32_t ktv_h264_pred_intra16x16(
 int32_t ktv_h264_pred_chroma8x8(
     ktv_bytes_rw plane, int64_t off, int64_t stride,
     int32_t mode, int32_t avail_t, int32_t avail_l, int32_t avail_tl);
+void ktv_h264_mc_chroma_uv(
+    ktv_bytes_rw dst_u, ktv_bytes_rw dst_v, int64_t dst_off, int64_t dst_str,
+    ktv_bytes_ro ref_u, ktv_bytes_ro ref_v, int64_t ref_w, int64_t ref_h, int64_t ref_str,
+    int64_t ix, int64_t iy, int32_t dx, int32_t dy, int64_t w, int64_t h);
+void ktv_h264_mc_yuv(
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v,
+    int64_t y_off, int64_t y_str, int64_t c_off, int64_t c_str,
+    ktv_bytes_ro ref_y, ktv_bytes_ro ref_u, ktv_bytes_ro ref_v,
+    int64_t ref_w, int64_t ref_h, int64_t ref_y_str, int64_t ref_c_str,
+    int64_t gx4, int64_t gy4, int32_t mv_x, int32_t mv_y, int64_t w, int64_t h);
+void ktv_h264_mc_yuv_bipred(
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v,
+    int64_t y_off, int64_t y_str, int64_t c_off, int64_t c_str,
+    ktv_bytes_ro ref0_y, ktv_bytes_ro ref0_u, ktv_bytes_ro ref0_v,
+    ktv_bytes_ro ref1_y, ktv_bytes_ro ref1_u, ktv_bytes_ro ref1_v,
+    int64_t ref_w, int64_t ref_h, int64_t ref_y_str, int64_t ref_c_str,
+    int64_t gx4, int64_t gy4, int32_t mv0_x, int32_t mv0_y,
+    int32_t mv1_x, int32_t mv1_y, int64_t w, int64_t h);
+void ktv_h264_mc_yuv_bi_avg(
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v,
+    int64_t y_off, int64_t y_str, int64_t c_off, int64_t c_str,
+    ktv_bytes_ro ref_y, ktv_bytes_ro ref_u, ktv_bytes_ro ref_v,
+    int64_t ref_w, int64_t ref_h, int64_t ref_y_str, int64_t ref_c_str,
+    int64_t gx4, int64_t gy4, int32_t mv_x, int32_t mv_y, int64_t w, int64_t h);
+void ktv_h264_blend_bi_unweighted_inplace(
+    ktv_bytes_rw dst, int64_t d_off, int64_t d_str, ktv_bytes_ro s1, int64_t w, int64_t h);
+void ktv_h264_deblock_mb_inter(
+    ktv_bytes_rw y_plane, ktv_bytes_rw u_plane, ktv_bytes_rw v_plane,
+    int64_t mb_x, int64_t mb_y, int64_t y_str, int64_t c_str,
+    int64_t v_bs, int64_t h_bs,
+    int32_t idx_y, int32_t alpha_y, int32_t beta_y,
+    int32_t idx_u, int32_t alpha_u, int32_t beta_u,
+    int32_t idx_v, int32_t alpha_v, int32_t beta_v);
 
 int64_t ktv_av1_mt_alloc_ctx(void);
 void ktv_av1_mt_free_ctx(int64_t id);
@@ -352,6 +390,59 @@ void ktv_av1_mt_cdef_setup(int64_t id, int32_t pw, int32_t ph, int32_t iw4, int3
 void ktv_av1_mt_cdef_worker_run(int64_t id);
 void ktv_av1_mt_lr_setup(int64_t id, int64_t dst_slot, int32_t w1, int32_t h, int32_t sr_sbh, int32_t rp, int32_t same_post_lf, int32_t ulog2_y, int32_t ulog2_uv, int32_t rtype_y, int32_t rtype_u, int32_t rtype_v);
 void ktv_av1_mt_lr_worker_run(int64_t id, ktv_bytes_rw tmp, ktv_u16_rw tmp16, ktv_u16_rw hor, ktv_i32_rw sumsq, ktv_i32_rw sum, ktv_i32_rw d0, ktv_i32_rw d1);
+void ktv_av1_mt_setup_frame_ro(int64_t id, ktv_i32_ro meta_i32, ktv_u16_ro in_cdf_u16, ktv_u16_rw out_cdf_u16, ktv_bytes_ro pkt, int32_t n_tiles);
+int32_t ktv_av1_mt_next_tile(int64_t id);
+void ktv_av1_mt_mark_tile_err(int64_t id);
+int32_t ktv_av1_mt_has_tile_err(int64_t id);
+int32_t ktv_av1_mt_has_out_cdf(int64_t id);
+int32_t ktv_av1_mt_pull_meta(int64_t id, ktv_i32_rw dst_meta);
+int32_t ktv_av1_mt_pull_in_cdf(int64_t id, ktv_u16_rw dst_cdf);
+void ktv_av1_mt_commit_out_cdf(int64_t id, ktv_u16_ro src_cdf);
+int32_t ktv_av1_mt_pull_tile_bytes(int64_t id, int64_t data_start, int64_t data_end, ktv_bytes_rw dst);
+void ktv_av1_mt_mc_put_u8(
+    int64_t id, int64_t ref_slot, int32_t pl, ktv_bytes_rw dst, int64_t dst_off, int64_t dst_stride,
+    int64_t pw, int64_t ph, int64_t dx, int64_t dy, int64_t pre, int64_t post, int64_t hmx, int64_t hmy,
+    int64_t w, int64_t h, int64_t fh_off, int64_t fv_off, ktv_i16_rw mid, ktv_bytes_rw emu);
+void ktv_av1_mt_mc_prep_u8(
+    int64_t id, int64_t ref_slot, int32_t pl, ktv_i16_rw tmp,
+    int64_t pw, int64_t ph, int64_t dx, int64_t dy, int64_t pre, int64_t post, int64_t hmx, int64_t hmy,
+    int64_t w, int64_t h, int64_t fh_off, int64_t fv_off, ktv_i16_rw mid, ktv_bytes_rw emu);
+void ktv_av1_mt_mc_put_u16(
+    int64_t id, int64_t ref_slot, int32_t pl, ktv_u16_rw dst, int64_t dst_off, int64_t dst_stride,
+    int64_t pw, int64_t ph, int64_t dx, int64_t dy, int64_t pre, int64_t post, int64_t hmx, int64_t hmy,
+    int64_t w, int64_t h, int64_t fh_off, int64_t fv_off, ktv_i16_rw mid, ktv_u16_rw emu, int32_t bd, int32_t max_px);
+void ktv_av1_mt_mc_prep_u16(
+    int64_t id, int64_t ref_slot, int32_t pl, ktv_i16_rw tmp,
+    int64_t pw, int64_t ph, int64_t dx, int64_t dy, int64_t pre, int64_t post, int64_t hmx, int64_t hmy,
+    int64_t w, int64_t h, int64_t fh_off, int64_t fv_off, ktv_i16_rw mid, ktv_u16_rw emu, int32_t bd, int32_t bias);
+void ktv_av1_dc_add_u8(ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_i32_rw coeff, int64_t w, int64_t h, int32_t shift, int32_t rect2);
+void ktv_av1_dc_add_u16(ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_i32_rw coeff, int64_t w, int64_t h, int32_t shift, int32_t rect2, int32_t bd);
+void ktv_av1_cdef_frame_u8(
+    ktv_bytes_rw y, ktv_bytes_rw u, ktv_bytes_rw v,
+    ktv_bytes_ro pre_y, ktv_bytes_ro pre_u, ktv_bytes_ro pre_v,
+    int64_t y_stride, int64_t uv_stride, int32_t pw, int32_t ph, int32_t iw4, int32_t ih4,
+    int32_t ss_hor, int32_t ss_ver, int32_t has_uv, int32_t damping,
+    ktv_i32_ro y_str, ktv_i32_ro uv_str, ktv_bytes_ro cdef_idx, ktv_u16_ro noskip, int32_t sb128w, int32_t sb128h);
+void ktv_av1_cdef_frame_u16(
+    ktv_u16_rw y, ktv_u16_rw u, ktv_u16_rw v,
+    ktv_u16_ro pre_y, ktv_u16_ro pre_u, ktv_u16_ro pre_v,
+    int64_t y_stride, int64_t uv_stride, int32_t pw, int32_t ph, int32_t iw4, int32_t ih4,
+    int32_t ss_hor, int32_t ss_ver, int32_t has_uv, int32_t damping,
+    ktv_i32_ro y_str, ktv_i32_ro uv_str, ktv_bytes_ro cdef_idx, ktv_u16_ro noskip, int32_t sb128w, int32_t sb128h, int32_t bd);
+void ktv_av1_mt_pf_setup(
+    int64_t id, int32_t n_threads, int32_t fused,
+    int32_t do_lf, int32_t iw4, int32_t ih4, int32_t lf_uv, int32_t sharpness,
+    int32_t tiling_cols, int32_t tiling_rows, int32_t sb_shift,
+    ktv_i32_ro col_start_sb, ktv_i32_ro row_start_sb,
+    int32_t do_cdef, int32_t pw, int32_t ph, int32_t damping, int32_t src_is_pre_lr,
+    ktv_i32_ro y_str, ktv_i32_ro uv_str, int32_t snap_cdef_h, int32_t snap_cdef_ch,
+    int32_t do_lr, int64_t lr_dst_slot, int32_t w1, int32_t h, int32_t sr_sbh, int32_t rp,
+    int32_t same_post_lf, int32_t ulog2_y, int32_t ulog2_uv,
+    int32_t rtype_y, int32_t rtype_u, int32_t rtype_v, int32_t snap_lr_h, int32_t snap_lr_ch);
+void ktv_av1_mt_pf_barrier_wait(int64_t id, int32_t phase);
+void ktv_av1_mt_pf_worker_run(
+    int64_t id, ktv_bytes_rw tmp, ktv_u16_rw tmp16, ktv_u16_rw hor,
+    ktv_i32_rw sumsq, ktv_i32_rw sum, ktv_i32_rw d0, ktv_i32_rw d1);
 
 static void test_checked_arithmetic_helpers(void) {
     int64_t out = 0;
@@ -713,7 +804,42 @@ static void test_vp9_kernels(void) {
     ktv_vp9_mt_commit_tile_rect_u8(ctx8, 0, ry8, ys, 0, 8, 8);
     ktv_vp9_mt_lf_setup(ctx8, 1, 1, 2, 1, 1, 8, (ktv_i32_ro){lim, 64}, (ktv_i32_ro){mblim, 64}, (ktv_i32_ro){hev, 64}, (ktv_u16_ro){masks, 72});
     ktv_vp9_mt_lf_worker_run(ctx8);
+
+    // Wave D VP9 u16->u8 LE copy + MT tile dispatch kernels
+    uint8_t le_dst[64 * 64];
+    ktv_vp9_copy_u16_to_u8_le_rect((ktv_bytes_rw){le_dst, sizeof(le_dst)}, 40, ry, y_cap, ys, fw, fh);
+    uint8_t vp9_tile_pkt[32];
+    for (int i = 0; i < 32; i++) vp9_tile_pkt[i] = (uint8_t)(i + 1);
+    int64_t tstarts[2] = {0, 12}, tends[2] = {12, 32};
+    uint8_t vp9_tile_out[32];
+    ktv_vp9_mt_set_tiles(ctx8, (ktv_bytes_ro){vp9_tile_pkt, 32}, (ktv_i64_ro){tstarts, 2}, (ktv_i64_ro){tends, 2}, 2);
+    int32_t tc0 = ktv_vp9_mt_claim_tile(ctx8);
+    int32_t tc1 = ktv_vp9_mt_claim_tile(ctx8);
+    int32_t tc2 = ktv_vp9_mt_claim_tile(ctx8);
+    assert(tc0 == 0 && tc1 == 1 && tc2 == -1);
+    assert(ktv_vp9_mt_tile_len(ctx8, 0) == 12);
+    assert(ktv_vp9_mt_tile_len(ctx8, 1) == 20);
+    assert(ktv_vp9_mt_pull_tile_bytes(ctx8, 0, (ktv_bytes_rw){vp9_tile_out, 32}) == 12);
+    assert(vp9_tile_out[0] == 1 && vp9_tile_out[11] == 12);
+
     ktv_vp9_mt_free_ctx(ctx8);
+
+    // Adversarial Wave D VP9 calls
+    ktv_vp9_copy_u16_to_u8_le_rect((ktv_bytes_rw){NULL, 100}, 40, ry, 0, ys, 8, 8);
+    ktv_vp9_copy_u16_to_u8_le_rect((ktv_bytes_rw){le_dst, sizeof(le_dst)}, 4, ry, 0, ys, 8, 8);
+    ktv_vp9_copy_u16_to_u8_le_rect((ktv_bytes_rw){le_dst, sizeof(le_dst)}, 40, ry, INT64_MAX - 8, ys, 8, 8);
+    ktv_vp9_copy_u16_to_u8_le_rect((ktv_bytes_rw){le_dst, sizeof(le_dst)}, 40, ry, 0, ys, 0, 8);
+    ktv_vp9_copy_u16_to_u8_le_rect((ktv_bytes_rw){le_dst, sizeof(le_dst)}, 40, ry, 0, ys, INT64_MAX, 1);
+    ktv_vp9_mt_set_tiles(-1, (ktv_bytes_ro){vp9_tile_pkt, 32}, (ktv_i64_ro){tstarts, 2}, (ktv_i64_ro){tends, 2}, 2);
+    ktv_vp9_mt_set_tiles(ctx8, (ktv_bytes_ro){NULL, 32}, (ktv_i64_ro){tstarts, 2}, (ktv_i64_ro){tends, 2}, 2);
+    ktv_vp9_mt_set_tiles(ctx8, (ktv_bytes_ro){vp9_tile_pkt, 32}, (ktv_i64_ro){tstarts, 1}, (ktv_i64_ro){tends, 2}, 2);
+    ktv_vp9_mt_set_tiles(ctx8, (ktv_bytes_ro){vp9_tile_pkt, 32}, (ktv_i64_ro){tstarts, 2}, (ktv_i64_ro){tends, 2}, 99);
+    assert(ktv_vp9_mt_claim_tile(-1) == -1);
+    assert(ktv_vp9_mt_claim_tile(ctx8) == -1);
+    assert(ktv_vp9_mt_tile_len(-1, 0) == -1);
+    assert(ktv_vp9_mt_tile_len(ctx8, 0) == -1);
+    assert(ktv_vp9_mt_pull_tile_bytes(-1, 0, (ktv_bytes_rw){vp9_tile_out, 32}) == -1);
+    assert(ktv_vp9_mt_pull_tile_bytes(ctx8, 0, (ktv_bytes_rw){NULL, 32}) == -1);
 
     // Adversarial Wave B u8 & MT tile buffer calls
     ktv_bytes_rw n_u8w = {NULL, 4096};
@@ -865,6 +991,41 @@ static void test_h264_kernels(void) {
     assert(ktv_h264_pred_intra16x16(drw, 0, 64, 3, 1, 0, 1) == 0);
     assert(ktv_h264_pred_chroma8x8(n_rw, 0, 32, 0, 0, 0, 0) == 0);
     assert(ktv_h264_pred_chroma8x8(urw, 0, 32, 9, 1, 1, 1) == 0);
+
+    // Wave D H.264 fused MC & inter-MB deblock kernels (valid + adversarial)
+    ktv_h264_mc_chroma_uv(urw, vrw, 0, 16, rro, rro, 16, 16, 32, 2, 2, 3, 5, 8, 8);
+    ktv_h264_mc_chroma_uv(urw, vrw, 0, 16, rro, rro, 16, 16, 32, -1, 12, 0, 4, 4, 4);
+    ktv_h264_mc_yuv(drw, urw, vrw, 0, 32, 0, 16, rro, rro, rro, 32, 32, 32, 16, 4, 4, 3, -5, 16, 16);
+    ktv_h264_mc_yuv(drw, urw, vrw, 0, 32, 0, 16, rro, rro, rro, 32, 32, 32, 16, 0, 0, 0, 0, 8, 4);
+    ktv_h264_mc_yuv_bipred(drw, urw, vrw, 0, 32, 0, 16, rro, rro, rro, rro, rro, rro, 32, 32, 32, 16, 4, 4, 3, -5, -2, 6, 16, 16);
+    ktv_h264_mc_yuv_bipred(drw, urw, vrw, 0, 32, 0, 16, rro, rro, rro, rro, rro, rro, 32, 32, 32, 16, 0, 0, 1, 1, -1, -1, 4, 4);
+    ktv_h264_mc_yuv_bi_avg(drw, urw, vrw, 0, 32, 0, 16, rro, rro, rro, 32, 32, 32, 16, 4, 4, 3, 5, 16, 16);
+    ktv_h264_mc_yuv_bi_avg(drw, urw, vrw, 0, 32, 0, 16, rro, rro, rro, 32, 32, 32, 16, 0, 0, 0, 0, 4, 8);
+    ktv_h264_blend_bi_unweighted_inplace(drw, 0, 32, sr1, 16, 16);
+    ktv_h264_blend_bi_unweighted_inplace(drw, 0, 32, sr1, 8, 8);
+    ktv_h264_blend_bi_unweighted_inplace(drw, 0, 32, sr1, 4, 4);
+    int64_t bs_all = (int64_t)bs_mix | ((int64_t)bs_mix << 16) | ((int64_t)bs_mix << 32) | ((int64_t)bs_mix << 48);
+    ktv_h264_deblock_mb_inter(drw, urw, vrw, 1, 1, 64, 32, bs_all, bs_all, 20, 20, 6, 20, 20, 6, 20, 20, 6);
+
+    // Adversarial Wave D H.264 calls
+    ktv_h264_mc_chroma_uv(n_rw, vrw, 0, 16, rro, rro, 16, 16, 32, 0, 0, 0, 0, 8, 8);
+    ktv_h264_mc_chroma_uv(urw, vrw, 0, 16, rro, rro, 16, 16, 32, 0, 0, 9, 0, 8, 8);
+    ktv_h264_mc_chroma_uv(urw, vrw, INT64_MAX - 8, 16, rro, rro, 16, 16, 32, 0, 0, 0, 0, 8, 8);
+    ktv_h264_mc_yuv(n_rw, urw, vrw, 0, 32, 0, 16, rro, rro, rro, 32, 32, 32, 16, 0, 0, 0, 0, 16, 16);
+    ktv_h264_mc_yuv(drw, urw, vrw, 0, 32, 0, 16, rro, rro, rro, 32, 32, 32, 16, 0, 0, 0, 0, 15, 16);
+    ktv_h264_mc_yuv(drw, urw, vrw, 0, 32, 0, 16, rro, rro, rro, 32, 32, 32, 16, 0, 0, 0, 0, 32, 16);
+    ktv_h264_mc_yuv(drw, urw, vrw, INT64_MAX - 8, 32, 0, 16, rro, rro, rro, 32, 32, 32, 16, 0, 0, 0, 0, 16, 16);
+    ktv_h264_mc_yuv_bipred(drw, urw, vrw, 0, 32, 0, 16, n_ro, rro, rro, rro, rro, rro, 32, 32, 32, 16, 0, 0, 0, 0, 0, 0, 16, 16);
+    ktv_h264_mc_yuv_bipred(drw, urw, vrw, 0, 32, 0, 16, rro, rro, rro, rro, rro, rro, 32, 32, 32, 16, 0, 0, 0, 0, 0, 0, 2, 16);
+    ktv_h264_mc_yuv_bi_avg(drw, urw, n_rw, 0, 32, 0, 16, rro, rro, rro, 32, 32, 32, 16, 0, 0, 0, 0, 16, 16);
+    ktv_h264_mc_yuv_bi_avg(drw, urw, vrw, 0, 32, INT64_MAX - 8, 16, rro, rro, rro, 32, 32, 32, 16, 0, 0, 0, 0, 16, 16);
+    ktv_h264_blend_bi_unweighted_inplace(n_rw, 0, 32, sr1, 16, 16);
+    ktv_h264_blend_bi_unweighted_inplace(drw, INT64_MAX - 8, 32, sr1, 16, 16);
+    ktv_h264_blend_bi_unweighted_inplace(drw, 0, 32, (ktv_bytes_ro){s1, 4}, 16, 16);
+    ktv_h264_deblock_mb_inter(n_rw, urw, vrw, 1, 1, 64, 32, bs_all, bs_all, 20, 20, 6, 20, 20, 6, 20, 20, 6);
+    ktv_h264_deblock_mb_inter(drw, urw, vrw, -1, 1, 64, 32, bs_all, bs_all, 20, 20, 6, 20, 20, 6, 20, 20, 6);
+    ktv_h264_deblock_mb_inter(drw, urw, vrw, 1, 1, 8, 32, bs_all, bs_all, 20, 20, 6, 20, 20, 6, 20, 20, 6);
+    ktv_h264_deblock_mb_inter(drw, urw, vrw, 0, 0, 64, 32, bs_all, bs_all, 20, 20, 6, 20, 20, 6, 20, 20, 6);
 }
 
 static void test_av1_kernels(void) {
@@ -991,6 +1152,56 @@ static void test_av1_kernels(void) {
     ktv_av1_mt_lr_worker_run(ctx, (ktv_bytes_rw){lr_tmp8, sizeof(lr_tmp8)}, (ktv_u16_rw){lr_tmp16, 70 * 392}, (ktv_u16_rw){lr_hor16, 70 * 392},
         (ktv_i32_rw){lr_sumsq, 68 * 392}, (ktv_i32_rw){lr_sum, 68 * 392}, (ktv_i32_rw){lr_d0, 64 * 392}, (ktv_i32_rw){lr_d1, 64 * 392});
 
+    // Wave D AV1 MT tile dispatch, MT MC, DC-add, CDEF frame, and fused PF worker tests
+    int32_t av1_meta[32] = {0}, av1_meta_out[32] = {0};
+    av1_meta[0] = 2; // tdesc_base
+    av1_meta[2 + 6] = 0; av1_meta[2 + 8] = 10;
+    av1_meta[12 + 6] = 10; av1_meta[12 + 8] = 28;
+    uint16_t in_cdf[64] = {100, 200}, out_cdf[64] = {0}, cdf_pull[64] = {0};
+    uint8_t av1_pkt[32], av1_tile_dst[32];
+    for (int i = 0; i < 32; i++) av1_pkt[i] = (uint8_t)(i + 5);
+    ktv_av1_mt_setup_frame_ro(ctx, (ktv_i32_ro){av1_meta, 32}, (ktv_u16_ro){in_cdf, 64}, (ktv_u16_rw){out_cdf, 64}, (ktv_bytes_ro){av1_pkt, 32}, 2);
+    assert(ktv_av1_mt_next_tile(ctx) == 1); // longest tile first
+    assert(ktv_av1_mt_next_tile(ctx) == 0);
+    assert(ktv_av1_mt_next_tile(ctx) == -1);
+    assert(ktv_av1_mt_has_tile_err(ctx) == 0);
+    ktv_av1_mt_mark_tile_err(ctx);
+    assert(ktv_av1_mt_has_tile_err(ctx) == 1);
+    assert(ktv_av1_mt_has_out_cdf(ctx) == 0);
+    assert(ktv_av1_mt_pull_meta(ctx, (ktv_i32_rw){av1_meta_out, 32}) == 1);
+    assert(ktv_av1_mt_pull_in_cdf(ctx, (ktv_u16_rw){cdf_pull, 64}) == 1 && cdf_pull[1] == 200);
+    ktv_av1_mt_commit_out_cdf(ctx, (ktv_u16_ro){in_cdf, 64});
+    assert(ktv_av1_mt_has_out_cdf(ctx) == 1);
+    assert(ktv_av1_mt_pull_tile_bytes(ctx, 10, 28, (ktv_bytes_rw){av1_tile_dst, 32}) == 1);
+
+    ktv_av1_mt_begin_frame(ctx, b8, bu8, bv8, b16, bu16, bv16, y_cap, uv_cap, 1, 64, 32, 8, 1);
+    ktv_av1_mt_mc_put_u8(ctx, 0, 0, b8, y_cap, 64, 35, 19, 3, 3, 3, 4, 1, 1, 8, 8, 8, 16, mid_rw, (ktv_bytes_rw){emu8, sizeof(emu8)});
+    ktv_av1_mt_mc_prep_u8(ctx, 0, 0, tmp16_rw, 35, 19, 0, 0, 3, 4, 1, 1, 8, 8, 8, 16, mid_rw, (ktv_bytes_rw){emu8, sizeof(emu8)});
+    ktv_av1_mt_begin_frame(ctx, b8, bu8, bv8, b16, bu16, bv16, y_cap, uv_cap, 1, 64, 32, 10, 1);
+    ktv_av1_mt_mc_put_u16(ctx, 0, 0, b16, y_cap, 64, 35, 19, 3, 3, 3, 4, 1, 1, 8, 8, 8, 16, mid_rw, (ktv_u16_rw){emu16, 4096}, 10, 1023);
+    ktv_av1_mt_mc_prep_u16(ctx, 0, 0, tmp16_rw, 35, 19, 0, 0, 3, 4, 1, 1, 8, 8, 8, 16, mid_rw, (ktv_u16_rw){emu16, 4096}, 10, 8192);
+
+    coeff[0] = 64;
+    ktv_av1_dc_add_u8(b8, 0, 64, (ktv_i32_rw){coeff, 1024}, 16, 8, 1, 1);
+    coeff[0] = 64;
+    ktv_av1_dc_add_u16(b16, 0, 64, (ktv_i32_rw){coeff, 1024}, 16, 16, 2, 0, 10);
+
+    uint8_t cdef_idx[16] = {0};
+    ktv_av1_cdef_frame_u8(b8, bu8, bv8, (ktv_bytes_ro){post_y8, 4096}, (ktv_bytes_ro){post_u8, 1024}, (ktv_bytes_ro){post_v8, 1024},
+        64, 32, 32, 32, 8, 8, 1, 1, 1, 4, (ktv_i32_ro){cdef_s, 8}, (ktv_i32_ro){cdef_s, 8},
+        (ktv_bytes_ro){cdef_idx, 16}, (ktv_u16_ro){nsm, 32}, 1, 1);
+    ktv_av1_cdef_frame_u16(b16, bu16, bv16, (ktv_u16_ro){post_y16, 4096}, (ktv_u16_ro){post_u16, 1024}, (ktv_u16_ro){post_v16, 1024},
+        64, 32, 32, 32, 8, 8, 1, 1, 1, 4, (ktv_i32_ro){cdef_s, 8}, (ktv_i32_ro){cdef_s, 8},
+        (ktv_bytes_ro){cdef_idx, 16}, (ktv_u16_ro){nsm, 32}, 1, 1, 10);
+
+    ktv_av1_mt_begin_frame(ctx, b8, bu8, bv8, b16, bu16, bv16, y_cap, uv_cap, 0, 64, 32, 8, 1);
+    ktv_av1_mt_pf_setup(ctx, 1, 1, 1, 8, 8, 1, 0, 1, 1, 5, (ktv_i32_ro){tile_sb, 2}, (ktv_i32_ro){tile_sb, 2},
+        1, 32, 32, 4, 0, (ktv_i32_ro){cdef_s, 8}, (ktv_i32_ro){cdef_s, 8}, 32, 16,
+        1, 0, 32, 32, 1, 7, 0, 6, 6, 2, 2, 2, 32, 16);
+    ktv_av1_mt_pf_worker_run(ctx, (ktv_bytes_rw){lr_tmp8, sizeof(lr_tmp8)}, (ktv_u16_rw){lr_tmp16, 70 * 392}, (ktv_u16_rw){lr_hor16, 70 * 392},
+        (ktv_i32_rw){lr_sumsq, 68 * 392}, (ktv_i32_rw){lr_sum, 68 * 392}, (ktv_i32_rw){lr_d0, 64 * 392}, (ktv_i32_rw){lr_d1, 64 * 392});
+    ktv_av1_mt_pf_barrier_wait(ctx, 6);
+
     ktv_av1_mt_free_ctx(ctx);
 
     // Adversarial inputs
@@ -1068,6 +1279,49 @@ static void test_av1_kernels(void) {
     ktv_av1_mt_cdef_worker_run(-1);
     ktv_av1_mt_lr_setup(ctx, 99, 32, 32, 1, 7, 0, 6, 6, 2, 2, 2);
     ktv_av1_mt_lr_worker_run(-1, n_rw, n_rw16, n_rw16, (ktv_i32_rw){NULL, 0}, (ktv_i32_rw){NULL, 0}, (ktv_i32_rw){NULL, 0}, (ktv_i32_rw){NULL, 0});
+
+    // Adversarial Wave D AV1 calls
+    ktv_av1_mt_setup_frame_ro(-1, (ktv_i32_ro){av1_meta, 32}, (ktv_u16_ro){in_cdf, 64}, (ktv_u16_rw){out_cdf, 64}, (ktv_bytes_ro){av1_pkt, 32}, 2);
+    ktv_av1_mt_setup_frame_ro(ctx, (ktv_i32_ro){NULL, 0}, (ktv_u16_ro){in_cdf, 64}, (ktv_u16_rw){out_cdf, 64}, (ktv_bytes_ro){av1_pkt, 32}, 2);
+    assert(ktv_av1_mt_next_tile(-1) == -1);
+    assert(ktv_av1_mt_next_tile(ctx) == -1);
+    ktv_av1_mt_mark_tile_err(-1);
+    assert(ktv_av1_mt_has_tile_err(-1) == 1);
+    assert(ktv_av1_mt_has_out_cdf(-1) == 0);
+    assert(ktv_av1_mt_pull_meta(-1, (ktv_i32_rw){av1_meta_out, 32}) == 0);
+    assert(ktv_av1_mt_pull_meta(ctx, (ktv_i32_rw){NULL, 32}) == 0);
+    assert(ktv_av1_mt_pull_in_cdf(-1, (ktv_u16_rw){cdf_pull, 64}) == 0);
+    ktv_av1_mt_commit_out_cdf(-1, (ktv_u16_ro){in_cdf, 64});
+    assert(ktv_av1_mt_pull_tile_bytes(-1, 0, 4, (ktv_bytes_rw){av1_tile_dst, 32}) == 0);
+    assert(ktv_av1_mt_pull_tile_bytes(ctx, -1, 4, (ktv_bytes_rw){av1_tile_dst, 32}) == 0);
+    ktv_av1_mt_mc_put_u8(-1, 0, 0, b8, 0, 64, 35, 19, 0, 0, 3, 4, 1, 1, 8, 8, 8, 16, mid_rw, (ktv_bytes_rw){emu8, sizeof(emu8)});
+    ktv_av1_mt_mc_prep_u8(-1, 0, 0, tmp16_rw, 35, 19, 0, 0, 3, 4, 1, 1, 8, 8, 8, 16, mid_rw, (ktv_bytes_rw){emu8, sizeof(emu8)});
+    ktv_av1_mt_mc_put_u16(-1, 0, 0, b16, 0, 64, 35, 19, 0, 0, 3, 4, 1, 1, 8, 8, 8, 16, mid_rw, (ktv_u16_rw){emu16, 4096}, 10, 1023);
+    ktv_av1_mt_mc_prep_u16(-1, 0, 0, tmp16_rw, 35, 19, 0, 0, 3, 4, 1, 1, 8, 8, 8, 16, mid_rw, (ktv_u16_rw){emu16, 4096}, 10, 8192);
+    ktv_av1_dc_add_u8(n_rw, 0, 64, (ktv_i32_rw){coeff, 1024}, 8, 8, 1, 0);
+    ktv_av1_dc_add_u8(b8, INT64_MAX - 8, 64, (ktv_i32_rw){coeff, 1024}, 8, 8, 1, 0);
+    ktv_av1_dc_add_u8(b8, 0, 64, (ktv_i32_rw){coeff, 0}, 8, 8, 1, 0);
+    ktv_av1_dc_add_u16(n_rw16, 0, 64, (ktv_i32_rw){coeff, 1024}, 8, 8, 1, 0, 10);
+    ktv_av1_dc_add_u16(b16, INT64_MAX - 8, 64, (ktv_i32_rw){coeff, 1024}, 8, 8, 1, 0, 10);
+    ktv_av1_dc_add_u16(b16, 0, 64, (ktv_i32_rw){coeff, 1024}, 8, 8, 99, 0, 10);
+    ktv_av1_cdef_frame_u8(n_rw, bu8, bv8, (ktv_bytes_ro){post_y8, 4096}, (ktv_bytes_ro){post_u8, 1024}, (ktv_bytes_ro){post_v8, 1024},
+        64, 32, 32, 32, 8, 8, 1, 1, 1, 4, (ktv_i32_ro){cdef_s, 8}, (ktv_i32_ro){cdef_s, 8},
+        (ktv_bytes_ro){cdef_idx, 16}, (ktv_u16_ro){nsm, 32}, 1, 1);
+    ktv_av1_cdef_frame_u8(b8, bu8, bv8, (ktv_bytes_ro){post_y8, 4096}, (ktv_bytes_ro){post_u8, 1024}, (ktv_bytes_ro){post_v8, 1024},
+        64, 32, 32, 32, 8, 8, 1, 1, 1, 99, (ktv_i32_ro){cdef_s, 8}, (ktv_i32_ro){cdef_s, 8},
+        (ktv_bytes_ro){cdef_idx, 16}, (ktv_u16_ro){nsm, 32}, 1, 1);
+    ktv_av1_cdef_frame_u16(n_rw16, bu16, bv16, (ktv_u16_ro){post_y16, 4096}, (ktv_u16_ro){post_u16, 1024}, (ktv_u16_ro){post_v16, 1024},
+        64, 32, 32, 32, 8, 8, 1, 1, 1, 4, (ktv_i32_ro){cdef_s, 8}, (ktv_i32_ro){cdef_s, 8},
+        (ktv_bytes_ro){cdef_idx, 16}, (ktv_u16_ro){nsm, 32}, 1, 1, 8);
+    ktv_av1_cdef_frame_u16(b16, bu16, bv16, (ktv_u16_ro){post_y16, 4096}, (ktv_u16_ro){post_u16, 1024}, (ktv_u16_ro){post_v16, 1024},
+        64, 32, 32, 32, 8, 8, 1, 1, 1, 4, (ktv_i32_ro){cdef_s, 2}, (ktv_i32_ro){cdef_s, 8},
+        (ktv_bytes_ro){cdef_idx, 16}, (ktv_u16_ro){nsm, 32}, 1, 1, 10);
+    ktv_av1_mt_pf_setup(-1, 1, 1, 1, 8, 8, 1, 0, 1, 1, 5, (ktv_i32_ro){tile_sb, 2}, (ktv_i32_ro){tile_sb, 2},
+        1, 32, 32, 4, 0, (ktv_i32_ro){cdef_s, 8}, (ktv_i32_ro){cdef_s, 8}, 32, 16,
+        1, 0, 32, 32, 1, 7, 0, 6, 6, 2, 2, 2, 32, 16);
+    ktv_av1_mt_pf_barrier_wait(-1, 0);
+    ktv_av1_mt_pf_barrier_wait(ctx, 99);
+    ktv_av1_mt_pf_worker_run(-1, n_rw, n_rw16, n_rw16, (ktv_i32_rw){NULL, 0}, (ktv_i32_rw){NULL, 0}, (ktv_i32_rw){NULL, 0}, (ktv_i32_rw){NULL, 0});
 }
 
 int main(void) {

@@ -76,10 +76,13 @@ fn av1_tap8_u8(src: const u8[:], off: i64, s: i64, foff: i64) -> i32 {
 }
 
 fn av1_mc_put_copy(dst: u8[:], dst_off: i64, ds: i64, src: const u8[:], src_off: i64, ss: i64, w: i64, h: i64) {
+    guard w > 0 && h > 0 && ds > 0 && ss > 0 && dst_off >= 0 && dst_off + (h - 1) * ds + w <= dst.len && src_off >= 0 && src_off + (h - 1) * ss + w <= src.len else { return; }
     var doff = dst_off;
     var soff = src_off;
     for _ in h {
-        for x in w { dst[doff + x] = src[soff + x]; }
+        let dr = dst[doff..doff + w];
+        let sr = src[soff..soff + w];
+        for x in w { dr[x] = sr[x]; }
         doff += ds;
         soff += ss;
     }
@@ -277,8 +280,14 @@ fn av1_scaled_fill_row(mid: i16[:], row_i: i64, src: const u8[:], soff: i64, w: 
 }
 
 fn av1_scaled_tap8_v(mid: const i16[:], ring: const i64[8]&, x: i64, fv_off: i64) -> i32 {
+    guard fv_off >= 0 && fv_off + 8 <= AV1_MC_SUBPEL_FILTERS.len && mid.len >= 8 * 128 && x >= 0 && x < 128 else { return 0; }
     var acc: i32 = 0;
-    for k in 8 { acc += AV1_MC_SUBPEL_FILTERS[fv_off + k] * (mid[ring[k] * 128 + x] as! i32); }
+    for k in 8 {
+        let rk = ring[k];
+        if rk >= 0 && rk < 8 {
+            acc += AV1_MC_SUBPEL_FILTERS[fv_off + k] * (mid[rk * 128 + x] as! i32);
+        }
+    }
     return acc;
 }
 
@@ -480,21 +489,29 @@ fn av1_warp_8x8(
 }
 
 simd fn av1_comp_avg(dst: u8[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64) {
+    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len else { return; }
     var doff = dst_off;
     var toff: i64 = 0;
     for _ in h {
-        for x in w { dst[doff + x] = clamp_u8((t1[toff + x] + t2[toff + x] + 16) >> 5); }
+        let dr = dst[doff..doff + w];
+        let r1 = t1[toff..toff + w];
+        let r2 = t2[toff..toff + w];
+        for x in w { dr[x] = clamp_u8((r1[x] + r2[x] + 16) >> 5); }
         toff += w;
         doff += stride;
     }
 }
 
 simd fn av1_comp_w_avg(dst: u8[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, wt: i32) {
+    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len else { return; }
     var doff = dst_off;
     var toff: i64 = 0;
     let w2 = 16 - wt;
     for _ in h {
-        for x in w { dst[doff + x] = clamp_u8((t1[toff + x] * wt + t2[toff + x] * w2 + 128) >> 8); }
+        let dr = dst[doff..doff + w];
+        let r1 = t1[toff..toff + w];
+        let r2 = t2[toff..toff + w];
+        for x in w { dr[x] = clamp_u8((r1[x] * wt + r2[x] * w2 + 128) >> 8); }
         toff += w;
         doff += stride;
     }
@@ -511,13 +528,18 @@ simd fn av1_comp_mask(
     mask:     const u8[:],
     mask_off: i64,
 ) {
+    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len && mask_off >= 0 && mask_off + w * h <= mask.len else { return; }
     var doff = dst_off;
     var toff: i64 = 0;
     var moff = mask_off;
     for _ in h {
+        let dr = dst[doff..doff + w];
+        let r1 = t1[toff..toff + w];
+        let r2 = t2[toff..toff + w];
+        let mr = mask[moff..moff + w];
         for x in w {
-            let m: i32 = mask[moff + x];
-            dst[doff + x] = clamp_u8((t1[toff + x] * m + t2[toff + x] * (64 - m) + 512) >> 10);
+            let m: i32 = mr[x];
+            dr[x] = clamp_u8((r1[x] * m + r2[x] * (64 - m) + 512) >> 10);
         }
         toff += w;
         moff += w;
@@ -765,14 +787,18 @@ root struct Av1WedgeMaster {
 }
 
 fn av1_wedge_insert_border(dst: u8[:], dst_off: i64, line_type: i64, ctr: i64) {
-    let pre = if ctr > 4 { ctr - 4 } else { 0 };
-    for i in pre { dst[dst_off + i] = 0; }
-    let dstart = if ctr > 4 { ctr - 4 } else { 0 };
-    let sstart = if 4 > ctr { 4 - ctr } else { 0 };
-    let cnt = if 64 - ctr < 8 { 64 - ctr } else { 8 };
-    let bbase = line_type * 8;
-    for i in cnt { dst[dst_off + dstart + i] = AV1_WEDGE_BORDER[bbase + sstart + i]; }
-    for i in (ctr + 4)..64 { dst[dst_off + i] = 64; }
+    guard dst_off >= 0 && dst_off + 64 <= dst.len && line_type >= 0 && line_type < 3 && ctr >= 0 && ctr <= 64 else { return; }
+    let dr = dst[dst_off..dst_off + 64];
+    let c32: i32 = ctr as! i32;
+    let pre: i64 = imax(0, c32 - 4);
+    for i in pre { dr[i] = 0; }
+    let dstart = pre;
+    let sstart: i64 = imax(0, 4 - c32);
+    let cnt:    i64 = imin(64 - c32, 8);
+    let cbase = line_type * 8 + sstart;
+    guard cbase >= 0 && cbase + cnt <= AV1_WEDGE_BORDER.len && dstart + cnt <= 64 else { return; }
+    for i in cnt { dr[dstart + i] = AV1_WEDGE_BORDER[cbase + i]; }
+    for i in (ctr + 4)..64 { dr[i] = 64; }
 }
 
 fn av1_wedge_master_init(m: Av1WedgeMaster&) {
@@ -1285,19 +1311,24 @@ fn av1_warp_8x8_u16(
 }
 
 simd fn av1_comp_avg_u16(dst: u16[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, bd: i32) {
+    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len else { return; }
     let max_px: i32 = (1 << bd) - 1;
     let bias:   i32 = if bd > 8 { 8192 } else { 0 };
     let rnd:    i32 = 16 + bias * 2;
     var doff = dst_off;
     var toff: i64 = 0;
     for _ in h {
-        for x in w { dst[doff + x] = iclip(((t1[toff + x] as! i32) + (t2[toff + x]) + rnd) >> 5, 0, max_px) as! u16; }
+        let dr = dst[doff..doff + w];
+        let r1 = t1[toff..toff + w];
+        let r2 = t2[toff..toff + w];
+        for x in w { dr[x] = iclip(((r1[x] as! i32) + r2[x] + rnd) >> 5, 0, max_px) as! u16; }
         toff += w;
         doff += stride;
     }
 }
 
 simd fn av1_comp_w_avg_u16(dst: u16[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, wt: i32, bd: i32) {
+    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len else { return; }
     let max_px: i32 = (1 << bd) - 1;
     let bias:   i32 = if bd > 8 { 8192 } else { 0 };
     let rnd:    i32 = 128 + bias * 16;
@@ -1305,13 +1336,17 @@ simd fn av1_comp_w_avg_u16(dst: u16[:], dst_off: i64, stride: i64, t1: const i16
     var toff: i64 = 0;
     let w2 = 16 - wt;
     for _ in h {
-        for x in w { dst[doff + x] = iclip(((t1[toff + x]) * wt + (t2[toff + x]) * w2 + rnd) >> 8, 0, max_px) as! u16; }
+        let dr = dst[doff..doff + w];
+        let r1 = t1[toff..toff + w];
+        let r2 = t2[toff..toff + w];
+        for x in w { dr[x] = iclip((r1[x] * wt + r2[x] * w2 + rnd) >> 8, 0, max_px) as! u16; }
         toff += w;
         doff += stride;
     }
 }
 
 simd fn av1_comp_mask_u16(dst: u16[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, mask: const u8[:], mask_off: i64, bd: i32) {
+    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len && mask_off >= 0 && mask_off + w * h <= mask.len else { return; }
     let max_px: i32 = (1 << bd) - 1;
     let bias:   i32 = if bd > 8 { 8192 } else { 0 };
     let rnd:    i32 = 512 + bias * 64;
@@ -1319,9 +1354,13 @@ simd fn av1_comp_mask_u16(dst: u16[:], dst_off: i64, stride: i64, t1: const i16[
     var toff: i64 = 0;
     var moff = mask_off;
     for _ in h {
+        let dr = dst[doff..doff + w];
+        let r1 = t1[toff..toff + w];
+        let r2 = t2[toff..toff + w];
+        let mr = mask[moff..moff + w];
         for x in w {
-            let m: i32 = mask[moff + x];
-            dst[doff + x] = iclip(((t1[toff + x]) * m + (t2[toff + x]) * (64 - m) + rnd) >> 10, 0, max_px) as! u16;
+            let m: i32 = mr[x];
+            dr[x] = iclip((r1[x] * m + r2[x] * (64 - m) + rnd) >> 10, 0, max_px) as! u16;
         }
         toff += w;
         moff += w;

@@ -5,14 +5,28 @@
 // Software implementation of ITU-T H.264; no patent licenses are implied or granted.
 namespace kometa_video;
 
-fn h264_cabac_copy_raw_plane(dst: u8[:], d_str: i64, rbsp: const u8[:], pos: i64&, ox: i64, oy: i64, w: i64, h: i64) {
+checkfree fn h264_cabac_copy_raw_plane(
+    dst:   u8[:],
+    d_str: i64,
+    rbsp:  const u8[:],
+    pos:   i64&,
+    ox:    i64,
+    oy:    i64,
+    w:     i64,
+    h:     i64,
+) {
     guard w > 0 && h > 0 else { return; }
     var p = pos;
     for r in h {
         let ro = (oy + r) * d_str + ox;
-        guard ro >= 0 && ro + w <= dst.len && p >= 0 && p + w <= rbsp.len else { return; }
-        dst[ro..(ro + w)].move_from(rbsp[p..(p + w)]);
-        p += w;
+        let rend = ro + w;
+        let pend = p + w;
+        guard ro >= 0 && ro <= rend && rend <= dst.len && p >= 0 && p <= pend && pend <= rbsp.len else { return; }
+        let ds = dst[ro..rend];
+        let ss = rbsp[p..pend];
+        guard ds.len >= w && ss.len >= w else { return; }
+        ds.move_from(ss);
+        p = pend;
     }
     pos = p;
 }
@@ -47,9 +61,12 @@ fn h264_cabac_clear_skip_cbfs(ctx: H264FrameCtx&, mb_idx: i64) -> bool {
     return true;
 }
 
-fn h264_cabac_set_ipcm_flags(ctx: H264FrameCtx&, mb_idx: i64, slice_id: i32) -> bool {
+checkfree fn h264_cabac_set_ipcm_flags(ctx: H264FrameCtx&, mb_idx: i64, slice_id: i32) -> bool {
     if !h264_cabac_clear_skip_flags(ctx, mb_idx) || !h264_cabac_clear_skip_cbfs(ctx, mb_idx) { return false; }
-    guard mb_idx >= 0 && mb_idx < ctx.mb_slice_id.len && mb_idx < ctx.chroma_mode.len else { return false; }
+    guard mb_idx >= 0 && mb_idx < ctx.mb_slice_id.len && mb_idx < ctx.chroma_mode.len
+        && mb_idx < ctx.mb_skip.len && mb_idx < ctx.mb_is_ipcm.len else {
+        return false;
+    }
     ctx.mb_slice_id[mb_idx] = slice_id;
     ctx.mb_skip[mb_idx] = false;
     ctx.mb_is_ipcm[mb_idx] = true;
@@ -80,6 +97,7 @@ fn h264_cabac_decode_ipcm_mb(
     let mb_idx = mb_y * ctx.mb_w + mb_x;
     if !h264_cabac_set_ipcm_flags(ctx, mb_idx, slice_id) { return false; }
     qp_y = 0;
+    h264_b_store_mv_rect(ctx.mv_grid[..], ctx.mb_w, mb_x * 4, mb_y * 4, 4, 4, H264Mv {});
     h264_cabac_set_mv_rect_ctx(ctx, mb_x * 4, mb_y * 4, 4, 4, false, false, false, 0, 0);
     h264_cabac_set_mv_rect_ctx(ctx, mb_x * 4, mb_y * 4, 4, 4, true, false, false, 0, 0);
     h264_clear_mb_nz_ipcm(ctx, mb_x, mb_y, 16);
@@ -163,8 +181,11 @@ fn h264_cabac_parse_i8x8_modes(
         let mode_u = mode as! u8;
         for dy in 2 {
             let row = (gy + dy) * s4 + gx;
-            guard row >= 0 && row + 2 <= ctx.i4_modes.len else { return false; }
-            fill(ctx.i4_modes[row..(row + 2)], mode_u);
+            let end = row + 2;
+            guard row >= 0 && row <= end && end <= ctx.i4_modes.len else { return false; }
+            let rs = ctx.i4_modes[row..end];
+            guard rs.len >= 2 else { return false; }
+            fill(rs, mode_u);
         }
     }
     return true;
@@ -429,6 +450,7 @@ fn h264_decode_cabac_intra_mb(
     let q_cr = h264_chroma_qp(qp_y, pps.second_chroma_qp_offset);
     if !h264_cabac_res_chroma(c, ctx, rbsp, pps, slice_id, mb_x, mb_y, q_cb, q_cr, cbp_chroma, true) { return false; }
 
+    h264_b_store_mv_rect(ctx.mv_grid[..], ctx.mb_w, mb_x * 4, mb_y * 4, 4, 4, H264Mv {});
     h264_set_mb_meta(ctx, mb_x, mb_y, slice_id, true, is_t8x8, qp_y, cbf_mask, pps, sh);
     return true;
 }
@@ -483,11 +505,11 @@ inline fn h264_cabac_read_part_mvd(
     out_x:    i32&,
     out_y:    i32&,
 ) {
-    let sx = h264_cabac_mvd_abs_side(ctx, gx - 1, gy, slice_id, is_l1, 0) +
-        h264_cabac_mvd_abs_side(ctx, gx, gy - 1, slice_id, is_l1, 0);
+    let va = h264_cabac_mvd_packed_at(ctx, gx - 1, gy, slice_id, is_l1);
+    let vb = h264_cabac_mvd_packed_at(ctx, gx, gy - 1, slice_id, is_l1);
+    let sx = (((va >> 16) & 0xFFFF) + ((vb >> 16) & 0xFFFF)) as! i32;
+    let sy = (((va >> 32) & 0xFFFF) + ((vb >> 32) & 0xFFFF)) as! i32;
     let mvd_x = h264_cabac_dec_mvd_comp(c, rbsp, 0, sx);
-    let sy = h264_cabac_mvd_abs_side(ctx, gx - 1, gy, slice_id, is_l1, 1) +
-        h264_cabac_mvd_abs_side(ctx, gx, gy - 1, slice_id, is_l1, 1);
     let mvd_y = h264_cabac_dec_mvd_comp(c, rbsp, 1, sy);
     h264_cabac_set_mv_rect_ctx(ctx, gx, gy, bw, bh, is_l1, true, ref_gt0, mvd_x, mvd_y);
     out_x = mvd_x;
@@ -759,7 +781,9 @@ fn h264_cabac_decode_p_inter_mb(
         h264_cabac_decode_p_8x8(c, ctx, dpb, rbsp, pps, sh, mb_x, mb_y, slice_id, no_sub_8x8)
     };
     if !mc_ok { return false; }
-    return h264_cabac_finish_inter_res(c, ctx, rbsp, pps, sh, mb_x, mb_y, slice_id, no_sub_8x8, qp_y);
+    if !h264_cabac_finish_inter_res(c, ctx, rbsp, pps, sh, mb_x, mb_y, slice_id, no_sub_8x8, qp_y) { return false; }
+    if mb_type == 0 { h264_mark_mb_mv_uniform(ctx, mb_x, mb_y); }
+    return true;
 }
 
 fn h264_cabac_p_skip_mb(

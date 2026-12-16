@@ -15,7 +15,7 @@ if defined CLUTCH_EXE (
         "!CLUTCH_EXE!" %*
         exit /b !ERRORLEVEL!
     )
-    "!CLUTCH_EXE!" %* -Wl,--stack,33554432
+    "!CLUTCH_EXE!" %* -mno-avx -Wl,--stack,33554432
     exit /b !ERRORLEVEL!
 )
 set "CLANG_EXE="
@@ -34,7 +34,7 @@ if defined CLANG_EXE if defined MINGW_ROOT (
         "!CLANG_EXE!" --version
         exit /b !ERRORLEVEL!
     )
-    "!CLANG_EXE!" --target=x86_64-w64-mingw32 --sysroot="!MINGW_ROOT!" -Wno-attributes %* -Wl,--stack,33554432
+    "!CLANG_EXE!" --target=x86_64-w64-mingw32 --sysroot="!MINGW_ROOT!" -Wno-attributes -mno-avx %* -Wl,--stack,33554432
     exit /b !ERRORLEVEL!
 )
 gcc %* -mno-avx -Wl,--stack,33554432

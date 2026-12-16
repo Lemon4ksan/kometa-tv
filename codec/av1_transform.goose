@@ -39,6 +39,29 @@ extern fn ktv_av1_inv_txfm_add_u16(
     bd:      i32,
 ) = "ktv_av1_inv_txfm_add_u16";
 
+extern fn ktv_av1_dc_add_u8(
+    dst:     u8[:],
+    dst_off: i64,
+    stride:  i64,
+    coeff:   i32[:],
+    w:       i64,
+    h:       i64,
+    shift:   i32,
+    rect2:   i32,
+) = "ktv_av1_dc_add_u8";
+
+extern fn ktv_av1_dc_add_u16(
+    dst:     u16[:],
+    dst_off: i64,
+    stride:  i64,
+    coeff:   i32[:],
+    w:       i64,
+    h:       i64,
+    shift:   i32,
+    rect2:   i32,
+    bd:      i32,
+) = "ktv_av1_dc_add_u16";
+
 const AV1_TX_SHIFT: u8[19] = [
     0, 1, 2, 2, 2, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2,
 ];
@@ -143,37 +166,14 @@ fn av1_wht4x4_add_u16(dst: u16[:], dst_off: i64, stride: i64, coeff: i32[:], bd:
     }
 }
 
-fn av1_inv_txfm_dc_only_coeff(coeff: i32[:], shift: i32, rect2: bool) -> i32 {
-    var dc = coeff[0];
-    coeff[0] = 0;
-    if rect2 { dc = (dc * 181 + 128) >> 8; }
-    dc = (dc * 181 + 128) >> 8;
-    let rnd: i32 = (1 << shift) >> 1;
-    dc = (dc + rnd) >> shift;
-    return (dc * 181 + 128 + 2048) >> 12;
-}
-
 fn av1_inv_txfm_dc_only(dst: u8[:], dst_off: i64, stride: i64, coeff: i32[:], w: i64, h: i64, shift: i32, rect2: bool) {
-    let dc = av1_inv_txfm_dc_only_coeff(coeff, shift, rect2);
-    for y in h {
-        let roff = dst_off + y * stride;
-        for x in w {
-            let p: i32 = dst[roff + x];
-            dst[roff + x] = clamp_u8(p + dc);
-        }
-    }
+    let r2: i32 = if rect2 { 1 } else { 0 };
+    ktv_av1_dc_add_u8(dst, dst_off, stride, coeff, w, h, shift, r2);
 }
 
 fn av1_inv_txfm_dc_only_u16(dst: u16[:], dst_off: i64, stride: i64, coeff: i32[:], w: i64, h: i64, shift: i32, rect2: bool, bd: i32) {
-    let dc = av1_inv_txfm_dc_only_coeff(coeff, shift, rect2);
-    let max_px = av1_max_px(bd);
-    for y in h {
-        let roff = dst_off + y * stride;
-        for x in w {
-            let p: i32 = dst[roff + x];
-            dst[roff + x] = clamp_bd(p + dc, max_px);
-        }
-    }
+    let r2: i32 = if rect2 { 1 } else { 0 };
+    ktv_av1_dc_add_u16(dst, dst_off, stride, coeff, w, h, shift, r2, bd);
 }
 
 fn av1_tx_row_pass_bd(
@@ -202,17 +202,6 @@ fn av1_tx_row_pass_bd(
         let end = sh * w;
         for i in start..end { tmp[i] = 0; }
     }
-}
-
-fn av1_txfm_dims(tx: i32) -> i64, i64, i32, i32, i32, bool {
-    let d_base: i64 = (tx as! i64) * 8;
-    let w:      i64 = (AV1_TXFM_DIMS[d_base] as! i64) * 4;
-    let h:      i64 = (AV1_TXFM_DIMS[d_base + 1] as! i64) * 4;
-    let lw:     i32 = AV1_TXFM_DIMS[d_base + 2];
-    let lh:     i32 = AV1_TXFM_DIMS[d_base + 3];
-    let shift:  i32 = AV1_TX_SHIFT[tx];
-    let rect2 = (w * 2 == h) || (h * 2 == w);
-    return w, h, lw, lh, shift, rect2;
 }
 
 fn av1_inv_txfm_2d_core(
@@ -264,7 +253,14 @@ fn av1_inv_txfm_add(
         av1_wht4x4_add(dst, dst_off, stride, coeff);
         return;
     }
-    let w, h, lw, lh, shift, rect2 = av1_txfm_dims(tx);
+    guard tx >= 0 && tx < 19 else { return; }
+    let d_base: i64 = (tx as! i64) * 8;
+    let w:      i64 = (AV1_TXFM_DIMS[d_base] as! i64) * 4;
+    let h:      i64 = (AV1_TXFM_DIMS[d_base + 1] as! i64) * 4;
+    let lw:     i32 = AV1_TXFM_DIMS[d_base + 2];
+    let lh:     i32 = AV1_TXFM_DIMS[d_base + 3];
+    let shift:  i32 = AV1_TX_SHIFT[tx];
+    let rect2 = (w * 2 == h) || (h * 2 == w);
     if txtp == AV1_DCT_DCT && eob < 1 {
         av1_inv_txfm_dc_only(dst, dst_off, stride, coeff, w, h, shift, rect2);
         return;
@@ -308,7 +304,14 @@ fn av1_inv_txfm_add_u16(
         av1_wht4x4_add_u16(dst, dst_off, stride, coeff, bd);
         return;
     }
-    let w, h, lw, lh, shift, rect2 = av1_txfm_dims(tx);
+    guard tx >= 0 && tx < 19 else { return; }
+    let d_base: i64 = (tx as! i64) * 8;
+    let w:      i64 = (AV1_TXFM_DIMS[d_base] as! i64) * 4;
+    let h:      i64 = (AV1_TXFM_DIMS[d_base + 1] as! i64) * 4;
+    let lw:     i32 = AV1_TXFM_DIMS[d_base + 2];
+    let lh:     i32 = AV1_TXFM_DIMS[d_base + 3];
+    let shift:  i32 = AV1_TX_SHIFT[tx];
+    let rect2 = (w * 2 == h) || (h * 2 == w);
     if txtp == AV1_DCT_DCT && eob < 1 {
         av1_inv_txfm_dc_only_u16(dst, dst_off, stride, coeff, w, h, shift, rect2, bd);
         return;

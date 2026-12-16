@@ -115,7 +115,7 @@ fn h264_dpb_configure(dpb: H264Dpb&, mb_w: i64, mb_h: i64, max_refs: i32) -> boo
     return true;
 }
 
-fn h264_dpb_slot_slice(pool: const u8[:], slot: i32, num_slots: i64, plane_bytes: i64) -> const u8[:] {
+checkfree inline fn h264_dpb_slot_slice(pool: const u8[:], slot: i32, num_slots: i64, plane_bytes: i64) -> const u8[:] {
     let s: i64 = slot;
     guard s >= 0 && s < num_slots && plane_bytes >= 0 else { return pool[0..0]; }
     let off = s * plane_bytes;
@@ -124,15 +124,15 @@ fn h264_dpb_slot_slice(pool: const u8[:], slot: i32, num_slots: i64, plane_bytes
     return pool[off..end];
 }
 
-fn h264_dpb_slot_y(dpb: const H264Dpb&, slot: i32) -> const u8[:] {
+checkfree inline fn h264_dpb_slot_y(dpb: const H264Dpb&, slot: i32) -> const u8[:] {
     return h264_dpb_slot_slice(dpb.pool_y[..], slot, dpb.num_slots, dpb.y_plane_bytes);
 }
 
-fn h264_dpb_slot_u(dpb: const H264Dpb&, slot: i32) -> const u8[:] {
+checkfree inline fn h264_dpb_slot_u(dpb: const H264Dpb&, slot: i32) -> const u8[:] {
     return h264_dpb_slot_slice(dpb.pool_u[..], slot, dpb.num_slots, dpb.c_plane_bytes);
 }
 
-fn h264_dpb_slot_v(dpb: const H264Dpb&, slot: i32) -> const u8[:] {
+checkfree inline fn h264_dpb_slot_v(dpb: const H264Dpb&, slot: i32) -> const u8[:] {
     return h264_dpb_slot_slice(dpb.pool_v[..], slot, dpb.num_slots, dpb.c_plane_bytes);
 }
 
@@ -679,7 +679,7 @@ fn h264_dpb_snapshot_pocs(dpb: const H264Dpb&, snap_uids: i32[:], snap_pocs: i32
     }
 }
 
-fn h264_dpb_find_snap_poc(
+checkfree inline fn h264_dpb_find_snap_poc(
     snap_uids: const i32[:],
     snap_pocs: const i32[:],
     cnt:       i64,
@@ -693,7 +693,7 @@ fn h264_dpb_find_snap_poc(
     return 0;
 }
 
-fn h264_dpb_make_col_mv(
+checkfree inline fn h264_dpb_make_col_mv(
     mv:        H264Mv,
     snap_uids: const i32[:],
     snap_pocs: const i32[:],
@@ -708,7 +708,7 @@ fn h264_dpb_make_col_mv(
     return H264ColMv { x: mv.x, y: mv.y, ref_poc: last_poc, ref_uid: mv.ref_id, ref_idx: mv.ref_idx };
 }
 
-fn h264_dpb_save_col_mvs_both(
+checkfree fn h264_dpb_save_col_mvs_both(
     dst:       H264ColMv[:],
     mv_l0:     const H264Mv[:],
     mv_l1:     const H264Mv[:],
@@ -735,7 +735,7 @@ fn h264_dpb_save_col_mvs_both(
     }
 }
 
-fn h264_dpb_save_col_mvs_single(
+checkfree fn h264_dpb_save_col_mvs_single(
     dst:       H264ColMv[:],
     mv_src:    const H264Mv[:],
     snap_uids: const i32[:],
@@ -817,7 +817,7 @@ fn h264_dpb_save_col_mvs(
     );
 }
 
-fn h264_dpb_col_mv_at(dpb: const H264Dpb&, slot: i32, gx: i64, gy: i64) -> H264ColMv {
+checkfree inline fn h264_dpb_col_mv_at(dpb: const H264Dpb&, slot: i32, gx: i64, gy: i64) -> H264ColMv {
     let s4 = dpb.mb_w * 4;
     let n4 = dpb.mb_w * dpb.mb_h * 16;
     let s: i64 = slot;
