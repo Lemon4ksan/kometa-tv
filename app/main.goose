@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Lemon4ksan
 
-// Distributable desktop A/V player binary powered by kometa_av, kometa_tv_ui, kometa_audio, and raven.
+// Distributable desktop A/V player binary powered by kometa_av, kometa_tv_ui, audio, and raven.
 import std;
 import os;
 import av from "../av";
@@ -10,7 +10,7 @@ import mt from "../mt";
 import ui from "../ui";
 import kometa from "github.com/Lemon4ksan/kometa-fm@v0.1.0";
 import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
-import kometa_audio from "../vendor/kometa-fm/audio";
+import audio from "github.com/Lemon4ksan/goose-audio@v0.1.0";
 import raven from "../vendor/goose-raven";
 
 extern fn ktv_shell_attach(raw_win_id: u32) = "ktv_shell_attach";
@@ -1071,7 +1071,7 @@ fn audio_pipe_init(ap: AudioPipe&, sample_rate: u32, channels: u8, speed_milli: 
     ap.ts_ready = false;
 }
 
-fn audio_pipe_flush_out(ap: AudioPipe&, sink: kometa_audio::AudioSink&, gain: f32) -> bool {
+fn audio_pipe_flush_out(ap: AudioPipe&, sink: audio::AudioSink&, gain: f32) -> bool {
     if ap.out_pos >= ap.out_frames {
         ap.out_pos = 0;
         ap.out_frames = 0;
@@ -1194,7 +1194,7 @@ fn step_audio_chunk_main(
     return 0, kometa::DeckSourceStatus.Ready;
 }
 
-fn write_scaled_pcm(sink: kometa_audio::AudioSink&, pcm_buf: f32[:], n_samp: i64, gain: f32) {
+fn write_scaled_pcm(sink: audio::AudioSink&, pcm_buf: f32[:], n_samp: i64, gain: f32) {
     guard n_samp > 0 && n_samp <= pcm_buf.len else { return; }
     for i in n_samp { pcm_buf[i] = pcm_buf[i] * gain; }
     let _ = sink.write_f32(pcm_buf[0..n_samp]);
@@ -1217,7 +1217,7 @@ fn push_analyzer_pcm_if_open(st: PlayerState&, aw: AnalyzerWork&, pcm: const f32
 fn pump_one_audio_chunk(
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     aw:        AnalyzerWork&,
     path:      const u8[:],
@@ -1266,7 +1266,7 @@ fn audio_pipe_ensure_input(
 fn pump_one_stretched_chunk(
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     aw:        AnalyzerWork&,
     ap:        AudioPipe&,
@@ -1314,7 +1314,7 @@ fn pump_one_stretched_chunk(
 fn pump_audio_ring(
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     aw:        AnalyzerWork&,
     ap:        AudioPipe&,
@@ -2677,7 +2677,7 @@ thread_fn ckpt_worker(path_arr: u8[], file_size: i64) {
     ckpt_worker_session_run(vid, frm, path_arr[..], file_size);
 }
 
-fn pause_media_for_seek(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, st: PlayerState&) {
+fn pause_media_for_seek(clk: kometa_av::AvClock&, sink: audio::AudioSink&, st: PlayerState&) {
     if !st.hud_st.dragging_seek && !st.seeking_exact {
         st.was_paused_before_drag = st.hud_st.paused;
     }
@@ -2700,7 +2700,7 @@ fn start_exact_seek(
     clk:               kometa_av::AvClock&,
     audio_ds:          kometa::DeckSource&,
     audio_dec:         kometa_codec::AudioDecoder&,
-    sink:              kometa_audio::AudioSink&,
+    sink:              audio::AudioSink&,
     st:                PlayerState&,
     ap:                AudioPipe&,
     path:              const u8[:],
@@ -2736,7 +2736,7 @@ fn start_exact_seek(
     });
 }
 
-fn finish_exact_seek(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, st: PlayerState&) {
+fn finish_exact_seek(clk: kometa_av::AvClock&, sink: audio::AudioSink&, st: PlayerState&) {
     st.seeking_exact = false;
     st.min_preview_epoch = st.seek_epoch;
     notify_ckpt_worker(st, st.exact_seek_us, false);
@@ -2752,7 +2752,7 @@ fn finish_exact_seek(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, s
 
 fn set_paused_state(
     clk:    kometa_av::AvClock&,
-    sink:   kometa_audio::AudioSink&,
+    sink:   audio::AudioSink&,
     st:     PlayerState&,
     paused: bool,
 ) {
@@ -2767,7 +2767,7 @@ fn set_paused_state(
     });
 }
 
-fn toggle_pause(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, st: PlayerState&) {
+fn toggle_pause(clk: kometa_av::AvClock&, sink: audio::AudioSink&, st: PlayerState&) {
     if st.hud_st.dragging_seek || st.seeking_exact {
         let next = !st.was_paused_before_drag;
         st.was_paused_before_drag = next;
@@ -2786,7 +2786,7 @@ fn toggle_pause_or_replay(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -2806,14 +2806,14 @@ fn toggle_pause_or_replay(
     kometa_tv_ui::hud_set_osd(st.hud_st, if st.hud_st.paused { "Paused" } else { "Playing" }, now_us);
 }
 
-fn toggle_mute(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, st: PlayerState&) {
+fn toggle_mute(clk: kometa_av::AvClock&, sink: audio::AudioSink&, st: PlayerState&) {
     let next_muted = !st.hud_st.muted;
     st.hud_st.muted = next_muted;
     let played: u64 = if st.audio_open { sink.played_frames() } else { 0 };
     kometa_av::av_clock_set_muted(clk, next_muted, played);
 }
 
-fn set_volume_ratio(clk: kometa_av::AvClock&, sink: kometa_audio::AudioSink&, st: PlayerState&, ratio: f32) {
+fn set_volume_ratio(clk: kometa_av::AvClock&, sink: audio::AudioSink&, st: PlayerState&, ratio: f32) {
     let r = kometa_tv_ui::hud_clamp_f32(ratio, 0.0, 1.0);
     st.hud_st.volume = r;
     if r > 0.0 && st.hud_st.muted {
@@ -2847,7 +2847,7 @@ fn maybe_activate_scrub_drag(st: PlayerState&) {
 fn begin_seek_drag(
     win:    raven::GfxWindow,
     clk:    kometa_av::AvClock&,
-    sink:   kometa_audio::AudioSink&,
+    sink:   audio::AudioSink&,
     st:     PlayerState&,
     ratio:  f32,
     px:     f32,
@@ -2892,7 +2892,7 @@ fn finish_seek_drag(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -2931,7 +2931,7 @@ fn record_frame_telemetry(st: const PlayerState&, aw: AnalyzerWork&, pts_us: i64
 
 fn finish_exact_seek_msg(
     clk:  kometa_av::AvClock&,
-    sink: kometa_audio::AudioSink&,
+    sink: audio::AudioSink&,
     st:   PlayerState&,
     aw:   AnalyzerWork&,
     msg:  const VideoFrameMsg&,
@@ -2956,7 +2956,7 @@ fn poll_one_step_frame_msg(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     aw:        AnalyzerWork&,
     ap:        AudioPipe&,
@@ -2994,7 +2994,7 @@ fn drain_step_frame_msgs(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     aw:        AnalyzerWork&,
     ap:        AudioPipe&,
@@ -3010,7 +3010,7 @@ fn drain_step_frame_msgs(
 
 fn poll_one_seek_or_preview_msg(
     clk:  kometa_av::AvClock&,
-    sink: kometa_audio::AudioSink&,
+    sink: audio::AudioSink&,
     st:   PlayerState&,
     aw:   AnalyzerWork&,
 ) -> bool {
@@ -3032,7 +3032,7 @@ fn poll_one_seek_or_preview_msg(
 
 fn drain_seek_or_preview_msgs(
     clk:  kometa_av::AvClock&,
-    sink: kometa_audio::AudioSink&,
+    sink: audio::AudioSink&,
     st:   PlayerState&,
     aw:   AnalyzerWork&,
 ) {
@@ -3184,7 +3184,7 @@ fn apply_speed_milli(
     clk:        kometa_av::AvClock&,
     audio_ds:   kometa::DeckSource&,
     audio_dec:  kometa_codec::AudioDecoder&,
-    sink:       kometa_audio::AudioSink&,
+    sink:       audio::AudioSink&,
     st:         PlayerState&,
     ap:         AudioPipe&,
     path:       const u8[:],
@@ -3210,7 +3210,7 @@ fn apply_speed_milli(
 
 fn trigger_step_forward(
     clk:    kometa_av::AvClock&,
-    sink:   kometa_audio::AudioSink&,
+    sink:   audio::AudioSink&,
     st:     PlayerState&,
     now_us: i64,
 ) {
@@ -3235,7 +3235,7 @@ fn trigger_step_backward(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -3366,7 +3366,7 @@ fn seek_and_osd(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -3390,7 +3390,7 @@ fn handle_hotkey_seek(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -3439,7 +3439,7 @@ fn handle_hotkey_speed_audio(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -3483,7 +3483,7 @@ fn toggle_loop_mode(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -3522,7 +3522,7 @@ fn handle_hotkey_play_window(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -3894,7 +3894,7 @@ fn jump_chapter(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -3993,7 +3993,7 @@ fn cycle_audio_track(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -4217,7 +4217,7 @@ fn handle_hotkey_view_toggles(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -4260,7 +4260,7 @@ fn handle_key_down(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     aw:        const AnalyzerWork&,
     ap:        AudioPipe&,
@@ -4304,7 +4304,7 @@ fn handle_mouse_wheel(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -4328,7 +4328,7 @@ fn handle_hud_toggles(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     pl:        kometa_av::MediaPlaylist&,
@@ -4411,7 +4411,7 @@ fn handle_mouse_down(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     aw:        const AnalyzerWork&,
     ap:        AudioPipe&,
@@ -4458,7 +4458,7 @@ fn handle_mouse_down(
 fn handle_mouse_move(
     lay:  const kometa_tv_ui::HudLayout&,
     clk:  kometa_av::AvClock&,
-    sink: kometa_audio::AudioSink&,
+    sink: audio::AudioSink&,
     st:   PlayerState&,
     px:   f32,
     py:   f32,
@@ -4479,7 +4479,7 @@ fn handle_mouse_up(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -4519,7 +4519,7 @@ fn dispatch_mouse_event(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     aw:        const AnalyzerWork&,
     ap:        AudioPipe&,
@@ -4562,7 +4562,7 @@ fn poll_window_events(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     aw:        const AnalyzerWork&,
     ap:        AudioPipe&,
@@ -4590,7 +4590,7 @@ fn poll_window_events(
 
 fn open_audio_sink_only(
     clk:  kometa_av::AvClock&,
-    sink: kometa_audio::AudioSink&,
+    sink: audio::AudioSink&,
     st:   PlayerState&,
     ap:   AudioPipe&,
 ) {
@@ -4602,13 +4602,13 @@ fn open_audio_sink_only(
     } else {
         2
     };
-    let cfg = kometa_audio::AudioOutputConfig {
+    let cfg = audio::AudioOutputConfig {
         sample_rate:   st.info.sample_rate,
         channels:      out_ch,
         buffer_frames: PLAYER_AUDIO_BUF_FRAMES,
-        backend:       kometa_audio::AudioBackend.Auto,
+        backend:       audio::AudioBackend.Auto,
     };
-    var opened, ok = kometa_audio::audio_open(cfg);
+    var opened, ok = audio::audio_open(cfg);
     if !ok {
         st.hud_st.has_audio = false;
         st.audio_eos = true;
@@ -4623,7 +4623,7 @@ fn open_audio_sink_only(
 
 fn open_audio_for_session(
     clk:     kometa_av::AvClock&,
-    sink:    kometa_audio::AudioSink&,
+    sink:    audio::AudioSink&,
     st:      PlayerState&,
     ap:      AudioPipe&,
     pcm_buf: f32[>..]&,
@@ -4703,7 +4703,7 @@ fn sync_pointer_and_fallback(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -4757,7 +4757,7 @@ fn tick_av_playback(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     aw:        AnalyzerWork&,
     ap:        AudioPipe&,
@@ -4804,7 +4804,7 @@ fn handle_natural_eos(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     pl:        kometa_av::MediaPlaylist&,
@@ -4868,7 +4868,7 @@ fn maybe_wrap_ab_loop(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     ap:        AudioPipe&,
     path:      const u8[:],
@@ -4943,7 +4943,7 @@ fn run_frame_loop(
     clk:       kometa_av::AvClock&,
     audio_ds:  kometa::DeckSource&,
     audio_dec: kometa_codec::AudioDecoder&,
-    sink:      kometa_audio::AudioSink&,
+    sink:      audio::AudioSink&,
     st:        PlayerState&,
     aw:        AnalyzerWork&,
     ap:        AudioPipe&,
@@ -5401,7 +5401,7 @@ fn play_track_session(
 
     init_track_state(win, icons, prefs, st, clk, pl, sub_tr, path);
 
-    var sink = kometa_audio::AudioSink { .. };
+    var sink = audio::AudioSink { .. };
     defer sink.close();
     open_audio_for_session(clk, sink, st, ap, pcm_buf);
 

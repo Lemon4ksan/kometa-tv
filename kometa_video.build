@@ -7,6 +7,6 @@ c_sources_linux = ["shim/video_simd.c", "shim/video_simd_vp89.c", "shim/video_si
 c_sources_macos = ["shim/video_simd.c", "shim/video_simd_vp89.c", "shim/video_simd_h264.c", "shim/video_simd_av1.c"];
 c_libs_linux = ["m"];
 c_flags_cc = ["-O3", "-std=c11", "-Wall", "-Wextra", "-mstackrealign"];
-c_flags_cc_windows = ["-O3", "-std=c11", "-Wall", "-Wextra", "-mstackrealign", "-Wl,--stack,33554432"];
+c_flags_cc_windows = ["-O3", "-std=c11", "-Wall", "-Wextra", "-mstackrealign", "-mno-avx", "-Wl,--stack,33554432"];
 c_flags_msvc = ["/std:c11"];
 exclude = ["scratch", "vendor", "tools", "docs", "tests", "media", "player", "av", "ui", "app"];

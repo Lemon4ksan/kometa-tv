@@ -10,9 +10,9 @@ Pure-Goose video codecs, container demuxers, Sans-IO A/V playback engine, and de
 
 `kometa_video` and `kometa_tv` are strictly video-only for embedders such as the [`anser`](https://github.com/anser-web/anser) browser engine that route audio independently. `kometa_av` (`av/`) and the desktop player (`app/main.goose`) pair them with [`kometa-fm`](https://github.com/Lemon4ksan/kometa-fm) for audio decoding, clock synchronization, and audio DSP metering.
 
-## Architecture (v0.1.0)
+## Architecture
 
-`kometa-tv` v0.1.0 keeps **100% of container demuxing, bitstream parsing, entropy decoding (CABAC/CAVLC, VP8/VP9/AV1 bool/symbol entropy), and DPB state management in pure Goose**, paired with thin, zero-malloc, stateless AVX2/SSSE3 numeric leaf shims (`shim/*.c`) for transforms, intra/inter prediction, loop/deblock/CDEF filtering, and YUV/HDR-to-RGBA8 color conversion:
+`kometa-tv` keeps **100% of container demuxing, bitstream parsing, entropy decoding (CABAC/CAVLC, VP8/VP9/AV1 bool/symbol entropy), and DPB state management in pure Goose**, paired with thin, zero-malloc, stateless AVX2/SSSE3 numeric leaf shims (`shim/*.c`) for transforms, intra/inter prediction, loop/deblock/CDEF filtering, and YUV/HDR-to-RGBA8 color conversion:
 
 - `codec/` (`namespace kometa_video`): freestanding Sans-IO video decoders for H.264 (CAVLC/CABAC, Main/High B-slices), VP8, VP9 (8-bit Profiles 0/1 and 10-bit Profiles 2/3), and AV1 (8-bit and 10-bit), image codecs (GIF LZW, Deflate, WebP VP8L), runtime SIMD dispatch bridge (`codec/simd_bridge.goose`), and opt-in per-frame `FrameTelemetry` and `BitrateHistory`.
 - `shim/` (`video_simd.h` 407 lines, `video_simd.c` 1,855 lines, `video_simd_vp89.c` 7,397 lines, `video_simd_h264.c` 4,038 lines, `video_simd_av1.c` 7,366 lines; `21,063` lines total): zero-malloc (`0` `malloc`/`calloc`/`realloc`/`free` calls, `0` C bitstream/entropy parsers), stateless C11 AVX2/SSSE3 leaf kernels with runtime CPUID detection, `KOMETA_SIMD_DISABLE=1` scalar parity, and UBSan + adversarial bounds verification via `tests/shim_safety_test.c`.
@@ -25,11 +25,11 @@ Pure-Goose video codecs, container demuxers, Sans-IO A/V playback engine, and de
 - `mt/`: multi-threaded AV1 tile+postfilter, VP9 fused tile+loopfilter, and H.264 non-reference B-frame workers (`mt/av1_mt.goose`, `mt/vp9_mt.goose`, `mt/h264_mt.goose`), wired into `app/main.goose` (up to 6 threads via `ktv_cpu_count`, automatic 1T fallback while `F2` signal/codec telemetry is enabled, keeping `av/` 100% Sans-IO).
 - `tests/`, `benches/`, `tools/`: LIT unit tests, `tests/shim_safety_test.c`, `benches/codec_bench.goose`, `tools/diff_oracle.py` (`ffmpeg` pixel-exactness oracle), `tools/bench_vs_ref.py`, `tools/setup_vendor.py`, `tools/gen_win32_assets.py`, `tools/stamp_win32_exe.py`, `tools/register_windows_assoc.ps1`, and `tools/package_dist.py`.
 
-## 1080p performance (v0.1.0)
+## 1080p performance
 
-Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 Model 151 Stepping 5`, i5-12400F, 12 logical cores) comparing pre-optimization baseline (`465ee0f`) -> `v0.1.0` (`52c0f22`) against `ffmpeg 9.0.2`:
+Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 Model 151 Stepping 5`, i5-12400F, 12 logical cores) comparing the pre-optimization baseline (`465ee0f`) -> current (`52c0f22`) against `ffmpeg 9.0.2`:
 
-| Case | Mode | T | Baseline (fps) | v0.1.0 (fps) | Speedup | Current (MPix/s) | FFmpeg (fps) | Kometa/FFmpeg |
+| Case | Mode | T | Baseline (fps) | Kometa (fps) | Speedup | Current (MPix/s) | FFmpeg (fps) | Kometa/FFmpeg |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `h264_1080p_1t` | `h264_decode` | 1 | 51.17 | 125.64 | 2.46x | 260.52 | 200.76 | 0.626x |
 | `h264_1080p_mt` | `h264_decode` | 6 | - | 155.63 | - | 322.71 | 967.39 | 0.161x |
@@ -129,7 +129,7 @@ All modules outside `ui/` and `app/` (`kometa_video.goose`, `kometa_tv.goose`, `
 - **Split DASH/MSE streaming (`av/av_mse.goose`)**: feed separate video and audio fMP4 (`Mp4AudioCursor`, `Mp4VideoCursor`) or WebM init + media segments into `MseSplitSession` (`av_mse_is_type_supported`, `mse_append_video_init`, `mse_append_video_segment`, `mse_append_audio_init`, `mse_append_audio_segment`, `mse_step_video`, `mse_step_audio`, `mse_sync_decide`, `mse_evict_consumed`), supporting live mid-stream quality/codec switches (`MseStatus.Reconfigured`) without disrupting audio playback or shared `AvClock` A/V sync.
 
 ```goose
-import kometa_tv from "kometa-tv";
+import kometa_tv from "github.com/Lemon4ksan/kometa-tv@v0.1.0";
 
 fn decode_clip(raw: const u8[:]) {
     var pipe = kometa_tv::VideoStreamPipeline { work: kometa_tv::default_codec_work() };
@@ -148,9 +148,9 @@ Setting `KOMETA_SIMD_DISABLE=1` in the environment (or calling `kometa_video::si
 
 ## Build, Windows assets, and packaging
 
-Prerequisites: Goose `v2026.5+`, `goose-lit`, a C compiler (`gcc` or `clang`; Windows tests/builds use `tools/gcc_noavx.cmd`), optional `just`, `ruff` (Python linting), and `ffmpeg` (for `tools/diff_oracle.py`).
+Prerequisites: Goose `v2026.5+`, `goose-lit`, [`clutch`](https://github.com/Lemon4ksan/clutch) (optional modular C backend configured via `clutch.toml`), a C compiler (`gcc` or `clang`; Windows non-`clutch` fallback uses `tools/gcc_noavx.cmd`), optional `just`, `ruff` (Python linting), and `ffmpeg` (for `tools/diff_oracle.py`).
 
-`kometa` (`github.com/Lemon4ksan/kometa-fm@v0.1.0`) and `etch` (`github.com/Lemon4ksan/goose-etch@v0.1.0`) are Goose package dependencies fetched automatically into `~/.goose/pkg/` (or explicitly via `goose fetch app/main.goose`). Set up `vendor/` (`vendor/goose-raven`, plus `vendor/kometa-fm` for the `../vendor/kometa-fm/audio` subpath imported by `app/main.goose`) via sibling NTFS junctions / POSIX symlinks or shallow clones:
+`kometa` (`github.com/Lemon4ksan/kometa-fm@v0.1.0`), `etch` (`github.com/Lemon4ksan/goose-etch@v0.1.0`), and `audio` (`github.com/Lemon4ksan/goose-audio@v0.1.0`) are Goose package dependencies fetched automatically into `~/.goose/pkg/` (or explicitly via `goose fetch app/main.goose`). Set up `vendor/` (`vendor/goose-raven`) via sibling NTFS junctions / POSIX symlinks or shallow clones:
 
 ```bash
 python tools/setup_vendor.py        # or: just vendor
@@ -161,16 +161,18 @@ goose fetch app/main.goose
 Common tasks:
 
 ```bash
-just check        # goose-lit check .
-just check-entry  # goose check app/main.goose
-just test         # run LIT test suite under tests/
-just gate         # goose-lit gate . 25
-just sloc         # goose-lit sloc . --smells --no-baseline
-just fmt-check    # goose format --check .
-just lint         # ruff check tools/
-just assets       # regenerate app/kometa_tv.ico and app/kometa_tv.manifest from app/kometa_tv.svg
-just build        # build bin/kometa-tv(.exe) (stamps Win32 GUI/resources on Windows)
-just package      # stage release files, verify PE headers, and build dist/*.zip + SHA256SUMS.txt
+just check         # goose-lit check .
+just check-entry   # goose check app/main.goose
+just test          # run LIT test suite under tests/ (uses clutch when available)
+just gate          # goose-lit gate . 25
+just sloc          # goose-lit sloc . --smells --no-baseline
+just fmt-check     # goose format --check .
+just lint          # ruff check tools/
+just clutch-doctor # inspect clutch toolchain & configuration
+just bloat         # report top binary bloat contributors from last clutch build
+just assets        # regenerate app/kometa_tv.ico and app/kometa_tv.manifest from app/kometa_tv.svg
+just build         # build bin/kometa-tv(.exe) (uses clutch + stamps Win32 GUI/resources on Windows)
+just package       # stage release files, verify PE headers, and build dist/*.zip + SHA256SUMS.txt
 ```
 
 Win32 PE stamping, verification, and per-user file associations (`.mp4`, `.mkv`, `.webm`, `.gif`, `.webp`, `.apng`, `.ivf`, `.h264`):

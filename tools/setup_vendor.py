@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Lemon4ksan
 
-"""Set up `vendor/` dependencies (`goose-raven`, and `kometa-fm` for `audio/`).
+"""Set up `vendor/` dependencies (`goose-raven`).
 
-`kometa-fm@v0.1.0` (`kometa`) and `goose-etch@v0.1.0` (`etch`) are resolved by
-Goose directly from `github.com/Lemon4ksan/...` imports (`goose fetch`).
-`vendor/` is still used for `goose-raven` and the `../vendor/kometa-fm/audio`
-subpath (`kometa_audio`) imported by `app/main.goose`.
+`kometa-fm@v0.1.0` (`kometa`), `goose-etch@v0.1.0` (`etch`), and
+`goose-audio@v0.1.0` (`audio`) are resolved by Goose directly from
+`github.com/Lemon4ksan/...` imports (`goose fetch`).
+`vendor/` is used for `goose-raven` (`../vendor/goose-raven`).
 
 Uses sibling checkouts when available (NTFS junctions on Windows, symlinks on POSIX),
 or shallow-clones upstream repositories when missing.
@@ -36,13 +36,7 @@ class VendorDep:
 
 
 DEPS: tuple[VendorDep, ...] = (
-    VendorDep("goose-raven", "https://github.com/Lemon4ksan/goose-raven.git", "raven.goose"),
-    VendorDep(
-        "kometa-fm",
-        "https://github.com/Lemon4ksan/kometa-fm.git",
-        "audio/kometa_audio.goose",
-        default_branch="v0.1.0",
-    ),
+    VendorDep("goose-raven", "https://github.com/Lemon4ksan/goose-raven.git", "raven.goose", default_branch="v0.6.1"),
 )
 
 

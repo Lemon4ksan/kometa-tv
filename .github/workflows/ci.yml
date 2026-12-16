@@ -10,6 +10,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -20,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - name: Install ruff
         run: python -m pip install --upgrade ruff
       - name: Check Python lint
@@ -32,7 +36,8 @@ jobs:
             tools/stamp_win32_exe.py \
             tools/setup_vendor.py \
             tools/package_dist.py \
-            tools/diff_oracle.py
+            tools/diff_oracle.py \
+            tools/bench_vs_ref.py
       - name: Verify generated Win32 assets are up to date
         run: |
           python tools/gen_win32_assets.py --out-dir app
@@ -48,15 +53,35 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Compile app/win32_shell.c with C11 strict flags
+      - name: Configure MSYS2 GCC on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Test-Path "C:\msys64\ucrt64\bin\gcc.exe") {
+            Add-Content -Path $env:GITHUB_PATH -Value "C:\msys64\ucrt64\bin"
+          } elseif (Test-Path "C:\msys64\mingw64\bin\gcc.exe") {
+            Add-Content -Path $env:GITHUB_PATH -Value "C:\msys64\mingw64\bin"
+          }
+      - name: Compile C11 shims with strict flags
         shell: bash
         run: |
           mkdir -p build/c_shims
-          CC="${CC:-cc}"
-          if [ "${{ runner.os }}" = "Windows" ] && command -v gcc >/dev/null 2>&1; then
+          if [ "${{ runner.os }}" = "Windows" ]; then
             CC="gcc"
+            AVX_FLAGS="-mno-avx"
+          else
+            CC="${CC:-cc}"
+            AVX_FLAGS=""
+            if [ "${{ runner.os }}" = "Linux" ]; then
+              AVX_FLAGS="-mno-avx"
+            fi
           fi
           "$CC" -std=c11 -Wall -Wextra -Werror -c app/win32_shell.c -o build/c_shims/win32_shell.o
+          for src in shim/*.c; do
+            obj="build/c_shims/$(basename "${src%.c}").o"
+            echo "Compiling $src"
+            "$CC" -std=c11 -O2 $AVX_FLAGS -Wall -Wextra -Werror -c "$src" -o "$obj"
+          done
 
   win32-tooling:
     runs-on: windows-latest
@@ -64,7 +89,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - name: Validate PowerShell file association script AST
         shell: pwsh
         run: |
@@ -101,26 +126,81 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-goose
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - name: Run Goose check, format, gate, tests, and build when toolchain is installed
+          python-version: "3.13"
+      - name: Install goose-lit v0.1.0
         shell: bash
         run: |
-          if ! command -v goose >/dev/null 2>&1; then
-            echo "goose toolchain not installed on runner; skipping Goose verification steps."
-            exit 0
+          LIT_DIR="${RUNNER_TEMP:-/tmp}/goose-lit-bin"
+          rm -rf "$LIT_DIR"
+          mkdir -p "$LIT_DIR"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            curl -sSL --retry 5 --retry-delay 2 --retry-connrefused \
+              https://github.com/Lemon4ksan/goose-lit/releases/download/v0.1.0/goose-lit-v0.1.0-linux-x64.tar.gz | tar -xz -C "$LIT_DIR"
+            chmod +x "$LIT_DIR/goose-lit"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            curl -sSL --retry 5 --retry-delay 2 --retry-connrefused \
+              https://github.com/Lemon4ksan/goose-lit/releases/download/v0.1.0/goose-lit-v0.1.0-macos-arm64.tar.gz | tar -xz -C "$LIT_DIR"
+            chmod +x "$LIT_DIR/goose-lit"
+          else
+            curl -sSL --retry 5 --retry-delay 2 --retry-connrefused \
+              -o "$LIT_DIR/lit.zip" https://github.com/Lemon4ksan/goose-lit/releases/download/v0.1.0/goose-lit-v0.1.0-windows-x64.zip
+            python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$LIT_DIR/lit.zip" "$LIT_DIR"
+            rm -f "$LIT_DIR/lit.zip"
           fi
+          echo "$LIT_DIR" >> "$GITHUB_PATH"
+      - name: Install and verify clutch v0.1.0
+        shell: bash
+        run: |
+          CLUTCH_DIR="${RUNNER_TEMP:-/tmp}/clutch-bin"
+          rm -rf "$CLUTCH_DIR"
+          mkdir -p "$CLUTCH_DIR"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            ASSET="clutch-v0.1.0-linux-x64.tar.gz"
+            EXPECTED_SHA="520c5bcf37c50a12f8816a1c9ffe3d9ff4342130454716628c9782178cb1aa63"
+            curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
+              -o "$CLUTCH_DIR/$ASSET" "https://github.com/Lemon4ksan/clutch/releases/download/v0.1.0/$ASSET"
+            echo "$EXPECTED_SHA  $CLUTCH_DIR/$ASSET" | sha256sum -c -
+            tar -xzf "$CLUTCH_DIR/$ASSET" -C "$CLUTCH_DIR" clutch
+            chmod +x "$CLUTCH_DIR/clutch"
+            rm -f "$CLUTCH_DIR/$ASSET"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            ASSET="clutch-v0.1.0-macos-arm64.tar.gz"
+            EXPECTED_SHA="568fe485ac0391fce9f47cfaf87af6d000e0ece4095ff00be9103f4bd4a678e0"
+            curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
+              -o "$CLUTCH_DIR/$ASSET" "https://github.com/Lemon4ksan/clutch/releases/download/v0.1.0/$ASSET"
+            echo "$EXPECTED_SHA  $CLUTCH_DIR/$ASSET" | shasum -a 256 -c -
+            tar -xzf "$CLUTCH_DIR/$ASSET" -C "$CLUTCH_DIR" clutch
+            chmod +x "$CLUTCH_DIR/clutch"
+            rm -f "$CLUTCH_DIR/$ASSET"
+          else
+            ASSET="clutch-v0.1.0-windows-x64.zip"
+            EXPECTED_SHA="99edeb8b646723890be929c42dcb83216b83b5061d7daeb259717eeb8772647f"
+            curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
+              -o "$CLUTCH_DIR/$ASSET" "https://github.com/Lemon4ksan/clutch/releases/download/v0.1.0/$ASSET"
+            python -c "import hashlib, sys; h=hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest(); assert h==sys.argv[2], f'{h} != {sys.argv[2]}'" "$CLUTCH_DIR/$ASSET" "$EXPECTED_SHA"
+            python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$CLUTCH_DIR/$ASSET" "$CLUTCH_DIR"
+            rm -f "$CLUTCH_DIR/$ASSET"
+          fi
+          echo "$CLUTCH_DIR" >> "$GITHUB_PATH"
+          "$CLUTCH_DIR/clutch" doctor
+      - name: Clone vendor dependencies and run Goose checks, gate, tests, and Windows build
+        shell: bash
+        run: |
           python tools/setup_vendor.py --mode clone
           if [ "${{ runner.os }}" = "Windows" ]; then
-            export GOOSE_CC="$(pwd)/tools/gcc_noavx.cmd"
+            export GOOSE_CC="$(cygpath -w "$(pwd)/tools/gcc_noavx.cmd")"
+          else
+            export GOOSE_CC="clutch"
           fi
           goose format --check .
           goose-lit check .
           goose check app/main.goose
-          goose-lit tests
           goose-lit gate . 25
           goose-lit sloc . --smells --no-baseline
+          goose-lit tests
           if [ "${{ runner.os }}" = "Windows" ]; then
             mkdir -p bin
             goose build -O2 -o bin/kometa-tv.exe app/main.goose

@@ -86,6 +86,22 @@ build:
     if (Test-Path vendor/goose-raven/vendor/raven/bin/raven.dll) { Copy-Item -Force vendor/goose-raven/vendor/raven/bin/raven.dll bin/raven.dll }
     python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.1.0 --verify; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+[unix]
+bloat target="--last" top="10" sort="text":
+    clutch bloat "{{ target }}" --top "{{ top }}" --sort "{{ sort }}"
+
+[windows]
+bloat target="--last" top="10" sort="text":
+    $clutch = (Get-Command clutch.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source); if (-not $clutch -and (Test-Path 'C:\dev\tools\bin\clutch.exe')) { $clutch = 'C:\dev\tools\bin\clutch.exe' }; if (-not $clutch) { throw 'clutch.exe not found on PATH or C:\dev\tools\bin\clutch.exe' }; & $clutch bloat "{{ target }}" --top "{{ top }}" --sort "{{ sort }}"
+
+[unix]
+clutch-doctor:
+    clutch doctor
+
+[windows]
+clutch-doctor:
+    $clutch = (Get-Command clutch.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source); if (-not $clutch -and (Test-Path 'C:\dev\tools\bin\clutch.exe')) { $clutch = 'C:\dev\tools\bin\clutch.exe' }; if (-not $clutch) { throw 'clutch.exe not found on PATH or C:\dev\tools\bin\clutch.exe' }; & $clutch doctor
+
 package *args:
     python tools/package_dist.py --version 0.1.0 {{ args }}
 

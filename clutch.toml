@@ -6,7 +6,7 @@ lto = "none"
 
 [toolchain]
 cc = "auto"
-cc_flags = ["-Wno-attributes", "-mno-avx"]
+cc_flags = ["-Wno-attributes"]
 
 [profile.dev]
 "*" = { opt = "O2" }
