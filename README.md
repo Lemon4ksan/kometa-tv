@@ -15,14 +15,14 @@ Pure-Goose video codecs, container demuxers, Sans-IO A/V playback engine, and de
 `kometa-tv` v0.1.0 keeps **100% of container demuxing, bitstream parsing, entropy decoding (CABAC/CAVLC, VP8/VP9/AV1 bool/symbol entropy), and DPB state management in pure Goose**, paired with thin, zero-malloc, stateless AVX2/SSSE3 numeric leaf shims (`shim/*.c`) for transforms, intra/inter prediction, loop/deblock/CDEF filtering, and YUV/HDR-to-RGBA8 color conversion:
 
 - `codec/` (`namespace kometa_video`): freestanding Sans-IO video decoders for H.264 (CAVLC/CABAC, Main/High B-slices), VP8, VP9 (8-bit Profiles 0/1 and 10-bit Profiles 2/3), and AV1 (8-bit and 10-bit), image codecs (GIF LZW, Deflate, WebP VP8L), runtime SIMD dispatch bridge (`codec/simd_bridge.goose`), and opt-in per-frame `FrameTelemetry` and `BitrateHistory`.
-- `shim/` (`video_simd.h` 387 lines, `video_simd.c` 1,836 lines, `video_simd_vp89.c` 7,324 lines, `video_simd_h264.c` 3,829 lines, `video_simd_av1.c` 7,366 lines; `20,742` lines total): zero-malloc (`0` `malloc`/`calloc`/`realloc`/`free` calls, `0` C bitstream/entropy parsers), stateless C11 AVX2/SSSE3 leaf kernels with runtime CPUID detection, `KOMETA_SIMD_DISABLE=1` scalar parity, and UBSan + adversarial bounds verification via `tests/shim_safety_test.c`.
+- `shim/` (`video_simd.h` 407 lines, `video_simd.c` 1,855 lines, `video_simd_vp89.c` 7,397 lines, `video_simd_h264.c` 4,038 lines, `video_simd_av1.c` 7,366 lines; `21,063` lines total): zero-malloc (`0` `malloc`/`calloc`/`realloc`/`free` calls, `0` C bitstream/entropy parsers), stateless C11 AVX2/SSSE3 leaf kernels with runtime CPUID detection, `KOMETA_SIMD_DISABLE=1` scalar parity, and UBSan + adversarial bounds verification via `tests/shim_safety_test.c`.
 - `render/` (`namespace kometa_video`): planar `VideoFrame` buffers (8-bit and 10-bit YUV 4:2:0, 4:2:2, 4:4:4, Gray, RGBA8), BT.601/BT.709/BT.2020 color conversion (`to_rgba8`), and HDR10 PQ (ST 2084) / HLG (ARIB STD-B67) tone mapping with BT.2020-to-BT.709 gamut mapping to sRGB.
 - `media/` (`namespace kometa_tv`): Sans-IO container demuxers for MP4/fMP4 (including `Mp4AudioCursor` fragmented audio demuxing) and MKV/WebM (with chapter extraction plus multi-audio and embedded subtitle track inspection), IVF, H.264 Annex B, and animated GIF/APNG/WebP.
 - `player/` (`namespace kometa_tv`): unified `VideoDecoder` facade, `default_codec_work()` single-call codec workspace builder, and progressive/streaming `VideoStreamPipeline` (`open_video_bytes`, `decode_next_rgba`, `pipeline_seek_ms`).
 - `av/` (`namespace kometa_av`): Sans-IO `AvSession`, split video/audio DASH/MSE session helpers (`av/av_mse.goose`: `MseSplitSession`, `av_mse_is_type_supported`, `mse_append_video_init` with live quality/codec switching, `mse_append_audio_init`, `mse_step_video`, `mse_step_audio`, `mse_sync_decide`, `mse_evict_consumed`), workspace helpers (`default_av_work()`, `open_video_bytes`, `open_av_bytes`, `open_video_file`, `open_av_file`, `decode_next_frame`, `decode_next_rgba`, `av_seek_ms`), `AvClock`, `KeyCache` / `VideoWorkerCtrl`, H.264 seek checkpoints (`SeekCkptStore`), `MediaPlaylist`, SRT/WebVTT subtitle parser, `AbLoopState` / `VideoViewTransform` / `ResumeStore` / `PersistedPrefs`, video signal scopes (`av_scopes.goose`), `AudioAnalyzer` (`av_audio_meter.goose`), PNG encoder (`av_png.goose`), and telemetry ring buffer CSV/JSON exporter (`av_export.goose`).
 - `ui/` (`namespace kometa_tv_ui`): Raven DisplayList HUD, 4x4 supersampled SDF vector icons, and Signal & Codec Analyzer dock (`scopes_ui.goose`).
 - `app/`: desktop A/V player binary (`main.goose`), native Win32 OLE drop/clipboard/icon/console bridge (`win32_shell.c`), build sidecar (`main.build`), and Win32 icon/manifest assets (`kometa_tv.svg`, `kometa_tv.ico`, `kometa_tv.manifest`).
-- `mt/`: multi-threaded VP9 and AV1 tile decode workers (`mt/vp9_mt.goose`, `mt/av1_mt.goose`).
+- `mt/`: multi-threaded AV1 tile+postfilter, VP9 fused tile+loopfilter, and H.264 non-reference B-frame workers (`mt/av1_mt.goose`, `mt/vp9_mt.goose`, `mt/h264_mt.goose`), wired into `app/main.goose` (up to 6 threads via `ktv_cpu_count`, automatic 1T fallback while `F2` signal/codec telemetry is enabled, keeping `av/` 100% Sans-IO).
 - `tests/`, `benches/`, `tools/`: LIT unit tests, `tests/shim_safety_test.c`, `benches/codec_bench.goose`, `tools/diff_oracle.py` (`ffmpeg` pixel-exactness oracle), `tools/bench_vs_ref.py`, `tools/setup_vendor.py`, `tools/gen_win32_assets.py`, `tools/stamp_win32_exe.py`, `tools/register_windows_assoc.ps1`, and `tools/package_dist.py`.
 
 ## Supported formats
@@ -125,23 +125,24 @@ Setting `KOMETA_SIMD_DISABLE=1` in the environment (or calling `kometa_video::si
 
 ## 1080p performance (v0.1.0)
 
-Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 Model 151 Stepping 5`, i5-12400F, 12 logical cores) comparing pre-optimization baseline (`465ee0f`) -> `v0.1.0` (`0bf869c`) against `ffmpeg 9.0.2`:
+Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 Model 151 Stepping 5`, i5-12400F, 12 logical cores) comparing pre-optimization baseline (`465ee0f`) -> `v0.1.0` (`52c0f22`) against `ffmpeg 9.0.2`:
 
 | Case | Mode | T | Baseline (fps) | v0.1.0 (fps) | Speedup | Current (MPix/s) | FFmpeg (fps) | Kometa/FFmpeg |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `h264_1080p_1t` | `h264_decode` | 1 | 51.17 | 154.64 | 3.02x | 320.66 | 257.86 | 0.600x |
-| `vp8_1080p_1t` | `vp8_decode` | 1 | 56.90 | 289.91 | 5.09x | 601.16 | 408.35 | 0.710x |
-| `vp9_8bit_1080p_1t` | `vp9_decode` | 1 | 20.76 | 156.28 | 7.53x | 324.06 | 199.69 | 0.783x |
-| `vp9_8bit_1080p_mt` | `vp9_decode` | 6 | 22.53 | 285.58 | 12.67x | 592.19 | 396.92 | 0.720x |
-| `vp9_10bit_1080p_1t` | `vp9_decode` | 1 | 22.56 | 131.77 | 5.84x | 273.24 | 186.42 | 0.707x |
-| `vp9_10bit_1080p_mt` | `vp9_decode` | 6 | 23.30 | 226.07 | 9.70x | 468.78 | 334.69 | 0.675x |
-| `av1_8bit_1080p_1t` | `av1_decode` | 1 | 16.87 | 112.73 | 6.68x | 233.75 | 236.33 | 0.477x |
-| `av1_8bit_1080p_mt` | `av1_decode` | 6 | 11.34 | 199.72 | 17.61x | 414.14 | 856.89 | 0.233x |
-| `av1_10bit_1080p_1t` | `av1_decode` | 1 | 23.72 | 84.48 | 3.56x | 175.18 | 191.06 | 0.442x |
-| `av1_10bit_1080p_mt` | `av1_decode` | 6 | 8.13 | 164.40 | 20.22x | 340.90 | 733.81 | 0.224x |
-| `yuv8_rgba_1080p` | `yuv8_rgba` | 1 | 609.88 | 1799.80 | 2.95x | 3732.07 | 299.06 | 6.018x |
-| `yuv10_rgba_1080p` | `yuv10_rgba` | 1 | 680.00 | 1285.38 | 1.89x | 2665.37 | 236.32 | 5.439x |
-| `hdr10_rgba_1080p` | `hdr10_rgba` | 1 | 30.11 | 211.21 | 7.02x | 437.97 | 88.20 | 2.395x |
+| `h264_1080p_1t` | `h264_decode` | 1 | 51.17 | 125.64 | 2.46x | 260.52 | 200.76 | 0.626x |
+| `h264_1080p_mt` | `h264_decode` | 6 | - | 155.63 | - | 322.71 | 967.39 | 0.161x |
+| `vp8_1080p_1t` | `vp8_decode` | 1 | 56.90 | 271.69 | 4.77x | 563.37 | 388.20 | 0.700x |
+| `vp9_8bit_1080p_1t` | `vp9_decode` | 1 | 20.76 | 122.22 | 5.89x | 253.44 | 196.69 | 0.621x |
+| `vp9_8bit_1080p_mt` | `vp9_decode` | 6 | 22.53 | 278.27 | 12.35x | 577.02 | 342.74 | 0.812x |
+| `vp9_10bit_1080p_1t` | `vp9_decode` | 1 | 22.56 | 122.24 | 5.42x | 253.48 | 169.42 | 0.722x |
+| `vp9_10bit_1080p_mt` | `vp9_decode` | 6 | 23.30 | 205.71 | 8.83x | 426.57 | 313.80 | 0.656x |
+| `av1_8bit_1080p_1t` | `av1_decode` | 1 | 16.87 | 102.55 | 6.08x | 212.65 | 206.92 | 0.496x |
+| `av1_8bit_1080p_mt` | `av1_decode` | 6 | 11.34 | 192.60 | 16.99x | 399.38 | 931.31 | 0.207x |
+| `av1_10bit_1080p_1t` | `av1_decode` | 1 | 23.72 | 89.18 | 3.76x | 184.92 | 178.65 | 0.499x |
+| `av1_10bit_1080p_mt` | `av1_decode` | 6 | 8.13 | 148.82 | 18.31x | 308.60 | 806.35 | 0.185x |
+| `yuv8_rgba_1080p` | `yuv8_rgba` | 1 | 609.88 | 1874.23 | 3.07x | 3886.40 | 337.97 | 5.546x |
+| `yuv10_rgba_1080p` | `yuv10_rgba` | 1 | 680.00 | 1507.04 | 2.22x | 3124.99 | 241.95 | 6.229x |
+| `hdr10_rgba_1080p` | `hdr10_rgba` | 1 | 30.11 | 199.84 | 6.64x | 414.38 | 70.35 | 2.841x |
 
 ## Build, Windows assets, and packaging
 
