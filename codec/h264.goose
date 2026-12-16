@@ -523,6 +523,120 @@ fn h264_decode_packet(
     return VideoError.Ok;
 }
 
+checkfree fn h264_unescape_prefix(nal: const u8[:], rbsp: u8[:]) -> i64 {
+    guard nal.len >= 1 && rbsp.len > 0 else { return 0; }
+    let pay = nal[1..];
+    var out:   i64 = 0;
+    var i:     i64 = 0;
+    var zeros: i32 = 0;
+    for _ in 0..pay.len {
+        if i >= pay.len || out >= rbsp.len { break; }
+        let b = pay[i];
+        i += 1;
+        if zeros >= 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        rbsp[out] = b;
+        out += 1;
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+    }
+    return out;
+}
+
+fn h264_peek_nal_step(
+    dec:       const H264Decoder&,
+    pkt:       const u8[:],
+    pos:       i64&,
+    slice_cnt: i64&,
+    sl_start:  i64&,
+    sl_len:    i64&,
+) -> bool {
+    var start: i64 = 0;
+    var nlen:  i64 = 0;
+    if !h264_next_pkt_nal(dec, pkt, pos, start, nlen) { return true; }
+    var ok_span = false;
+    let nal = h264_nal_slice(pkt, start, nlen, ok_span);
+    guard ok_span && nal.len >= 2 else { return false; }
+    let nt = nal[0] & 0x1F;
+    if nt == H264_NAL_SPS || nt == H264_NAL_PPS || nt == H264_NAL_IDR_SLICE || nt == 10 || nt == 11 {
+        return false;
+    }
+    if nt != H264_NAL_SLICE { return true; }
+    if ((nal[0] >> 5) & 3) != 0 { return false; }
+    slice_cnt += 1;
+    sl_start = start;
+    sl_len = nlen;
+    return slice_cnt == 1;
+}
+
+fn h264_find_single_nonref_slice(
+    dec:      const H264Decoder&,
+    pkt:      const u8[:],
+    sl_start: i64&,
+    sl_len:   i64&,
+) -> bool {
+    var pos:       i64 = 0;
+    var slice_cnt: i64 = 0;
+    for _ in 0..pkt.len {
+        if pos >= pkt.len { break; }
+        let prev_pos = pos;
+        if !h264_peek_nal_step(dec, pkt, pos, slice_cnt, sl_start, sl_len) { return false; }
+        if pos <= prev_pos { break; }
+    }
+    return slice_cnt == 1;
+}
+
+fn h264_validate_peek_params(
+    dec:     const H264Decoder&,
+    dpb:     const H264Dpb&,
+    sh:      const H264SliceHdr&,
+    pps_out: H264Pps&,
+    sps_out: H264Sps&,
+) -> bool {
+    let pid: i64 = sh.pps_id;
+    guard pid >= 0 && pid < dec.pps_tbl.len else { return false; }
+    pps_out = dec.pps_tbl[pid];
+    if !pps_out.valid || pps_out.redundant_pic_cnt_present { return false; }
+    let sid: i64 = pps_out.sps_id;
+    guard sid >= 0 && sid < dec.sps_tbl.len else { return false; }
+    sps_out = dec.sps_tbl[sid];
+    if !sps_out.valid || sps_out.mb_width != dpb.mb_w || sps_out.mb_height != dpb.mb_h { return false; }
+    let req_slots = clamp((sps_out.max_num_ref_frames as! i64) + 6, 6, H264_MAX_DPB_SLOTS);
+    return dpb.num_slots >= req_slots;
+}
+
+// Peeks `pkt` without mutating `dec`/`dpb`. Returns true iff `pkt` is a single-slice non-reference B frame matching `dpb`.
+fn h264_pkt_peek_nonref(
+    dec:     const H264Decoder&,
+    dpb:     const H264Dpb&,
+    pkt:     const u8[:],
+    sh_out:  H264SliceHdr&,
+    pps_out: H264Pps&,
+    sps_out: H264Sps&,
+) -> bool {
+    guard !dec.in_frame && dpb.num_slots > 0 && dpb.mb_w > 0 && dpb.mb_h > 0 && pkt.len > 0 else {
+        return false;
+    }
+    var sl_start: i64 = 0;
+    var sl_len:   i64 = 0;
+    guard h264_find_single_nonref_slice(dec, pkt, sl_start, sl_len) else { return false; }
+    var ok_sl = false;
+    let sl_nal = h264_nal_slice(pkt, sl_start, sl_len, ok_sl);
+    guard ok_sl && sl_nal.len >= 2 else { return false; }
+    var rbsp_buf: u8[256] = [0; 256];
+    let rlen = h264_unescape_prefix(sl_nal, rbsp_buf[..]);
+    guard rlen > 0 else { return false; }
+    var br = H264BitReader { bit_pos: 0, stop_bit_pos: 0, overread: false };
+    let nri = (sl_nal[0] >> 5) & 3;
+    let nt = sl_nal[0] & 0x1F;
+    if !h264_parse_slice_header(br, rbsp_buf[0..rlen], nri, nt, dec.sps_tbl[..], dec.pps_tbl[..], sh_out) {
+        return false;
+    }
+    if br.overread || sh_out.nal_ref_idc != 0 || sh_out.slice_type != H264_SLICE_B { return false; }
+    return h264_validate_peek_params(dec, dpb, sh_out, pps_out, sps_out);
+}
+
 fn h264_telem_frame_type(dec: const H264Decoder&) -> CodecFrameType {
     if dec.frame_keyframe || dec.last_sh.slice_type == H264_SLICE_I { return CodecFrameType.Intra; }
     if dec.has_b_slice || dec.last_sh.slice_type == H264_SLICE_B { return CodecFrameType.BFrame; }

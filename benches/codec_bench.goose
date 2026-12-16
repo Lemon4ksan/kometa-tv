@@ -6,7 +6,7 @@
 // RUN: goose build -O2 --include %prof_hook -o %t.exe %s
 // RUN: %t.exe
 import std;
-import kometa_video from "..";
+import kometa_tv from "..";
 import mt from "../mt";
 import lit from "github.com/Lemon4ksan/goose-lit@v0.1.0";
 

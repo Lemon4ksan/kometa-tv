@@ -19,7 +19,7 @@
 
 import std;
 import os;
-import kometa_video from "..";
+import kometa_tv from "..";
 import mt from "../mt";
 
 enum BenchKind {
@@ -64,28 +64,29 @@ root struct BenchConfig {
     height:     i64       = 1080,
 }
 
-var g_in:       u8[>..]                      = [];
-var g_rgba:     u8[>..]                      = [];
-var g_pkts:     PacketSpan[>..]              = [];
-var g_extra:    PacketSpan                   = PacketSpan {};
-var g_is_annex: bool                         = false;
-var g_codec:    StreamCodec                  = StreamCodec.Unknown;
-var g_stream_w: i64                          = 0;
-var g_stream_h: i64                          = 0;
-var g_vp8:      kometa_video::Vp8Decoder     = kometa_video::Vp8Decoder { .. };
-var g_vp9:      kometa_video::Vp9Decoder     = kometa_video::Vp9Decoder { .. };
-var g_vp9_work: kometa_video::Vp9TileWork    = kometa_video::Vp9TileWork { .. };
-var g_h264:     kometa_video::H264Decoder    = kometa_video::H264Decoder { .. };
-var g_dpb:      kometa_video::H264Dpb        = kometa_video::H264Dpb {};
-var g_ctx:      kometa_video::H264FrameCtx   = kometa_video::H264FrameCtx {};
-var g_av1:      kometa_video::Av1Decoder     = kometa_video::Av1Decoder {};
-var g_av1_work: kometa_video::Av1TileWork    = kometa_video::Av1TileWork {};
-var g_av1_rf:   kometa_video::Av1RefMvFrame  = kometa_video::Av1RefMvFrame {};
-var g_av1_wm:   kometa_video::Av1WedgeMaster = kometa_video::Av1WedgeMaster { data: [] };
-var g_av1_lr:   kometa_video::Av1LrScratch   = kometa_video::Av1LrScratch {};
-var g_av1_pool: kometa_av1_mt::Av1MtPool     = kometa_av1_mt::Av1MtPool {};
-var g_vp9_pool: kometa_av1_mt::Vp9MtPool     = kometa_av1_mt::Vp9MtPool {};
-var g_frm:      kometa_video::VideoFrame     = kometa_video::VideoFrame { .. };
+var g_in:        u8[>..]                      = [];
+var g_rgba:      u8[>..]                      = [];
+var g_pkts:      PacketSpan[>..]              = [];
+var g_extra:     PacketSpan                   = PacketSpan {};
+var g_is_annex:  bool                         = false;
+var g_codec:     StreamCodec                  = StreamCodec.Unknown;
+var g_stream_w:  i64                          = 0;
+var g_stream_h:  i64                          = 0;
+var g_vp8:       kometa_video::Vp8Decoder     = kometa_video::Vp8Decoder { .. };
+var g_vp9:       kometa_video::Vp9Decoder     = kometa_video::Vp9Decoder { .. };
+var g_vp9_work:  kometa_video::Vp9TileWork    = kometa_video::Vp9TileWork { .. };
+var g_h264:      kometa_video::H264Decoder    = kometa_video::H264Decoder { .. };
+var g_dpb:       kometa_video::H264Dpb        = kometa_video::H264Dpb {};
+var g_ctx:       kometa_video::H264FrameCtx   = kometa_video::H264FrameCtx {};
+var g_av1:       kometa_video::Av1Decoder     = kometa_video::Av1Decoder {};
+var g_av1_work:  kometa_video::Av1TileWork    = kometa_video::Av1TileWork {};
+var g_av1_rf:    kometa_video::Av1RefMvFrame  = kometa_video::Av1RefMvFrame {};
+var g_av1_wm:    kometa_video::Av1WedgeMaster = kometa_video::Av1WedgeMaster { data: [] };
+var g_av1_lr:    kometa_video::Av1LrScratch   = kometa_video::Av1LrScratch {};
+var g_av1_pool:  kometa_av1_mt::Av1MtPool     = kometa_av1_mt::Av1MtPool {};
+var g_vp9_pool:  kometa_av1_mt::Vp9MtPool     = kometa_av1_mt::Vp9MtPool {};
+var g_h264_pool: kometa_av1_mt::H264MtPool    = kometa_av1_mt::H264MtPool {};
+var g_frm:       kometa_video::VideoFrame     = kometa_video::VideoFrame { .. };
 
 fn parse_i64_arg(s: const u8[:], fallback: i64) -> i64 {
     guard s.len > 0 else { return fallback; }
@@ -588,6 +589,7 @@ fn record_frame(
 }
 
 fn drain_h264_outputs(
+    threads:   i64,
     do_rgba:   bool,
     w:         i64&,
     h:         i64&,
@@ -598,9 +600,15 @@ fn drain_h264_outputs(
     if !force_all {
         record_frame(g_frm, do_rgba, w, h, frames, checksum);
     }
+    let use_mt = threads > 1;
     var more = true;
-    while more {
-        let perr = kometa_video::h264_pop_output_frame(g_h264, g_dpb, g_frm, more, force_all);
+    for _ in 32 {
+        if !more { break; }
+        let perr = if use_mt {
+            kometa_av1_mt::h264_mt_pop_output_frame(g_h264_pool, g_h264, g_dpb, g_frm, more, force_all)
+        } else {
+            kometa_video::h264_pop_output_frame(g_h264, g_dpb, g_frm, more, force_all)
+        };
         if !kometa_video::ok(perr) { abort("h264_pop_output_frame failed"); }
         if more {
             record_frame(g_frm, do_rgba, w, h, frames, checksum);
@@ -608,7 +616,8 @@ fn drain_h264_outputs(
     }
 }
 
-fn run_h264_once(do_rgba: bool, w: i64&, h: i64&, frames: i64&, checksum: u64&) {
+fn run_h264_once(threads: i64, do_rgba: bool, w: i64&, h: i64&, frames: i64&, checksum: u64&) {
+    let use_mt = threads > 1;
     kometa_video::h264_init(g_h264, g_dpb);
     if g_extra.len > 0 {
         let ex = g_in[g_extra.off..(g_extra.off + g_extra.len)];
@@ -627,16 +636,25 @@ fn run_h264_once(do_rgba: bool, w: i64&, h: i64&, frames: i64&, checksum: u64&) 
                 var got = false;
                 let ferr = kometa_video::h264_finish_frame(g_h264, g_dpb, g_ctx, g_frm, got);
                 if !kometa_video::ok(ferr) { abort("h264_finish_frame failed"); }
-                if got { drain_h264_outputs(do_rgba, w, h, frames, checksum, false); }
+                if got { drain_h264_outputs(threads, do_rgba, w, h, frames, checksum, false); }
             }
         } else {
             var got = false;
-            let err = kometa_video::h264_decode_packet(g_h264, g_dpb, g_ctx, pkt, g_frm, got);
+            let err = if use_mt {
+                kometa_av1_mt::h264_mt_decode_packet(g_h264_pool, g_h264, g_dpb, g_ctx, pkt, g_frm, got)
+            } else {
+                kometa_video::h264_decode_packet(g_h264, g_dpb, g_ctx, pkt, g_frm, got)
+            };
             if !kometa_video::ok(err) { abort("h264_decode_packet failed"); }
-            if got { drain_h264_outputs(do_rgba, w, h, frames, checksum, false); }
+            if got { drain_h264_outputs(threads, do_rgba, w, h, frames, checksum, false); }
         }
     }
-    drain_h264_outputs(do_rgba, w, h, frames, checksum, true);
+    drain_h264_outputs(threads, do_rgba, w, h, frames, checksum, true);
+    if use_mt {
+        if !kometa_av1_mt::h264_mt_drain_all(g_h264_pool, g_dpb) {
+            abort("h264_mt_drain_all failed");
+        }
+    }
 }
 
 fn run_vp8_once(do_rgba: bool, w: i64&, h: i64&, frames: i64&, checksum: u64&) {
@@ -700,7 +718,7 @@ fn run_stream_once(cfg: const BenchConfig&, w: i64&, h: i64&, frames: i64&, chec
     w = g_stream_w;
     h = g_stream_h;
     match g_codec {
-        H264 => { run_h264_once(cfg.do_rgba, w, h, frames, checksum); },
+        H264 => { run_h264_once(cfg.threads, cfg.do_rgba, w, h, frames, checksum); },
         Vp8 => { run_vp8_once(cfg.do_rgba, w, h, frames, checksum); },
         Vp9 => { run_vp9_once(cfg.threads, cfg.do_rgba, w, h, frames, checksum); },
         Av1 => { run_av1_once(cfg.threads, cfg.do_rgba, w, h, frames, checksum); },
@@ -800,6 +818,8 @@ fn main() {
             }
         } else if g_codec == StreamCodec.Vp9 && cfg.threads > 1 {
             kometa_av1_mt::vp9_mt_init(g_vp9_pool, cfg.threads);
+        } else if g_codec == StreamCodec.H264 && cfg.threads > 1 {
+            kometa_av1_mt::h264_mt_init(g_h264_pool, cfg.threads);
         }
     }
 
@@ -835,6 +855,9 @@ fn main() {
     }
     if cfg.threads > 1 && g_vp9_pool.num_workers > 0 {
         kometa_av1_mt::vp9_mt_shutdown(g_vp9_pool);
+    }
+    if cfg.threads > 1 && g_h264_pool.num_workers > 0 {
+        kometa_av1_mt::h264_mt_shutdown(g_h264_pool);
     }
 
     let raw_ns = t1 - t0;

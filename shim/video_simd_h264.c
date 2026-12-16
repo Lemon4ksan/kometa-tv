@@ -4,6 +4,15 @@
 #include "video_simd.h"
 #include <string.h>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sched.h>
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 #define H264_TARGET_AVX2 __attribute__((target("avx2")))
 #define H264_TARGET_SSE2 __attribute__((target("sse2")))
@@ -3826,4 +3835,204 @@ int32_t ktv_h264_pred_chroma8x8(
 #endif
     h264_pred_chroma8x8_scalar(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
     return 1;
+}
+
+/* =========================================================================
+ * Stateless H.264 Multi-Threaded Non-Reference B-Frame Bridge
+ * ========================================================================= */
+
+#define KTV_H264_MT_MAX_CTX  8
+#define KTV_H264_MT_MAX_JOBS 8
+
+typedef struct {
+    int32_t in_use;
+    uint8_t *pool_y;
+    uint8_t *pool_u;
+    uint8_t *pool_v;
+    int64_t pool_y_len;
+    int64_t pool_u_len;
+    int64_t pool_v_len;
+    const int32_t *col_mvs_i32;
+    int64_t col_mvs_len;
+    int64_t num_slots;
+    int64_t y_bytes;
+    int64_t c_bytes;
+    int64_t n4;
+    volatile int32_t job_state[KTV_H264_MT_MAX_JOBS];
+    volatile int32_t job_waiters[KTV_H264_MT_MAX_JOBS];
+#if defined(_WIN32)
+    SRWLOCK job_lock;
+    CONDITION_VARIABLE job_cv;
+#endif
+} ktv_h264_mt_ctx;
+
+static ktv_h264_mt_ctx g_h264_mt_ctxs[KTV_H264_MT_MAX_CTX];
+static volatile int32_t g_h264_mt_lock = 0;
+
+static inline void ktv_h264_mt_spin_lock(void) {
+    while (__atomic_exchange_n(&g_h264_mt_lock, 1, __ATOMIC_ACQUIRE) != 0) {}
+}
+
+static inline void ktv_h264_mt_spin_unlock(void) {
+    __atomic_store_n(&g_h264_mt_lock, 0, __ATOMIC_RELEASE);
+}
+
+int64_t ktv_h264_mt_alloc_ctx(void) {
+    ktv_h264_mt_spin_lock();
+    int64_t found = -1;
+    for (int64_t i = 0; i < KTV_H264_MT_MAX_CTX; i++) {
+        if (!g_h264_mt_ctxs[i].in_use) {
+            memset(&g_h264_mt_ctxs[i], 0, sizeof(ktv_h264_mt_ctx));
+            g_h264_mt_ctxs[i].in_use = 1;
+            found = i;
+            break;
+        }
+    }
+    ktv_h264_mt_spin_unlock();
+    return found;
+}
+
+void ktv_h264_mt_free_ctx(int64_t id) {
+    if (id < 0 || id >= KTV_H264_MT_MAX_CTX) return;
+    ktv_h264_mt_spin_lock();
+    memset(&g_h264_mt_ctxs[id], 0, sizeof(ktv_h264_mt_ctx));
+    ktv_h264_mt_spin_unlock();
+}
+
+void ktv_h264_mt_bind_dpb(
+    int64_t id,
+    ktv_bytes_rw pool_y, ktv_bytes_rw pool_u, ktv_bytes_rw pool_v, ktv_i32_ro col_mvs_i32,
+    int64_t num_slots, int64_t y_bytes, int64_t c_bytes, int64_t n4) {
+    if (id < 0 || id >= KTV_H264_MT_MAX_CTX || !g_h264_mt_ctxs[id].in_use) return;
+    if (num_slots <= 0 || num_slots > 17 || y_bytes <= 0 || c_bytes <= 0 || n4 < 0) return;
+    int64_t py = 0, pc = 0, cm = 0, cn4 = 0;
+    if (!ktv_mul_i64_ok(num_slots, y_bytes, &py) ||
+        !ktv_mul_i64_ok(num_slots, c_bytes, &pc) ||
+        !ktv_mul_i64_ok(n4, 4, &cn4) ||
+        !ktv_mul_i64_ok(num_slots, cn4, &cm)) return;
+    if (!pool_y.data || !pool_u.data || !pool_v.data) return;
+    if (pool_y.len < py || pool_u.len < pc || pool_v.len < pc) return;
+    if (cm > 0 && (!col_mvs_i32.data || col_mvs_i32.len < cm)) return;
+    ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
+    c->pool_y = pool_y.data;
+    c->pool_u = pool_u.data;
+    c->pool_v = pool_v.data;
+    c->pool_y_len = pool_y.len;
+    c->pool_u_len = pool_u.len;
+    c->pool_v_len = pool_v.len;
+    c->col_mvs_i32 = col_mvs_i32.data;
+    c->col_mvs_len = col_mvs_i32.len;
+    c->num_slots = num_slots;
+    c->y_bytes = y_bytes;
+    c->c_bytes = c_bytes;
+    c->n4 = n4;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+}
+
+int32_t ktv_h264_mt_pull_slot(
+    int64_t id, int32_t slot,
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v, ktv_i32_rw dst_col_i32) {
+    if (id < 0 || id >= KTV_H264_MT_MAX_CTX) return 0;
+    const ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
+    if (!c->in_use || slot < 0 || slot >= c->num_slots) return 0;
+    int64_t y_off = 0, c_off = 0, m_off = 0, m_cnt = 0;
+    if (!ktv_mul_i64_ok(slot, c->y_bytes, &y_off) ||
+        !ktv_mul_i64_ok(slot, c->c_bytes, &c_off) ||
+        !ktv_mul_i64_ok(c->n4, 4, &m_cnt) ||
+        !ktv_mul_i64_ok(slot, m_cnt, &m_off)) return 0;
+    if (!ktv_span_bounds_ok(c->pool_y_len, y_off, c->y_bytes) ||
+        !ktv_span_bounds_ok(c->pool_u_len, c_off, c->c_bytes) ||
+        !ktv_span_bounds_ok(c->pool_v_len, c_off, c->c_bytes)) return 0;
+    if (!dst_y.data || !dst_u.data || !dst_v.data) return 0;
+    if (dst_y.len < c->y_bytes || dst_u.len < c->c_bytes || dst_v.len < c->c_bytes) return 0;
+    memcpy(dst_y.data, c->pool_y + y_off, (size_t)c->y_bytes);
+    memcpy(dst_u.data, c->pool_u + c_off, (size_t)c->c_bytes);
+    memcpy(dst_v.data, c->pool_v + c_off, (size_t)c->c_bytes);
+    if (m_cnt > 0) {
+        if (!c->col_mvs_i32 || !dst_col_i32.data || dst_col_i32.len < m_cnt ||
+            !ktv_span_bounds_ok(c->col_mvs_len, m_off, m_cnt)) return 0;
+        memcpy(dst_col_i32.data, c->col_mvs_i32 + m_off, (size_t)m_cnt * sizeof(int32_t));
+    }
+    return 1;
+}
+
+int32_t ktv_h264_mt_commit_slot(
+    int64_t id, int32_t slot, ktv_bytes_ro src_y, ktv_bytes_ro src_u, ktv_bytes_ro src_v) {
+    if (id < 0 || id >= KTV_H264_MT_MAX_CTX) return 0;
+    ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
+    if (!c->in_use || slot < 0 || slot >= c->num_slots) return 0;
+    int64_t y_off = 0, c_off = 0;
+    if (!ktv_mul_i64_ok(slot, c->y_bytes, &y_off) ||
+        !ktv_mul_i64_ok(slot, c->c_bytes, &c_off)) return 0;
+    if (!ktv_span_bounds_ok(c->pool_y_len, y_off, c->y_bytes) ||
+        !ktv_span_bounds_ok(c->pool_u_len, c_off, c->c_bytes) ||
+        !ktv_span_bounds_ok(c->pool_v_len, c_off, c->c_bytes)) return 0;
+    if (!src_y.data || !src_u.data || !src_v.data) return 0;
+    if (src_y.len < c->y_bytes || src_u.len < c->c_bytes || src_v.len < c->c_bytes) return 0;
+    memcpy(c->pool_y + y_off, src_y.data, (size_t)c->y_bytes);
+    memcpy(c->pool_u + c_off, src_u.data, (size_t)c->c_bytes);
+    memcpy(c->pool_v + c_off, src_v.data, (size_t)c->c_bytes);
+    return 1;
+}
+
+void ktv_h264_mt_begin_job(int64_t id, int32_t job_idx) {
+    if (id < 0 || id >= KTV_H264_MT_MAX_CTX || job_idx < 0 || job_idx >= KTV_H264_MT_MAX_JOBS) return;
+    ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
+    if (!c->in_use) return;
+    __atomic_store_n(&c->job_waiters[job_idx], 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->job_state[job_idx], 1, __ATOMIC_RELEASE);
+}
+
+void ktv_h264_mt_finish_job(int64_t id, int32_t job_idx, int32_t ok_flag) {
+    if (id < 0 || id >= KTV_H264_MT_MAX_CTX || job_idx < 0 || job_idx >= KTV_H264_MT_MAX_JOBS) return;
+    ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
+    if (!c->in_use) return;
+    __atomic_store_n(&c->job_state[job_idx], ok_flag ? 2 : 3, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&c->job_waiters[job_idx], __ATOMIC_SEQ_CST) > 0) {
+#if defined(_WIN32)
+        AcquireSRWLockExclusive(&c->job_lock);
+        WakeAllConditionVariable(&c->job_cv);
+        ReleaseSRWLockExclusive(&c->job_lock);
+#endif
+    }
+}
+
+int32_t ktv_h264_mt_wait_job(int64_t id, int32_t job_idx) {
+    if (id < 0 || id >= KTV_H264_MT_MAX_CTX || job_idx < 0 || job_idx >= KTV_H264_MT_MAX_JOBS) return 0;
+    ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
+    if (!c->in_use) return 0;
+    for (int32_t spin = 0; spin < 2048; spin++) {
+        int32_t st = __atomic_load_n(&c->job_state[job_idx], __ATOMIC_ACQUIRE);
+        if (st >= 2) {
+            __atomic_store_n(&c->job_state[job_idx], 0, __ATOMIC_RELAXED);
+            return st == 2 ? 1 : 0;
+        }
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+        __builtin_ia32_pause();
+#endif
+    }
+#if defined(_WIN32)
+    for (int32_t y = 0; y < 16; y++) {
+        int32_t st = __atomic_load_n(&c->job_state[job_idx], __ATOMIC_ACQUIRE);
+        if (st >= 2) {
+            __atomic_store_n(&c->job_state[job_idx], 0, __ATOMIC_RELAXED);
+            return st == 2 ? 1 : 0;
+        }
+        SwitchToThread();
+    }
+    AcquireSRWLockExclusive(&c->job_lock);
+    __atomic_add_fetch(&c->job_waiters[job_idx], 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&c->job_state[job_idx], __ATOMIC_SEQ_CST) < 2) {
+        SleepConditionVariableSRW(&c->job_cv, &c->job_lock, INFINITE, 0);
+    }
+    __atomic_sub_fetch(&c->job_waiters[job_idx], 1, __ATOMIC_RELAXED);
+    ReleaseSRWLockExclusive(&c->job_lock);
+#else
+    while (__atomic_load_n(&c->job_state[job_idx], __ATOMIC_ACQUIRE) < 2) {
+        sched_yield();
+    }
+#endif
+    int32_t st = __atomic_load_n(&c->job_state[job_idx], __ATOMIC_ACQUIRE);
+    __atomic_store_n(&c->job_state[job_idx], 0, __ATOMIC_RELAXED);
+    return st == 2 ? 1 : 0;
 }

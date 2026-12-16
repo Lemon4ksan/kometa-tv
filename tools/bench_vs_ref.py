@@ -184,6 +184,7 @@ HDR10_FF_VF = (
 
 CASES: list[BenchCase] = [
     BenchCase("h264_1080p_1t", "h264_decode", "h264_1080p_high.mp4", 120, 1920, 1080, 1, 1, "h264", 1),
+    BenchCase("h264_1080p_mt", "h264_decode", "h264_1080p_high.mp4", 120, 1920, 1080, 6, 1, "h264", 6),
     BenchCase("vp8_1080p_1t", "vp8_decode", "vp8_1080p.ivf", 120, 1920, 1080, 1, 1, "vp8", 1),
     BenchCase("vp9_8bit_1080p_1t", "vp9_decode", "vp9_1080p_8bit.ivf", 120, 1920, 1080, 1, 1, "vp9", 1),
     BenchCase("vp9_8bit_1080p_mt", "vp9_decode", "vp9_1080p_8bit.ivf", 120, 1920, 1080, 6, 1, "vp9", 0),

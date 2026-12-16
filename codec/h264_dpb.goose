@@ -40,6 +40,8 @@ struct H264DpbSlot {
     color_primaries: i32  = 2,
     transfer_chars:  i32  = 2,
     full_range:      bool = false,
+    mt_pending_job:  i32  = -1,
+    mt_pin_cnt:      i32  = 0,
 }
 
 root struct H264Dpb {
@@ -85,7 +87,7 @@ fn h264_dpb_reset(dpb: H264Dpb&) {
 fn h264_dpb_configure(dpb: H264Dpb&, mb_w: i64, mb_h: i64, max_refs: i32) -> bool {
     guard mb_w > 0 && mb_h > 0 && mb_w <= 512 && mb_h <= 512 else { return false; }
     let mr: i64 = max_refs;
-    let req_slots = clamp(mr + 4, 4, H264_MAX_DPB_SLOTS);
+    let req_slots = clamp(mr + 6, 6, H264_MAX_DPB_SLOTS);
 
     let y_str = mb_w * 16;
     let c_str = mb_w * 8;
@@ -505,7 +507,7 @@ fn h264_dpb_clear_slot(dpb: H264Dpb&, s: i64) {
     if s >= 0 && s < 17 {
         let sl .= dpb.slots[s];
         sl.is_ref = false;
-        if !sl.need_output { sl.used = false; }
+        if !sl.need_output && sl.mt_pin_cnt == 0 && sl.mt_pending_job < 0 { sl.used = false; }
     }
 }
 
@@ -513,7 +515,7 @@ fn h264_dpb_mark_output_done(dpb: H264Dpb&, s: i64) {
     if s >= 0 && s < 17 {
         let sl .= dpb.slots[s];
         sl.need_output = false;
-        if !sl.is_ref { sl.used = false; }
+        if !sl.is_ref && sl.mt_pin_cnt == 0 && sl.mt_pending_job < 0 { sl.used = false; }
     }
 }
 
@@ -537,7 +539,7 @@ fn h264_dpb_evict_oldest_st(dpb: H264Dpb&) -> bool {
     guard best_slot >= 0 && best_slot < 17 else { return false; }
     let bsl .= dpb.slots[best_slot];
     bsl.is_ref = false;
-    if !bsl.need_output { bsl.used = false; }
+    if !bsl.need_output && bsl.mt_pin_cnt == 0 && bsl.mt_pending_job < 0 { bsl.used = false; }
     return true;
 }
 
@@ -548,7 +550,7 @@ fn h264_dpb_unmark_lt_above(dpb: H264Dpb&, max_lt: i32) {
         let sl .= dpb.slots[i];
         if sl.used && sl.is_ref && sl.is_long && sl.lt_idx > max_lt {
             sl.is_ref = false;
-            if !sl.need_output { sl.used = false; }
+            if !sl.need_output && sl.mt_pin_cnt == 0 && sl.mt_pending_job < 0 { sl.used = false; }
         }
     }
 }
@@ -559,7 +561,7 @@ fn h264_dpb_mmco_reset_all(dpb: H264Dpb&) -> bool {
     for i in n {
         let sl .= dpb.slots[i];
         sl.is_ref = false;
-        if !sl.need_output { sl.used = false; }
+        if !sl.need_output && sl.mt_pin_cnt == 0 && sl.mt_pending_job < 0 { sl.used = false; }
     }
     dpb.max_lt_idx = -1;
     dpb.prev_poc_msb = 0;
@@ -629,9 +631,59 @@ fn h264_dpb_alloc_free_slot(dpb: const H264Dpb&) -> i32 {
     let n = dpb.num_slots;
     guard n >= 0 && n <= 17 else { return -1; }
     for i in n {
-        if !dpb.slots[i].used { return i as! i32; }
+        let sl .= dpb.slots[i];
+        if !sl.used && sl.mt_pin_cnt == 0 && sl.mt_pending_job < 0 { return i as! i32; }
     }
     return -1;
+}
+
+fn h264_dpb_free_slot_count(dpb: const H264Dpb&) -> i32 {
+    let n = dpb.num_slots;
+    guard n >= 0 && n <= 17 else { return 0; }
+    var cnt: i32 = 0;
+    for i in n {
+        let sl .= dpb.slots[i];
+        if !sl.used && sl.mt_pin_cnt == 0 && sl.mt_pending_job < 0 { cnt += 1; }
+    }
+    return cnt;
+}
+
+fn h264_dpb_pack_col_mvs(dpb: const H264Dpb&, slot: i32, dst: i32[:]) {
+    let n4 = dpb.mb_w * dpb.mb_h * 16;
+    let s: i64 = slot;
+    guard s >= 0 && s < dpb.num_slots && n4 >= 0 else { return; }
+    let base = s * n4;
+    guard base >= 0 && base + n4 <= dpb.col_mvs.len && dst.len >= n4 * 4 else { return; }
+    for i in 0..n4 {
+        let mv .= dpb.col_mvs[base + i];
+        let o = i * 4;
+        dst[o] = ((mv.y as! i32) << 16) | ((mv.x as! i32) & 0xFFFF);
+        dst[o + 1] = mv.ref_poc;
+        dst[o + 2] = mv.ref_uid;
+        dst[o + 3] = mv.ref_idx;
+    }
+}
+
+fn h264_dpb_unpack_col_mvs(dpb: H264Dpb&, slot: i32, src: const i32[:]) {
+    let n4 = dpb.mb_w * dpb.mb_h * 16;
+    let s: i64 = slot;
+    guard s >= 0 && s < dpb.num_slots && n4 >= 0 else { return; }
+    let base = s * n4;
+    guard base >= 0 && base + n4 <= dpb.col_mvs.len && src.len >= n4 * 4 else { return; }
+    for i in 0..n4 {
+        let o = i * 4;
+        let xy = src[o];
+        let ux = xy & 0xFFFF;
+        let x: i16 = (if ux >= 32768 { ux - 65536 } else { ux }) as! i16;
+        let y: i16 = (xy >> 16) as! i16;
+        dpb.col_mvs[base + i] = H264ColMv {
+            x:       x,
+            y:       y,
+            ref_poc: src[o + 1],
+            ref_uid: src[o + 2],
+            ref_idx: src[o + 3] as! i8,
+        };
+    }
 }
 
 fn h264_dpb_mark_non_idr(
@@ -892,9 +944,9 @@ fn h264_dpb_mark_idr(
     dpb.cur_epoch += 1;
     for i in n {
         let sl .= dpb.slots[i];
-        if sh.no_output_prior_pics { sl.need_output = false; }
+        if sh.no_output_prior_pics && sl.mt_pending_job < 0 { sl.need_output = false; }
         sl.is_ref = false;
-        if !sl.need_output { sl.used = false; }
+        if !sl.need_output && sl.mt_pin_cnt == 0 && sl.mt_pending_job < 0 { sl.used = false; }
     }
     cur_is_lt = sh.long_term_ref_flag;
     dpb.max_lt_idx = if cur_is_lt { 0 } else { -1 };
@@ -913,7 +965,7 @@ fn h264_dpb_find_earliest_slot(dpb: const H264Dpb&, non_ref_only: bool) -> i32 {
     var best_sl = H264DpbSlot {};
     for i in n {
         let sl .= dpb.slots[i];
-        if sl.used && (!non_ref_only || !sl.is_ref) {
+        if sl.used && sl.mt_pin_cnt == 0 && sl.mt_pending_job < 0 && (!non_ref_only || !sl.is_ref) {
             if best < 0 || h264_dpb_slot_earlier(sl, best_sl) {
                 best = i as! i32;
                 best_sl = sl;

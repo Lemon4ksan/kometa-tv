@@ -5,10 +5,11 @@
 namespace kometa_av1_mt;
 
 import std;
-import kometa_video from "..";
+import kometa_tv from "..";
 
 import .av1_mt;
 import .vp9_mt;
+import .h264_mt;
 
 const AV1_MT_VERSION: const u8[:] = "0.1.0";
 

@@ -6084,14 +6084,14 @@ static inline void av1_mt_wake_waiters(ktv_av1_mt_ctx *c, int32_t phase) {
 }
 
 static inline void av1_mt_wait_barrier_ge(ktv_av1_mt_ctx *c, int32_t phase, int32_t bar_idx, int32_t target) {
-    for (int32_t spin = 0; spin < 64; spin++) {
+    for (int32_t spin = 0; spin < 2048; spin++) {
         if (__atomic_load_n(&c->pf_bar_count[bar_idx], __ATOMIC_ACQUIRE) >= target) return;
 #if defined(__x86_64__) || defined(__i386__)
         __builtin_ia32_pause();
 #endif
     }
 #if defined(_WIN32)
-    for (int32_t y = 0; y < 8; y++) {
+    for (int32_t y = 0; y < 16; y++) {
         if (__atomic_load_n(&c->pf_bar_count[bar_idx], __ATOMIC_ACQUIRE) >= target) return;
         SwitchToThread();
     }

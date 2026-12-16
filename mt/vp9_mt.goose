@@ -5,7 +5,7 @@
 namespace kometa_av1_mt;
 
 import std;
-import kometa_video from "..";
+import kometa_tv from "..";
 
 extern fn ktv_vp9_mt_alloc_ctx() -> i64 = "ktv_vp9_mt_alloc_ctx";
 extern fn ktv_vp9_mt_free_ctx(id: i64) = "ktv_vp9_mt_free_ctx";
@@ -145,10 +145,13 @@ extern fn ktv_vp9_mt_set_tiles(
 extern fn ktv_vp9_mt_claim_tile(id: i64) -> i32 = "ktv_vp9_mt_claim_tile";
 extern fn ktv_vp9_mt_tile_len(id: i64, tc: i32) -> i64 = "ktv_vp9_mt_tile_len";
 extern fn ktv_vp9_mt_pull_tile_bytes(id: i64, tc: i32, dst: u8[:]) -> i64 = "ktv_vp9_mt_pull_tile_bytes";
+extern fn ktv_vp9_mt_fused_setup(id: i64, n_threads: i32, do_lf: i32) = "ktv_vp9_mt_fused_setup";
+extern fn ktv_vp9_mt_tile_barrier(id: i64, ok_flag: i32) -> i32 = "ktv_vp9_mt_tile_barrier";
 
-const VP9_MT_JOB_QUIT: i32 = 0;
-const VP9_MT_JOB_TILE: i32 = 1;
-const VP9_MT_JOB_LF:   i32 = 2;
+const VP9_MT_JOB_QUIT:       i32 = 0;
+const VP9_MT_JOB_TILE:       i32 = 1;
+const VP9_MT_JOB_LF:         i32 = 2;
+const VP9_MT_JOB_TILE_FUSED: i32 = 3;
 
 // Persistent worker-thread pool for multi-threaded VP9 tile-column and loopfilter decoding.
 root struct Vp9MtPool {
@@ -459,6 +462,12 @@ fn vp9_mt_worker_tile_job(
     var mi_ent: kometa_video::Vp9ModeInfo[>..] = [];
     var did_any = false;
     let tile_ok = vp9_mt_worker_run_tiles(job, tctx, lw, counts, tile_buf, mi_idx, mi_ent, did_any);
+    if job.kind == VP9_MT_JOB_TILE_FUSED {
+        let ok_i: i32 = if tile_ok { 1 } else { 0 };
+        if ktv_vp9_mt_tile_barrier(job.mt_ctx_id, ok_i) != 0 {
+            ktv_vp9_mt_lf_worker_run(job.mt_ctx_id);
+        }
+    }
     let send_counts = tile_ok && did_any && need_counts;
     let send_mi = tile_ok && did_any && !can_lf;
     if send_counts {
@@ -548,7 +557,7 @@ fn vp9_mt_can_parallel_tiles(
     tile_rows: i32,
     tile_cols: i32,
 ) -> bool {
-    if pool.num_workers <= 1 || pool.mt_ctx_id < 0 { return false; }
+    if pool.num_workers < 1 || pool.mt_ctx_id < 0 { return false; }
     if tile_rows != 1 || tile_cols <= 1 || tile_cols > 64 { return false; }
     return vp9_mt_refs_match_size(work, hdr);
 }
@@ -645,9 +654,11 @@ fn vp9_mt_dispatch_tiles(
     hdr:          const kometa_video::Vp9FrameHeader&,
     fc:           const kometa_video::Vp9FrameContext&,
     lfi:          const kometa_video::Vp9LfInfo&,
+    fused_lf:     bool,
 ) {
     let y_cap = if hdr.bit_depth == 8 { work.y8_slot_cap } else { work.y_slot_cap };
     let uv_cap = if hdr.bit_depth == 8 { work.uv8_slot_cap } else { work.uv_slot_cap };
+    let jkind = if fused_lf { VP9_MT_JOB_TILE_FUSED } else { VP9_MT_JOB_TILE };
     for _ in 0..n_w {
         let _ = qput(Vp9MtTileCtx {
             seq_gen: gen,
@@ -659,7 +670,7 @@ fn vp9_mt_dispatch_tiles(
     }
     for _ in 0..n_w {
         let _ = qput(Vp9MtJob {
-            kind:         VP9_MT_JOB_TILE,
+            kind:         jkind,
             seq_gen:      gen,
             mt_ctx_id:    pool.mt_ctx_id,
             cur_s:        cur_s,
@@ -706,7 +717,9 @@ fn vp9_mt_decode_tiles(
     lfi:      const kometa_video::Vp9LfInfo&,
     counts:   kometa_video::Vp9FrameCounts&,
     tile_src: const u8[:],
+    fused_lf: bool&,
 ) -> bool {
+    fused_lf = false;
     let tile_rows: i32 = 1 << hdr.log2_tile_rows;
     let tile_cols: i32 = 1 << hdr.log2_tile_cols;
     if !vp9_mt_can_parallel_tiles(pool, work, hdr, tile_rows, tile_cols) {
@@ -723,14 +736,33 @@ fn vp9_mt_decode_tiles(
     vp9_mt_prepare_frame_bufs(pool, work, hdr, fc, cur_s, can_lf);
     ktv_vp9_mt_set_tiles(pool.mt_ctx_id, tile_src, starts[..], ends[..], tile_cols);
 
-    pool.seq_gen += 1;
-    let gen = pool.seq_gen;
     let max_w: i64 = tile_cols - 1;
     let n_w = if pool.num_workers < max_w { pool.num_workers } else { max_w };
-    vp9_mt_dispatch_tiles(pool, work, gen, n_w, cur_s, prev_s, aligned_cols, hdr, fc, lfi);
+    let sb_rows: i64 = (hdr.mi_rows + 7) / 8;
+    let sb_cols: i64 = (hdr.mi_cols + 7) / 8;
+    let use_fused = can_lf && hdr.lf.filter_level > 0 && sb_rows > 1 && sb_rows <= 256;
+    if use_fused {
+        ktv_vp9_mt_lf_setup(
+            pool.mt_ctx_id, sb_rows, sb_cols, hdr.mi_rows,
+            hdr.subsampling_x, hdr.subsampling_y, hdr.bit_depth,
+            lfi.lim[..], lfi.mblim[..], lfi.hev_thr[..], pool.lf_masks_u16[..],
+        );
+        ktv_vp9_mt_fused_setup(pool.mt_ctx_id, (n_w + 1) as! i32, 1);
+        fused_lf = true;
+    }
+
+    pool.seq_gen += 1;
+    let gen = pool.seq_gen;
+    vp9_mt_dispatch_tiles(pool, work, gen, n_w, cur_s, prev_s, aligned_cols, hdr, fc, lfi, use_fused);
     let main_ok = vp9_mt_main_decode_tiles(
         pool, work, cur_s, prev_s, hdr, fc, lfi, counts, aligned_cols, can_lf, starts[..], ends[..], tile_src,
     );
+    if use_fused {
+        let ok_i: i32 = if main_ok { 1 } else { 0 };
+        if ktv_vp9_mt_tile_barrier(pool.mt_ctx_id, ok_i) != 0 {
+            ktv_vp9_mt_lf_worker_run(pool.mt_ctx_id);
+        }
+    }
     let workers_ok = vp9_mt_collect_tiles(work, counts, gen, n_w);
     return main_ok && workers_ok;
 }
@@ -771,7 +803,7 @@ fn vp9_mt_loopfilter_slot(
     if dec.hdr.lf.filter_level == 0 { return; }
     let sb_rows: i64 = (dec.hdr.mi_rows + 7) / 8;
     let sb_cols: i64 = (dec.hdr.mi_cols + 7) / 8;
-    if pool.num_workers <= 1 || pool.mt_ctx_id < 0 || sb_rows <= 1 || sb_rows > 256 ||
+    if pool.num_workers < 1 || pool.mt_ctx_id < 0 || sb_rows <= 1 || sb_rows > 256 ||
        dec.hdr.subsampling_x != dec.hdr.subsampling_y {
         kometa_video::vp9_loopfilter_slot(work, dec.hdr, dec.lfi, cur_s);
         return;
@@ -816,14 +848,17 @@ fn vp9_mt_decode_frame_body(
     let tile_cols: i32 = 1 << dec.hdr.log2_tile_cols;
     let par_tiles = vp9_mt_can_parallel_tiles(pool, work, dec.hdr, tile_rows, tile_cols);
     if par_tiles && dec.hdr.lf.filter_level > 0 { kometa_video::vp9_lf_frame_init(dec.lfi, dec.hdr); }
-    if !vp9_mt_decode_tiles(pool, work, cur_s, dec.prev_slot, dec.hdr, dec.fc, dec.lfi, dec.counts, src[ch_end..src.len]) {
+    var fused_lf = false;
+    if !vp9_mt_decode_tiles(pool, work, cur_s, dec.prev_slot, dec.hdr, dec.fc, dec.lfi, dec.counts, src[ch_end..src.len], fused_lf) {
         return kometa_video::VideoError.CorruptedBitstream;
     }
 
     kometa_video::vp9_adapt_frame_probs(dec);
-    let masks_ready = par_tiles && dec.hdr.lf.filter_level > 0 && dec.hdr.mi_rows > 8 &&
-        dec.hdr.subsampling_x == dec.hdr.subsampling_y;
-    vp9_mt_loopfilter_slot(pool, dec, work, cur_s, masks_ready);
+    if !fused_lf {
+        let masks_ready = par_tiles && dec.hdr.lf.filter_level > 0 && dec.hdr.mi_rows > 8 &&
+            dec.hdr.subsampling_x == dec.hdr.subsampling_y;
+        vp9_mt_loopfilter_slot(pool, dec, work, cur_s, masks_ready);
+    }
     kometa_video::vp9_update_ref_map(dec, cur_s);
 
     dec.prev_slot = cur_s;
@@ -879,8 +914,8 @@ fn vp9_mt_decode_single_frame(
 // Initializes persistent worker threads (`n_workers`) for multi-threaded VP9 decoding.
 fn vp9_mt_init(pool: Vp9MtPool&, n_workers: i64) {
     vp9_mt_shutdown(pool);
-    let cnt = if n_workers > 16 { 16 } else if n_workers > 1 { n_workers } else { 0 };
-    if cnt > 1 {
+    let cnt = if n_workers > 16 { 15 } else if n_workers > 1 { n_workers - 1 } else { 0 };
+    if cnt >= 1 {
         pool.mt_ctx_id = ktv_vp9_mt_alloc_ctx();
     }
     for _ in 0..cnt {

@@ -5181,6 +5181,15 @@ typedef struct {
     int32_t tile_order[64];
     int32_t tile_cols;
     volatile int32_t next_tile;
+    volatile int32_t tile_err;
+    int32_t fused_n_threads;
+    int32_t fused_do_lf;
+    volatile int32_t fused_bar_count;
+    volatile int32_t fused_waiters;
+#if defined(_WIN32)
+    SRWLOCK fused_lock;
+    CONDITION_VARIABLE fused_cv;
+#endif
 } ktv_vp9_mt_ctx;
 
 static ktv_vp9_mt_ctx g_vp9_mt_ctxs[KTV_VP9_MT_MAX_CTX];
@@ -6230,7 +6239,7 @@ void ktv_vp9_mt_lf_worker_run(int64_t id) {
             if (r > 0) {
                 int32_t need = (c + 1 < sb_cols) ? (int32_t)(c + 2) : (int32_t)sb_cols;
                 for (int32_t spin = 0; __atomic_load_n(&ctx->lf_done[r - 1], __ATOMIC_ACQUIRE) < need; spin++) {
-                    if (spin < 64) {
+                    if (spin < 1024) {
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
                         __builtin_ia32_pause();
 #endif
@@ -7321,4 +7330,68 @@ int64_t ktv_vp9_mt_pull_tile_bytes(int64_t id, int32_t tc, ktv_bytes_rw dst) {
     if (dst.len < n) return -1;
     if (n > 0) memcpy(dst.data, c->tile_src + s, (size_t)n);
     return n;
+}
+
+static inline void ktv_vp9_mt_wake_waiters(ktv_vp9_mt_ctx *c) {
+    if (__atomic_load_n(&c->fused_waiters, __ATOMIC_SEQ_CST) > 0) {
+#if defined(_WIN32)
+        AcquireSRWLockExclusive(&c->fused_lock);
+        WakeAllConditionVariable(&c->fused_cv);
+        ReleaseSRWLockExclusive(&c->fused_lock);
+#endif
+    }
+}
+
+void ktv_vp9_mt_fused_setup(int64_t id, int32_t n_threads, int32_t do_lf) {
+    if (id < 0 || id >= KTV_VP9_MT_MAX_CTX || !g_vp9_mt_ctxs[id].in_use) return;
+    ktv_vp9_mt_ctx *c = &g_vp9_mt_ctxs[id];
+    c->fused_n_threads = (n_threads > 0) ? n_threads : 1;
+    c->fused_do_lf = do_lf ? 1 : 0;
+    __atomic_store_n(&c->tile_err, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->fused_bar_count, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->fused_waiters, 0, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+}
+
+int32_t ktv_vp9_mt_tile_barrier(int64_t id, int32_t ok_flag) {
+    if (id < 0 || id >= KTV_VP9_MT_MAX_CTX || !g_vp9_mt_ctxs[id].in_use) return 0;
+    ktv_vp9_mt_ctx *c = &g_vp9_mt_ctxs[id];
+    if (!ok_flag) __atomic_store_n(&c->tile_err, 1, __ATOMIC_RELEASE);
+    int32_t target = c->fused_n_threads;
+    if (target > 1) {
+        int32_t arrived = __atomic_add_fetch(&c->fused_bar_count, 1, __ATOMIC_SEQ_CST);
+        if (arrived == target) {
+            ktv_vp9_mt_wake_waiters(c);
+        } else {
+            int32_t done = 0;
+            for (int32_t spin = 0; spin < 2048; spin++) {
+                if (__atomic_load_n(&c->fused_bar_count, __ATOMIC_ACQUIRE) >= target) { done = 1; break; }
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+                __builtin_ia32_pause();
+#endif
+            }
+#if defined(_WIN32)
+            if (!done) {
+                for (int32_t y = 0; y < 16; y++) {
+                    if (__atomic_load_n(&c->fused_bar_count, __ATOMIC_ACQUIRE) >= target) { done = 1; break; }
+                    SwitchToThread();
+                }
+            }
+            if (!done) {
+                AcquireSRWLockExclusive(&c->fused_lock);
+                __atomic_add_fetch(&c->fused_waiters, 1, __ATOMIC_SEQ_CST);
+                while (__atomic_load_n(&c->fused_bar_count, __ATOMIC_SEQ_CST) < target) {
+                    SleepConditionVariableSRW(&c->fused_cv, &c->fused_lock, INFINITE, 0);
+                }
+                __atomic_sub_fetch(&c->fused_waiters, 1, __ATOMIC_RELAXED);
+                ReleaseSRWLockExclusive(&c->fused_lock);
+            }
+#else
+            while (!done && __atomic_load_n(&c->fused_bar_count, __ATOMIC_ACQUIRE) < target) {
+                sched_yield();
+            }
+#endif
+        }
+    }
+    return (__atomic_load_n(&c->tile_err, __ATOMIC_ACQUIRE) == 0 && c->fused_do_lf) ? 1 : 0;
 }

@@ -5,7 +5,7 @@
 // RUN: %t.exe
 // CHECK: codec vp9 mt tests ok
 
-import kometa_video from "..";
+import kometa_tv from "..";
 import mt from "../mt";
 
 fn hex_nibble(ch: u8) -> u8 {

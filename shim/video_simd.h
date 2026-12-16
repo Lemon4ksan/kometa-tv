@@ -384,4 +384,24 @@ void ktv_av1_blend_u16(
     ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_u16_ro tmp,
     int64_t w, int64_t h, ktv_bytes_ro mask, int64_t mask_off, int32_t bd);
 
+int32_t ktv_cpu_count(void);
+void ktv_vp9_mt_fused_setup(int64_t id, int32_t n_threads, int32_t do_lf);
+int32_t ktv_vp9_mt_tile_barrier(int64_t id, int32_t ok_flag);
+
+/* H.264 Multi-Threaded Non-Reference B-Frame Bridge */
+int64_t ktv_h264_mt_alloc_ctx(void);
+void ktv_h264_mt_free_ctx(int64_t id);
+void ktv_h264_mt_bind_dpb(
+    int64_t id,
+    ktv_bytes_rw pool_y, ktv_bytes_rw pool_u, ktv_bytes_rw pool_v, ktv_i32_ro col_mvs_i32,
+    int64_t num_slots, int64_t y_bytes, int64_t c_bytes, int64_t n4);
+int32_t ktv_h264_mt_pull_slot(
+    int64_t id, int32_t slot,
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v, ktv_i32_rw dst_col_i32);
+int32_t ktv_h264_mt_commit_slot(
+    int64_t id, int32_t slot, ktv_bytes_ro src_y, ktv_bytes_ro src_u, ktv_bytes_ro src_v);
+void ktv_h264_mt_begin_job(int64_t id, int32_t job_idx);
+void ktv_h264_mt_finish_job(int64_t id, int32_t job_idx, int32_t ok_flag);
+int32_t ktv_h264_mt_wait_job(int64_t id, int32_t job_idx);
+
 #endif /* KOMETA_VIDEO_SIMD_H */

@@ -495,6 +495,9 @@ static void test_common_simd_and_color(void) {
     ktv_copy_u8((ktv_bytes_rw){dst, 37}, (ktv_bytes_ro){ybuf, 37});
     ktv_copy_u16((ktv_u16_rw){u16dst, 37}, (ktv_u16_ro){u16src, 37});
 
+    int32_t cpus = ktv_cpu_count();
+    assert(cpus >= 1 && cpus <= 64);
+
     // Adversarial inputs
     ktv_bytes_ro null_ro = {NULL, 4096}, zero_ro = {tiny, 0}, one_ro = {tiny, 1};
     ktv_bytes_rw null_rw = {NULL, 4096}, zero_rw = {tiny, 0}, one_rw = {tiny, 1};
@@ -568,6 +571,9 @@ static void test_vp8_kernels(void) {
     ktv_vp8_lf_mb_simple(by, y_orig, y_str, 1, 1, 1, 12, 4);
     ktv_vp8_lf_row_normal(by, y_orig, y_str, bu, bv, uv_orig, uv_str, 0, 2, (ktv_i32_ro){lf_params, 8});
     ktv_vp8_lf_row_normal(by, y_orig, y_str, bu, bv, uv_orig, uv_str, 1, 2, (ktv_i32_ro){lf_params, 8});
+
+    int32_t cpus = ktv_cpu_count();
+    assert(cpus >= 1 && cpus <= 64);
 
     // Adversarial inputs
     uint8_t tiny[1] = {0};
@@ -690,6 +696,9 @@ static void test_vp9_kernels(void) {
     ktv_vp9_mt_lf_setup(ctx, 1, 1, 2, 1, 1, 8, (ktv_i32_ro){lim, 64}, (ktv_i32_ro){mblim, 64}, (ktv_i32_ro){hev, 64}, (ktv_u16_ro){masks, 72});
     ktv_vp9_mt_lf_worker_run(ctx);
     ktv_vp9_mt_free_ctx(ctx);
+
+    int32_t cpus = ktv_cpu_count();
+    assert(cpus >= 1 && cpus <= 64);
 
     // Adversarial inputs
     ktv_u16_rw n_u16w = {NULL, 4096}, z_u16w = {pool_y, 0};
@@ -822,7 +831,18 @@ static void test_vp9_kernels(void) {
     assert(ktv_vp9_mt_pull_tile_bytes(ctx8, 0, (ktv_bytes_rw){vp9_tile_out, 32}) == 12);
     assert(vp9_tile_out[0] == 1 && vp9_tile_out[11] == 12);
 
+    ktv_vp9_mt_fused_setup(ctx8, 1, 1);
+    assert(ktv_vp9_mt_tile_barrier(ctx8, 1) == 1);
+    ktv_vp9_mt_fused_setup(ctx8, 0, 1);
+    assert(ktv_vp9_mt_tile_barrier(ctx8, 0) == 0);
+
     ktv_vp9_mt_free_ctx(ctx8);
+
+    ktv_vp9_mt_fused_setup(-1, 2, 1);
+    ktv_vp9_mt_fused_setup(9999, 2, 1);
+    assert(ktv_vp9_mt_tile_barrier(-1, 1) == 0);
+    assert(ktv_vp9_mt_tile_barrier(9999, 1) == 0);
+    assert(ktv_vp9_mt_tile_barrier(ctx8, 1) == 0);
 
     // Adversarial Wave D VP9 calls
     ktv_vp9_copy_u16_to_u8_le_rect((ktv_bytes_rw){NULL, 100}, 40, ry, 0, ys, 8, 8);
@@ -909,6 +929,9 @@ static void test_h264_kernels(void) {
     ktv_h264_deblock_v_luma_strong(drw, 4, 32, 16, 20, 6);
     ktv_h264_deblock_h_chroma_span(rro, drw, drw, rro, 0, 8, 20, 6, 2, 0);
     ktv_h264_deblock_v_chroma_rows(drw, 4, 32, 8, 20, 6, 2, 1);
+
+    int32_t cpus = ktv_cpu_count();
+    assert(cpus >= 1 && cpus <= 64);
 
     // Adversarial inputs
     ktv_bytes_rw n_rw = {NULL, 4096};
@@ -1056,6 +1079,64 @@ static void test_h264_kernels(void) {
     ktv_h264_deblock_mb_avx2(drw, urw, vrw, 1, 1, 8, 32, bs_all, bs_all, (ktv_i32_ro){qp_params, 9});
     ktv_h264_deblock_mb_avx2(drw, urw, vrw, 1, 1, 64, 32, bs_all, bs_all, (ktv_i32_ro){qp_params, 4});
     ktv_h264_deblock_mb_avx2(drw, urw, vrw, 1, 1, 64, 32, 0, 0, (ktv_i32_ro){qp_params, 9});
+
+    // H.264 multi-threaded non-ref B-frame bridge (valid + adversarial)
+    int64_t hctx = ktv_h264_mt_alloc_ctx();
+    assert(hctx >= 0);
+    int32_t col_src[2 * 16 * 4];
+    int32_t col_dst[16 * 4] = {0};
+    for (int i = 0; i < 2 * 16 * 4; i++) col_src[i] = i + 1;
+    uint8_t hdst_y[64 * 64], hdst_u[32 * 32], hdst_v[32 * 32];
+    ktv_bytes_rw py_h = {pool_y, sizeof(pool_y)}, pu_h = {pool_u, sizeof(pool_u)}, pv_h = {pool_v, sizeof(pool_v)};
+    ktv_h264_mt_bind_dpb(hctx, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 2 * 16 * 4}, 2, 64 * 64, 32 * 32, 16);
+    assert(ktv_h264_mt_pull_slot(
+        hctx, 0,
+        (ktv_bytes_rw){hdst_y, sizeof(hdst_y)}, (ktv_bytes_rw){hdst_u, sizeof(hdst_u)},
+        (ktv_bytes_rw){hdst_v, sizeof(hdst_v)}, (ktv_i32_rw){col_dst, 16 * 4}) == 1);
+    assert(hdst_y[0] == 111 && hdst_u[0] == 122 && hdst_v[0] == 133 && col_dst[63] == 64);
+    assert(ktv_h264_mt_commit_slot(
+        hctx, 1,
+        (ktv_bytes_ro){hdst_y, sizeof(hdst_y)}, (ktv_bytes_ro){hdst_u, sizeof(hdst_u)},
+        (ktv_bytes_ro){hdst_v, sizeof(hdst_v)}) == 1);
+    ktv_h264_mt_begin_job(hctx, 0);
+    ktv_h264_mt_finish_job(hctx, 0, 1);
+    assert(ktv_h264_mt_wait_job(hctx, 0) == 1);
+    ktv_h264_mt_begin_job(hctx, 1);
+    ktv_h264_mt_finish_job(hctx, 1, 0);
+    assert(ktv_h264_mt_wait_job(hctx, 1) == 0);
+
+    // Adversarial H.264 MT calls (before and after free)
+    assert(ktv_h264_mt_pull_slot(hctx, -1, (ktv_bytes_rw){hdst_y, sizeof(hdst_y)}, (ktv_bytes_rw){hdst_u, sizeof(hdst_u)}, (ktv_bytes_rw){hdst_v, sizeof(hdst_v)}, (ktv_i32_rw){col_dst, 64}) == 0);
+    assert(ktv_h264_mt_pull_slot(hctx, 99, (ktv_bytes_rw){hdst_y, sizeof(hdst_y)}, (ktv_bytes_rw){hdst_u, sizeof(hdst_u)}, (ktv_bytes_rw){hdst_v, sizeof(hdst_v)}, (ktv_i32_rw){col_dst, 64}) == 0);
+    assert(ktv_h264_mt_pull_slot(hctx, 0, n_rw, (ktv_bytes_rw){hdst_u, sizeof(hdst_u)}, (ktv_bytes_rw){hdst_v, sizeof(hdst_v)}, (ktv_i32_rw){col_dst, 64}) == 0);
+    assert(ktv_h264_mt_pull_slot(hctx, 0, (ktv_bytes_rw){hdst_y, 8}, (ktv_bytes_rw){hdst_u, sizeof(hdst_u)}, (ktv_bytes_rw){hdst_v, sizeof(hdst_v)}, (ktv_i32_rw){col_dst, 64}) == 0);
+    assert(ktv_h264_mt_pull_slot(hctx, 0, (ktv_bytes_rw){hdst_y, sizeof(hdst_y)}, (ktv_bytes_rw){hdst_u, sizeof(hdst_u)}, (ktv_bytes_rw){hdst_v, sizeof(hdst_v)}, (ktv_i32_rw){col_dst, 4}) == 0);
+    assert(ktv_h264_mt_commit_slot(hctx, -1, (ktv_bytes_ro){hdst_y, sizeof(hdst_y)}, (ktv_bytes_ro){hdst_u, sizeof(hdst_u)}, (ktv_bytes_ro){hdst_v, sizeof(hdst_v)}) == 0);
+    assert(ktv_h264_mt_commit_slot(hctx, 99, (ktv_bytes_ro){hdst_y, sizeof(hdst_y)}, (ktv_bytes_ro){hdst_u, sizeof(hdst_u)}, (ktv_bytes_ro){hdst_v, sizeof(hdst_v)}) == 0);
+    assert(ktv_h264_mt_commit_slot(hctx, 0, n_ro, (ktv_bytes_ro){hdst_u, sizeof(hdst_u)}, (ktv_bytes_ro){hdst_v, sizeof(hdst_v)}) == 0);
+    assert(ktv_h264_mt_commit_slot(hctx, 0, (ktv_bytes_ro){hdst_y, 8}, (ktv_bytes_ro){hdst_u, sizeof(hdst_u)}, (ktv_bytes_ro){hdst_v, sizeof(hdst_v)}) == 0);
+    int64_t hctx2 = ktv_h264_mt_alloc_ctx();
+    assert(hctx2 >= 0);
+    ktv_h264_mt_bind_dpb(hctx2, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 2 * 16 * 4}, 2, INT64_MAX, 32 * 32, 16);
+    ktv_h264_mt_bind_dpb(hctx2, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 2 * 16 * 4}, 2, 64 * 64, 32 * 32, INT64_MAX);
+    assert(ktv_h264_mt_pull_slot(hctx2, 0, (ktv_bytes_rw){hdst_y, sizeof(hdst_y)}, (ktv_bytes_rw){hdst_u, sizeof(hdst_u)}, (ktv_bytes_rw){hdst_v, sizeof(hdst_v)}, (ktv_i32_rw){col_dst, 64}) == 0);
+    ktv_h264_mt_free_ctx(hctx2);
+
+    ktv_h264_mt_free_ctx(hctx);
+    assert(ktv_h264_mt_pull_slot(hctx, 0, (ktv_bytes_rw){hdst_y, sizeof(hdst_y)}, (ktv_bytes_rw){hdst_u, sizeof(hdst_u)}, (ktv_bytes_rw){hdst_v, sizeof(hdst_v)}, (ktv_i32_rw){col_dst, 64}) == 0);
+    ktv_h264_mt_free_ctx(-1);
+    ktv_h264_mt_free_ctx(9999);
+    ktv_h264_mt_bind_dpb(-1, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 128}, 2, 64 * 64, 32 * 32, 16);
+    ktv_h264_mt_bind_dpb(hctx, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 128}, 2, 64 * 64, 32 * 32, 16);
+    ktv_h264_mt_begin_job(-1, 0);
+    ktv_h264_mt_begin_job(hctx, -1);
+    ktv_h264_mt_begin_job(hctx, 99);
+    ktv_h264_mt_finish_job(-1, 0, 1);
+    ktv_h264_mt_finish_job(hctx, -1, 1);
+    ktv_h264_mt_finish_job(hctx, 99, 1);
+    assert(ktv_h264_mt_wait_job(-1, 0) == 0);
+    assert(ktv_h264_mt_wait_job(hctx, 0) == 0);
+    assert(ktv_h264_mt_wait_job(hctx, 99) == 0);
 }
 
 static void test_av1_kernels(void) {
@@ -1233,6 +1314,9 @@ static void test_av1_kernels(void) {
     ktv_av1_mt_pf_barrier_wait(ctx, 6);
 
     ktv_av1_mt_free_ctx(ctx);
+
+    int32_t cpus = ktv_cpu_count();
+    assert(cpus >= 1 && cpus <= 64);
 
     // Adversarial inputs
     ktv_bytes_rw n_rw = {NULL, 4096};

@@ -12,6 +12,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 /* =========================================================================
@@ -1833,4 +1835,21 @@ void ktv_copy_u16(ktv_u16_rw dst, ktv_u16_ro src) {
     int64_t n = dst.len < src.len ? dst.len : src.len;
     if (n <= 0 || (uint64_t)n > SIZE_MAX / sizeof(uint16_t)) return;
     memmove(dst.data, src.data, (size_t)n * sizeof(uint16_t));
+}
+
+int32_t ktv_cpu_count(void) {
+    int32_t n = 4;
+#if defined(_WIN32)
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    if (si.dwNumberOfProcessors > 0) {
+        n = (si.dwNumberOfProcessors > 64) ? 64 : (int32_t)si.dwNumberOfProcessors;
+    }
+#elif defined(_SC_NPROCESSORS_ONLN)
+    long v = sysconf(_SC_NPROCESSORS_ONLN);
+    if (v > 0) {
+        n = (v > 64) ? 64 : (int32_t)v;
+    }
+#endif
+    return n < 1 ? 1 : n;
 }

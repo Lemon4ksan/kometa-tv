@@ -1052,6 +1052,30 @@ fn av_finish_flush_eos(s: AvSession&, frm: const kometa_video::VideoFrame&) -> b
     return true, AvStatus.Eos;
 }
 
+struct AvRawVideoPacket {
+    off:            i64  = 0,
+    len:            i64  = 0,
+    pts_us:         i64  = 0,
+    duration_us:    i64  = 0,
+    sample_idx:     i64  = -1,
+    keyframe:       bool = false,
+    from_unpack:    bool = false,
+    is_mp4_nonfrag: bool = false,
+    valid:          bool = false,
+}
+
+fn av_finish_external_frame(s: AvSession&, frm: const kometa_video::VideoFrame&) -> bool, AvStatus {
+    return av_handle_decoded_frame(s, frm);
+}
+
+fn av_finish_external_flush_eos(s: AvSession&, frm: const kometa_video::VideoFrame&) -> bool, AvStatus {
+    return av_finish_flush_eos(s, frm);
+}
+
+fn av_fail_external_video(s: AvSession&, err: kometa_video::VideoError) -> AvStatus {
+    return av_fail_video(s, err);
+}
+
 fn av_has_ready_h264_output(s: const AvSession&, vid: const kometa_tv::VideoCodecWork&) -> bool {
     guard !s.video_flushing && s.dec.codec == kometa_tv::VideoCodec.H264 else { return false; }
     return kometa_video::h264_dpb_pick_output(vid.h264_dpb, vid.h264.reorder_limit, false) >= 0;
@@ -1196,13 +1220,8 @@ fn av_decode_pkt_maybe_telem(
     return s.dec.decode_packet(vid, pkt_slice, frm, got, pts_us, dur_us);
 }
 
-fn av_step_mp4_nonfrag_ex(
-    s:         AvSession&,
-    vid:       kometa_tv::VideoCodecWork&,
-    frm:       kometa_video::VideoFrame&,
-    telem:     kometa_video::FrameTelemetry&,
-    use_telem: bool,
-) -> bool, AvStatus {
+fn av_pull_mp4_nonfrag_raw(s: AvSession&, raw: AvRawVideoPacket&) -> bool, AvStatus {
+    raw = AvRawVideoPacket {};
     let sample_idx = s.mp4.pos;
     guard sample_idx >= 0 else { return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream); }
     if sample_idx >= s.mp4.samples.len {
@@ -1226,44 +1245,22 @@ fn av_step_mp4_nonfrag_ex(
         s.video_draining = false;
         return false, AvStatus.Ok;
     }
-    var got = false;
-    let pkt_slice = kometa_tv::slice_range(s.video_io_buf[..], local_off, pkt.data_len);
-    let derr = av_decode_pkt_maybe_telem(
-        s, vid, pkt_slice, frm, got, pkt.pts_us, pkt.duration_us, telem, use_telem,
-    );
-    guard kometa_video::ok(derr) else { return true, av_fail_video(s, derr); }
-    if pkt.keyframe { s.cur_gop_kidx = sample_idx; }
-    return av_after_video_decode(s, vid, frm, got);
+    raw = AvRawVideoPacket {
+        off:            local_off,
+        len:            pkt.data_len,
+        pts_us:         pkt.pts_us,
+        duration_us:    pkt.duration_us,
+        sample_idx:     sample_idx,
+        keyframe:       pkt.keyframe,
+        from_unpack:    false,
+        is_mp4_nonfrag: true,
+        valid:          true,
+    };
+    return false, AvStatus.Ok;
 }
 
-fn av_decode_streaming_pkt_ex(
-    s:         AvSession&,
-    vid:       kometa_tv::VideoCodecWork&,
-    pkt:       const kometa_tv::VideoPacket&,
-    frm:       kometa_video::VideoFrame&,
-    got:       bool&,
-    telem:     kometa_video::FrameTelemetry&,
-    use_telem: bool,
-) -> kometa_video::VideoError {
-    let use_unpack = s.info.container == AvContainer.Webm && kometa_tv::webm_needs_unpack(s.webm.info);
-    if use_unpack && !kometa_tv::webm_unpack_packet(
-        s.webm.info, pkt.slice(s.video_io_buf[..]), s.unpack_buf, AV_WEBM_MAX_UNPACK,
-    ) {
-        return kometa_video::VideoError.CorruptedBitstream;
-    }
-    let pkt_slice: const u8[:] = if use_unpack { s.unpack_buf[..] } else { pkt.slice(s.video_io_buf[..]) };
-    return av_decode_pkt_maybe_telem(
-        s, vid, pkt_slice, frm, got, pkt.pts_us, pkt.duration_us, telem, use_telem,
-    );
-}
-
-fn av_step_streaming_video_ex(
-    s:         AvSession&,
-    vid:       kometa_tv::VideoCodecWork&,
-    frm:       kometa_video::VideoFrame&,
-    telem:     kometa_video::FrameTelemetry&,
-    use_telem: bool,
-) -> bool, AvStatus {
+fn av_pull_streaming_raw(s: AvSession&, raw: AvRawVideoPacket&) -> bool, AvStatus {
+    raw = AvRawVideoPacket {};
     let pkt, pst = av_next_streaming_pkt(s);
     if pst == kometa_tv::DemuxStatus.End {
         s.video_flushing = true;
@@ -1277,12 +1274,87 @@ fn av_step_streaming_video_ex(
         return true, nst;
     }
     guard pst.ok() else { return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream); }
-    var got = false;
-    let derr = av_decode_streaming_pkt_ex(s, vid, pkt, frm, got, telem, use_telem);
+    let use_unpack = s.info.container == AvContainer.Webm && kometa_tv::webm_needs_unpack(s.webm.info);
+    if use_unpack && !kometa_tv::webm_unpack_packet(
+        s.webm.info, pkt.slice(s.video_io_buf[..]), s.unpack_buf, AV_WEBM_MAX_UNPACK,
+    ) {
+        return true, av_fail_video(s, kometa_video::VideoError.CorruptedBitstream);
+    }
+    raw = AvRawVideoPacket {
+        off:            if use_unpack { 0 } else { pkt.data_off },
+        len:            if use_unpack { s.unpack_buf.len } else { pkt.data_len },
+        pts_us:         pkt.pts_us,
+        duration_us:    pkt.duration_us,
+        sample_idx:     -1,
+        keyframe:       pkt.keyframe,
+        from_unpack:    use_unpack,
+        is_mp4_nonfrag: false,
+        valid:          true,
+    };
+    return false, AvStatus.Ok;
+}
+
+fn av_pull_video_packet_raw(s: AvSession&, raw: AvRawVideoPacket&) -> bool, AvStatus {
+    if s.info.container == AvContainer.Mp4 && !s.mp4.is_fragmented {
+        return av_pull_mp4_nonfrag_raw(s, raw);
+    }
+    return av_pull_streaming_raw(s, raw);
+}
+
+fn av_raw_video_packet_slice(s: const AvSession&, raw: const AvRawVideoPacket&) -> const u8[:] {
+    if raw.from_unpack { return s.unpack_buf[..]; }
+    return kometa_tv::slice_range(s.video_io_buf[..], raw.off, raw.len);
+}
+
+fn av_commit_video_decode(
+    s:    AvSession&,
+    vid:  const kometa_tv::VideoCodecWork&,
+    frm:  const kometa_video::VideoFrame&,
+    raw:  const AvRawVideoPacket&,
+    derr: kometa_video::VideoError,
+    got:  bool,
+) -> bool, AvStatus {
     guard kometa_video::ok(derr) else { return true, av_fail_video(s, derr); }
+    if raw.is_mp4_nonfrag && raw.keyframe { s.cur_gop_kidx = raw.sample_idx; }
     let h, dst = av_after_video_decode(s, vid, frm, got);
-    av_compact_streaming(s, AV_COMPACT_THRESH);
+    if !raw.is_mp4_nonfrag { av_compact_streaming(s, AV_COMPACT_THRESH); }
     return h, dst;
+}
+
+fn av_step_mp4_nonfrag_ex(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    frm:       kometa_video::VideoFrame&,
+    telem:     kometa_video::FrameTelemetry&,
+    use_telem: bool,
+) -> bool, AvStatus {
+    var raw = AvRawVideoPacket {};
+    let done, st = av_pull_mp4_nonfrag_raw(s, raw);
+    if done || !raw.valid { return done, st; }
+    var got = false;
+    let pkt_slice = av_raw_video_packet_slice(s, raw);
+    let derr = av_decode_pkt_maybe_telem(
+        s, vid, pkt_slice, frm, got, raw.pts_us, raw.duration_us, telem, use_telem,
+    );
+    return av_commit_video_decode(s, vid, frm, raw, derr, got);
+}
+
+fn av_step_streaming_video_ex(
+    s:         AvSession&,
+    vid:       kometa_tv::VideoCodecWork&,
+    frm:       kometa_video::VideoFrame&,
+    telem:     kometa_video::FrameTelemetry&,
+    use_telem: bool,
+) -> bool, AvStatus {
+    var raw = AvRawVideoPacket {};
+    let done, st = av_pull_streaming_raw(s, raw);
+    if done || !raw.valid { return done, st; }
+    var got = false;
+    let pkt_slice = av_raw_video_packet_slice(s, raw);
+    let derr = av_decode_pkt_maybe_telem(
+        s, vid, pkt_slice, frm, got, raw.pts_us, raw.duration_us, telem, use_telem,
+    );
+    return av_commit_video_decode(s, vid, frm, raw, derr, got);
 }
 
 fn av_export_anim_frame(
