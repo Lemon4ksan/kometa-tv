@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Lemon4ksan
 
-"""Set up `vendor/` dependencies (`goose-etch`, `goose-raven`, `kometa-fm`).
+"""Set up `vendor/` dependencies (`goose-raven`, and `kometa-fm` for `audio/`).
+
+`kometa-fm@v0.1.0` (`kometa`) and `goose-etch@v0.1.0` (`etch`) are resolved by
+Goose directly from `github.com/Lemon4ksan/...` imports (`goose fetch`).
+`vendor/` is still used for `goose-raven` and the `../vendor/kometa-fm/audio`
+subpath (`kometa_audio`) imported by `app/main.goose`.
 
 Uses sibling checkouts when available (NTFS junctions on Windows, symlinks on POSIX),
 or shallow-clones upstream repositories when missing.
@@ -27,12 +32,17 @@ class VendorDep:
     name: str
     url: str
     marker: str
+    default_branch: str | None = None
 
 
 DEPS: tuple[VendorDep, ...] = (
-    VendorDep("goose-etch", "https://github.com/Lemon4ksan/goose-etch.git", "etch.goose"),
     VendorDep("goose-raven", "https://github.com/Lemon4ksan/goose-raven.git", "raven.goose"),
-    VendorDep("kometa-fm", "https://github.com/Lemon4ksan/kometa-fm.git", "kometa.goose"),
+    VendorDep(
+        "kometa-fm",
+        "https://github.com/Lemon4ksan/kometa-fm.git",
+        "audio/kometa_audio.goose",
+        default_branch="v0.1.0",
+    ),
 )
 
 
@@ -127,7 +137,8 @@ def setup_dependencies(
             if not dry_run:
                 _remove_existing(dst)
 
-        use_sibling = mode == "link" or (mode == "auto" and sibling.is_dir())
+        use_sibling = mode == "link" or (mode == "auto" and sibling.is_dir() and (sibling / dep.marker).is_file())
+        effective_branch = branch or dep.default_branch
         if use_sibling:
             if not sibling.is_dir():
                 print(f"error: sibling checkout not found: {sibling}", file=sys.stderr)
@@ -135,10 +146,10 @@ def setup_dependencies(
             _create_link(dst, sibling.resolve(), dry_run=dry_run)
         elif mode == "clone-siblings":
             if not sibling.exists():
-                _git_clone(dep.url, sibling, branch=branch, dry_run=dry_run)
+                _git_clone(dep.url, sibling, branch=effective_branch, dry_run=dry_run)
             _create_link(dst, sibling.resolve(), dry_run=dry_run)
         else:
-            _git_clone(dep.url, dst, branch=branch, dry_run=dry_run)
+            _git_clone(dep.url, dst, branch=effective_branch, dry_run=dry_run)
 
     if not dry_run:
         missing = [dep.name for dep in DEPS if not _verify_dep(dep)]

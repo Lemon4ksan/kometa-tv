@@ -136,6 +136,7 @@ fn h264_cabac_cbp_chroma_cond(ctx: const H264FrameCtx&, nb: i64, bin_idx: i32) -
     return if cc_n == 2 { 1 } else { 0 };
 }
 
+// Decodes CABAC coded_block_pattern packed as `luma | (chroma << 4)` (0..47) to avoid multi-return noinline.
 fn h264_cabac_dec_cbp(
     c:        H264Cabac&,
     ctx:      const H264FrameCtx&,
@@ -143,15 +144,20 @@ fn h264_cabac_dec_cbp(
     mb_x:     i64,
     mb_y:     i64,
     slice_id: i32,
-) -> i32, i32 {
+) -> i32 {
+    var range = c.range;
+    var offset = c.offset;
+    var byte_pos = c.byte_pos;
+    var bits_left = c.bits_left;
+    var overread = c.overread;
     var luma: i32 = 0;
-    for b8 in 4 {
-        let i8x = b8 & 1;
-        let i8y = b8 >> 1;
+    const for <B8> in [0, 1, 2, 3] {
+        let i8x = B8 & 1;
+        let i8y = B8 >> 1;
         let ca = h264_cabac_cbp_luma_cond(ctx, mb_x, mb_y, slice_id, i8x - 1, i8y, luma);
         let cb = h264_cabac_cbp_luma_cond(ctx, mb_x, mb_y, slice_id, i8x, i8y - 1, luma);
-        let bit = h264_cabac_dec_bin(c, rbsp, 73 + ca + 2 * cb);
-        if bit != 0 { luma |= 1 << (b8 as! u32); }
+        let bit = h264_cabac_dec_bin_local(c.ctx[..], range, offset, byte_pos, bits_left, overread, rbsp, 73 + ca + 2 * cb);
+        if bit != 0 { luma |= 1 << B8; }
     }
 
     let n_a = h264_cabac_mb_idx_if_avail(ctx, mb_x - 1, mb_y, slice_id);
@@ -159,12 +165,17 @@ fn h264_cabac_dec_cbp(
     var ch: i32 = 0;
     let c0a = h264_cabac_cbp_chroma_cond(ctx, n_a, 0);
     let c0b = h264_cabac_cbp_chroma_cond(ctx, n_b, 0);
-    if h264_cabac_dec_bin(c, rbsp, 77 + c0a + 2 * c0b) != 0 {
+    if h264_cabac_dec_bin_local(c.ctx[..], range, offset, byte_pos, bits_left, overread, rbsp, 77 + c0a + 2 * c0b) != 0 {
         let c1a = h264_cabac_cbp_chroma_cond(ctx, n_a, 1);
         let c1b = h264_cabac_cbp_chroma_cond(ctx, n_b, 1);
-        ch = 1 + h264_cabac_dec_bin(c, rbsp, 81 + c1a + 2 * c1b);
+        ch = 1 + h264_cabac_dec_bin_local(c.ctx[..], range, offset, byte_pos, bits_left, overread, rbsp, 81 + c1a + 2 * c1b);
     }
-    return luma, ch;
+    c.range = range;
+    c.offset = offset;
+    c.byte_pos = byte_pos;
+    c.bits_left = bits_left;
+    c.overread = overread;
+    return luma | (ch << 4);
 }
 
 fn h264_u16_bit(v: u16, bit: i64) -> i64 {

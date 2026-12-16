@@ -829,7 +829,7 @@ fn h264_grid_mv_avail_other_mb(
     return mb_slice_id[idx] == cur_slice;
 }
 
-fn h264_read_mv_neighbor(
+inline fn h264_read_mv_neighbor(
     gx:          i64,
     gy:          i64,
     cur_mb_x:    i64,
@@ -840,22 +840,31 @@ fn h264_read_mv_neighbor(
     cur_slice:   i32,
     mb_slice_id: const i32[:],
     mv_grid:     const H264Mv[:],
-) -> H264Mv, bool {
+    out_mv:      H264Mv&,
+) -> bool {
     let mb_x = if gx < 0 { -1 } else { gx >> 2 };
     let mb_y = if gy < 0 { -1 } else { gy >> 2 };
     let same_mb = mb_x == cur_mb_x && mb_y == cur_mb_y;
     if same_mb {
         let tz = h264_zorder_4x4(gx & 3, gy & 3);
-        if tz >= cur_z { return H264Mv {}, false; }
+        if tz >= cur_z {
+            out_mv = H264Mv {};
+            return false;
+        }
     } else if !h264_grid_mv_avail_other_mb(mb_x, mb_y, mb_width, mb_height, cur_slice, mb_slice_id) {
-        return H264Mv {}, false;
+        out_mv = H264Mv {};
+        return false;
     }
     let idx = gy * (mb_width * 4) + gx;
-    guard idx >= 0 && idx < mv_grid.len else { return H264Mv {}, false; }
-    return mv_grid[idx], true;
+    guard idx >= 0 && idx < mv_grid.len else {
+        out_mv = H264Mv {};
+        return false;
+    }
+    out_mv = mv_grid[idx];
+    return true;
 }
 
-fn h264_mvp_directional(
+inline fn h264_mvp_directional(
     part_tag: i32,
     cur_ref:  i8,
     mva:      H264Mv,
@@ -864,15 +873,33 @@ fn h264_mvp_directional(
     av_b:     bool,
     mvc:      H264Mv,
     av_c:     bool,
-) -> i16, i16, bool {
-    if part_tag == H264_PART_16X8_TOP && av_b && mvb.ref_idx == cur_ref { return mvb.x, mvb.y, true; }
-    if part_tag == H264_PART_16X8_BOT && av_a && mva.ref_idx == cur_ref { return mva.x, mva.y, true; }
-    if part_tag == H264_PART_8X16_L && av_a && mva.ref_idx == cur_ref { return mva.x, mva.y, true; }
-    if part_tag == H264_PART_8X16_R && av_c && mvc.ref_idx == cur_ref { return mvc.x, mvc.y, true; }
-    return 0, 0, false;
+    out_x:    i16&,
+    out_y:    i16&,
+) -> bool {
+    if part_tag == H264_PART_16X8_TOP && av_b && mvb.ref_idx == cur_ref {
+        out_x = mvb.x;
+        out_y = mvb.y;
+        return true;
+    }
+    if part_tag == H264_PART_16X8_BOT && av_a && mva.ref_idx == cur_ref {
+        out_x = mva.x;
+        out_y = mva.y;
+        return true;
+    }
+    if part_tag == H264_PART_8X16_L && av_a && mva.ref_idx == cur_ref {
+        out_x = mva.x;
+        out_y = mva.y;
+        return true;
+    }
+    if part_tag == H264_PART_8X16_R && av_c && mvc.ref_idx == cur_ref {
+        out_x = mvc.x;
+        out_y = mvc.y;
+        return true;
+    }
+    return false;
 }
 
-fn h264_mvp_single_match(
+inline fn h264_mvp_single_match(
     cur_ref: i8,
     mva:     H264Mv,
     av_a:    bool,
@@ -880,14 +907,51 @@ fn h264_mvp_single_match(
     av_b:    bool,
     mvc:     H264Mv,
     av_c:    bool,
-) -> i16, i16, bool {
+    out_x:   i16&,
+    out_y:   i16&,
+) -> bool {
     let ma = av_a && mva.ref_idx == cur_ref;
     let mb = av_b && mvb.ref_idx == cur_ref;
     let mc = av_c && mvc.ref_idx == cur_ref;
-    if ma && !mb && !mc { return mva.x, mva.y, true; }
-    if !ma && mb && !mc { return mvb.x, mvb.y, true; }
-    if !ma && !mb && mc { return mvc.x, mvc.y, true; }
-    return 0, 0, false;
+    if ma && !mb && !mc {
+        out_x = mva.x;
+        out_y = mva.y;
+        return true;
+    }
+    if !ma && mb && !mc {
+        out_x = mvb.x;
+        out_y = mvb.y;
+        return true;
+    }
+    if !ma && !mb && mc {
+        out_x = mvc.x;
+        out_y = mvc.y;
+        return true;
+    }
+    return false;
+}
+
+inline fn h264_mvp_finish_xy(
+    part_tag: i32,
+    cur_ref:  i8,
+    mva:      H264Mv,
+    av_a:     bool,
+    mvb:      H264Mv,
+    av_b:     bool,
+    mvc:      H264Mv,
+    av_c:     bool,
+    out_x:    i16&,
+    out_y:    i16&,
+) {
+    if h264_mvp_directional(part_tag, cur_ref, mva, av_a, mvb, av_b, mvc, av_c, out_x, out_y) { return; }
+    if av_a && !av_b && !av_c {
+        out_x = mva.x;
+        out_y = mva.y;
+        return;
+    }
+    if h264_mvp_single_match(cur_ref, mva, av_a, mvb, av_b, mvc, av_c, out_x, out_y) { return; }
+    out_x = h264_median3_i32(mva.x, mvb.x, mvc.x) as! i16;
+    out_y = h264_median3_i32(mva.y, mvb.y, mvc.y) as! i16;
 }
 
 fn h264_mvp_finish(
@@ -900,18 +964,44 @@ fn h264_mvp_finish(
     mvc:      H264Mv,
     av_c:     bool,
 ) -> i16, i16 {
-    let dx, dy, d_ok = h264_mvp_directional(part_tag, cur_ref, mva, av_a, mvb, av_b, mvc, av_c);
-    if d_ok { return dx, dy; }
-    if av_a && !av_b && !av_c { return mva.x, mva.y; }
-    let sx, sy, s_ok = h264_mvp_single_match(cur_ref, mva, av_a, mvb, av_b, mvc, av_c);
-    if s_ok { return sx, sy; }
-    let mx = h264_median3_i32(mva.x, mvb.x, mvc.x) as! i16;
-    let my = h264_median3_i32(mva.y, mvb.y, mvc.y) as! i16;
+    var mx: i16 = 0;
+    var my: i16 = 0;
+    h264_mvp_finish_xy(part_tag, cur_ref, mva, av_a, mvb, av_b, mvc, av_c, mx, my);
     return mx, my;
 }
 
 // Derives ITU-T H.264 Section 8.4.1.3.1 motion vector predictor for a partition at
 // global 4x4 block `(gx, gy)` with 4x4 block width `bw` (`1, 2, or 4`) and target `cur_ref`.
+inline fn h264_predict_mv_xy(
+    gx:          i64,
+    gy:          i64,
+    bw:          i64,
+    cur_ref:     i8,
+    part_tag:    i32,
+    mb_width:    i64,
+    mb_height:   i64,
+    cur_slice:   i32,
+    mb_slice_id: const i32[:],
+    mv_grid:     const H264Mv[:],
+    out_x:       i16&,
+    out_y:       i16&,
+) {
+    let cur_mb_x = gx >> 2;
+    let cur_mb_y = gy >> 2;
+    let cur_z = h264_zorder_4x4(gx & 3, gy & 3);
+
+    var mva = H264Mv {};
+    var mvb = H264Mv {};
+    var mvc = H264Mv {};
+    let av_a = h264_read_mv_neighbor(gx - 1, gy, cur_mb_x, cur_mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid, mva);
+    let av_b = h264_read_mv_neighbor(gx, gy - 1, cur_mb_x, cur_mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid, mvb);
+    var av_c = h264_read_mv_neighbor(gx + bw, gy - 1, cur_mb_x, cur_mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid, mvc);
+    if !av_c {
+        av_c = h264_read_mv_neighbor(gx - 1, gy - 1, cur_mb_x, cur_mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid, mvc);
+    }
+    h264_mvp_finish_xy(part_tag, cur_ref, mva, av_a, mvb, av_b, mvc, av_c, out_x, out_y);
+}
+
 fn h264_predict_mv(
     gx:          i64,
     gy:          i64,
@@ -924,20 +1014,40 @@ fn h264_predict_mv(
     mb_slice_id: const i32[:],
     mv_grid:     const H264Mv[:],
 ) -> i16, i16 {
-    let cur_mb_x = gx >> 2;
-    let cur_mb_y = gy >> 2;
-    let cur_z = h264_zorder_4x4(gx & 3, gy & 3);
-
-    let mva, av_a = h264_read_mv_neighbor(gx - 1, gy, cur_mb_x, cur_mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid);
-    let mvb, av_b = h264_read_mv_neighbor(gx, gy - 1, cur_mb_x, cur_mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid);
-    var mvc, av_c = h264_read_mv_neighbor(gx + bw, gy - 1, cur_mb_x, cur_mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid);
-    if !av_c {
-        mvc, av_c = h264_read_mv_neighbor(gx - 1, gy - 1, cur_mb_x, cur_mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid);
-    }
-    return h264_mvp_finish(part_tag, cur_ref, mva, av_a, mvb, av_b, mvc, av_c);
+    var mx: i16 = 0;
+    var my: i16 = 0;
+    h264_predict_mv_xy(gx, gy, bw, cur_ref, part_tag, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid, mx, my);
+    return mx, my;
 }
 
 // Derives ITU-T H.264 Section 8.4.1.1 P_Skip motion vector for macroblock `(mb_x, mb_y)`.
+inline fn h264_mvp_pskip_xy(
+    mb_x:        i64,
+    mb_y:        i64,
+    mb_width:    i64,
+    mb_height:   i64,
+    cur_slice:   i32,
+    mb_slice_id: const i32[:],
+    mv_grid:     const H264Mv[:],
+    out_x:       i16&,
+    out_y:       i16&,
+) {
+    let gx = mb_x * 4;
+    let gy = mb_y * 4;
+    let cur_z = h264_zorder_4x4(0, 0);
+    var mva = H264Mv {};
+    var mvb = H264Mv {};
+    let av_a = h264_read_mv_neighbor(gx - 1, gy, mb_x, mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid, mva);
+    let av_b = h264_read_mv_neighbor(gx, gy - 1, mb_x, mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid, mvb);
+    if !av_a || !av_b || (mva.ref_idx == 0 && mva.x == 0 && mva.y == 0)
+        || (mvb.ref_idx == 0 && mvb.x == 0 && mvb.y == 0) {
+        out_x = 0;
+        out_y = 0;
+        return;
+    }
+    h264_predict_mv_xy(gx, gy, 4, 0, H264_PART_OTHER, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid, out_x, out_y);
+}
+
 fn h264_mvp_pskip(
     mb_x:        i64,
     mb_y:        i64,
@@ -947,13 +1057,8 @@ fn h264_mvp_pskip(
     mb_slice_id: const i32[:],
     mv_grid:     const H264Mv[:],
 ) -> i16, i16 {
-    let gx = mb_x * 4;
-    let gy = mb_y * 4;
-    let cur_z = h264_zorder_4x4(0, 0);
-    let mva, av_a = h264_read_mv_neighbor(gx - 1, gy, mb_x, mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid);
-    let mvb, av_b = h264_read_mv_neighbor(gx, gy - 1, mb_x, mb_y, cur_z, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid);
-    if !av_a || !av_b { return 0, 0; }
-    if mva.ref_idx == 0 && mva.x == 0 && mva.y == 0 { return 0, 0; }
-    if mvb.ref_idx == 0 && mvb.x == 0 && mvb.y == 0 { return 0, 0; }
-    return h264_predict_mv(gx, gy, 4, 0, H264_PART_OTHER, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid);
+    var mx: i16 = 0;
+    var my: i16 = 0;
+    h264_mvp_pskip_xy(mb_x, mb_y, mb_width, mb_height, cur_slice, mb_slice_id, mv_grid, mx, my);
+    return mx, my;
 }

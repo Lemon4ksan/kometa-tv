@@ -38,17 +38,17 @@ const H264_CHROMA_H:     i32 = 1;
 const H264_CHROMA_V:     i32 = 2;
 const H264_CHROMA_PLANE: i32 = 3;
 
-fn h264_fill_rect(plane: u8[:], off: i64, stride: i64, w: i64, h: i64, val: u8) {
+checkfree fn h264_fill_rect(plane: u8[:], off: i64, stride: i64, w: i64, h: i64, val: u8) {
     guard w > 0 && h > 0 && stride >= w && off >= 0 && off + (h - 1) * stride + w <= plane.len else { return; }
     for r in h {
         let ro = off + r * stride;
         let re = ro + w;
-        guard ro >= 0 && re <= plane.len else { return; }
+        guard ro >= 0 && ro <= re && re <= plane.len else { return; }
         fill(plane[ro..re], val);
     }
 }
 
-fn h264_load_neighbors_top(
+checkfree fn h264_load_neighbors_top(
     plane:   const u8[:],
     off:     i64,
     stride:  i64,
@@ -61,11 +61,11 @@ fn h264_load_neighbors_top(
     guard avail_t && stride >= 0 && off >= stride else { return; }
     let src_off = off - stride;
     let src_end = src_off + n;
-    guard src_off >= 0 && src_end <= plane.len else { return; }
+    guard src_off >= 0 && src_off <= src_end && src_end <= plane.len else { return; }
     top[..n].move_from(plane[src_off..src_end]);
 }
 
-fn h264_load_neighbors_left(
+checkfree fn h264_load_neighbors_left(
     plane:   const u8[:],
     off:     i64,
     stride:  i64,
@@ -83,9 +83,10 @@ fn h264_load_neighbors_left(
     }
 }
 
-fn h264_load_tl(plane: const u8[:], off: i64, stride: i64, avail_tl: bool) -> u8 {
-    if !avail_tl || off < stride + 1 || off - stride - 1 >= plane.len { return 128; }
-    return plane[off - stride - 1];
+checkfree fn h264_load_tl(plane: const u8[:], off: i64, stride: i64, avail_tl: bool) -> u8 {
+    let idx = off - stride - 1;
+    if !avail_tl || idx < 0 || idx >= plane.len { return 128; }
+    return plane[idx];
 }
 
 // Returns Most Probable Mode (Section 8.3.1.1) for Intra_4x4 block.
@@ -119,22 +120,26 @@ fn h264_pred_dst_ok(plane_len: i64, off: i64, stride: i64, n: i64) -> bool {
     return (n == 4 || n == 8) && h264_pred_rect_ok(plane_len, off, stride, n);
 }
 
-fn h264_pred_ddl(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:]) {
-    guard n >= 4 && n <= 8 && t.len >= 2 * n && h264_pred_dst_ok(plane.len, off, stride, n) else { return; }
+checkfree fn h264_pred_ddl(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:]) {
+    guard (n == 4 || n == 8) && t.len >= 2 * n && h264_pred_dst_ok(plane.len, off, stride, n) else { return; }
     var d: u8[15] = [128; 15];
     let lim = 2 * n - 2;
-    for k in lim { d[k] = avg3_u8(t[k], t[k + 1], t[k + 2]); }
+    guard lim >= 0 && lim < 15 && lim + 1 < t.len && lim < t.len else { return; }
+    for k in lim {
+        guard k + 2 < t.len && k + 1 < t.len && k < t.len else { return; }
+        d[k] = avg3_u8(t[k], t[k + 1], t[k + 2]);
+    }
     d[lim] = avg3_u8(t[lim], t[lim + 1], t[lim + 1]);
     for y in n {
         let ro = off + y * stride;
         let re = ro + n;
-        guard ro >= 0 && re <= plane.len else { return; }
-        let row = plane[ro..re];
-        for x in n { row[x] = d[x + y]; }
+        let d_end = y + n;
+        guard ro >= 0 && ro <= re && re <= plane.len && y <= d_end && d_end <= 15 else { return; }
+        plane[ro..re].move_from(d[y..d_end]);
     }
 }
 
-fn h264_pred_vl_tables(t: const u8[:], n: i64, ev: u8[:], od: u8[:]) {
+checkfree fn h264_pred_vl_tables(t: const u8[:], n: i64, ev: u8[:], od: u8[:]) {
     guard n >= 4 && n <= 8 && t.len >= 2 * n && ev.len >= 11 && od.len >= 11 else { return; }
     let cnt: i64 = if n == 4 { 5 } else { 11 };
     guard cnt <= 11 && cnt + 2 <= t.len else { return; }
@@ -144,35 +149,38 @@ fn h264_pred_vl_tables(t: const u8[:], n: i64, ev: u8[:], od: u8[:]) {
     }
 }
 
-fn h264_pred_vl(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:]) {
-    guard n >= 4 && n <= 8 && t.len >= 2 * n && h264_pred_dst_ok(plane.len, off, stride, n) else { return; }
+checkfree fn h264_pred_vl(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:]) {
+    guard (n == 4 || n == 8) && t.len >= 2 * n && h264_pred_dst_ok(plane.len, off, stride, n) else { return; }
     var ev: u8[11] = [128; 11];
     var od: u8[11] = [128; 11];
     h264_pred_vl_tables(t, n, ev[..], od[..]);
     for y in n {
         let ro = off + y * stride;
         let re = ro + n;
-        guard ro >= 0 && re <= plane.len else { return; }
-        let row = plane[ro..re];
         let hy = y >> 1;
-        let is_odd = (y & 1) != 0;
-        for x in n { row[x] = if is_odd { od[x + hy] } else { ev[x + hy] }; }
+        let h_end = hy + n;
+        guard ro >= 0 && ro <= re && re <= plane.len && hy >= 0 && hy <= h_end && h_end <= 11 else { return; }
+        if (y & 1) != 0 {
+            plane[ro..re].move_from(od[hy..h_end]);
+        } else {
+            plane[ro..re].move_from(ev[hy..h_end]);
+        }
     }
 }
 
-fn h264_vr_px(seq: const u8[:], n: i64, z: i64) -> u8 {
+checkfree inline fn h264_vr_px(seq: const u8[:], n: i64, z: i64) -> u8 {
     guard n >= 4 && n <= 8 && (n == 4 || n == 8) && seq.len >= 2 * n else { return 128; }
     if z >= 0 && (z & 1) == 0 {
         let k = n - 1 + (z >> 1);
-        guard k >= 0 && k + 1 < 2 * n else { return 128; }
+        guard k >= 0 && k + 1 < seq.len && k < seq.len else { return 128; }
         return avg2_u8(seq[k], seq[k + 1]);
     }
     let k = if z < 0 { z + n } else { (z + 2 * n - 1) >> 1 };
-    guard k >= 1 && k + 1 < 2 * n else { return avg3_u8(seq[0], seq[1], seq[2]); }
+    guard k >= 1 && k + 1 < seq.len && k < seq.len && k - 1 < seq.len else { return avg3_u8(seq[0], seq[1], seq[2]); }
     return avg3_u8(seq[k - 1], seq[k], seq[k + 1]);
 }
 
-fn h264_build_vr_seq(n: i64, pri: const u8[:], sec: const u8[:], tl: u8, seq: u8[:]) {
+checkfree fn h264_build_vr_seq(n: i64, pri: const u8[:], sec: const u8[:], tl: u8, seq: u8[:]) {
     guard n >= 4 && n <= 8 && pri.len >= n && sec.len >= n && seq.len >= 2 * n else { return; }
     for i in n - 1 {
         let idx = n - 2 - i;
@@ -185,25 +193,21 @@ fn h264_build_vr_seq(n: i64, pri: const u8[:], sec: const u8[:], tl: u8, seq: u8
     }
 }
 
-// Writes diagonal 4x4/8x8 modes requiring T, L, and TL: VR (mode 5) and transposed HD (mode 6).
-fn h264_pred_vr_or_hd(
+checkfree simd fn h264_pred_vr_hd_8(
     plane:     u8[:],
     off:       i64,
     stride:    i64,
-    n:         i64,
     pri:       const u8[:],
     sec:       const u8[:],
     tl:        u8,
     transpose: bool,
 ) {
-    guard n >= 4 && n <= 8 && pri.len >= n && sec.len >= n && h264_pred_dst_ok(plane.len, off, stride, n) else {
-        return;
-    }
+    guard pri.len >= 8 && sec.len >= 8 && h264_pred_dst_ok(plane.len, off, stride, 8) else { return; }
     var seq: u8[16] = [128; 16];
-    h264_build_vr_seq(n, pri, sec, tl, seq[..]);
-    for y in n {
-        for x in n {
-            let val = h264_vr_px(seq[..], n, 2 * x - y);
+    h264_build_vr_seq(8, pri, sec, tl, seq[..]);
+    for y in 8 {
+        for x in 8 {
+            let val = h264_vr_px(seq[..], 8, 2 * x - y);
             let dy = if transpose { x } else { y };
             let dx = if transpose { y } else { x };
             let p = off + dy * stride + dx;
@@ -213,7 +217,55 @@ fn h264_pred_vr_or_hd(
     }
 }
 
-fn h264_build_ddr_seq(n: i64, t: const u8[:], l: const u8[:], tl: u8, seq: u8[:]) {
+checkfree fn h264_pred_hd_4(plane: u8[:], off: i64, stride: i64, seq: const u8[:]) {
+    guard seq.len >= 8 && h264_pred_dst_ok(plane.len, off, stride, 4) else { return; }
+    for y in 4 {
+        for x in 4 {
+            let p = off + x * stride + y;
+            guard p >= 0 && p < plane.len else { return; }
+            plane[p] = h264_vr_px(seq, 4, 2 * x - y);
+        }
+    }
+}
+
+checkfree fn h264_pred_vr_4(plane: u8[:], off: i64, stride: i64, seq: const u8[:]) {
+    guard seq.len >= 8 && h264_pred_dst_ok(plane.len, off, stride, 4) else { return; }
+    for y in 4 {
+        let ro = off + y * stride;
+        let re = ro + 4;
+        guard ro >= 0 && ro <= re && re <= plane.len else { return; }
+        let row = plane[ro..re];
+        guard row.len == 4 else { return; }
+        for x in 4 { row[x] = h264_vr_px(seq, 4, 2 * x - y); }
+    }
+}
+
+// Writes diagonal 4x4/8x8 modes requiring T, L, and TL: VR (mode 5) and transposed HD (mode 6).
+checkfree fn h264_pred_vr_or_hd(
+    plane:     u8[:],
+    off:       i64,
+    stride:    i64,
+    n:         i64,
+    pri:       const u8[:],
+    sec:       const u8[:],
+    tl:        u8,
+    transpose: bool,
+) {
+    if n == 8 {
+        h264_pred_vr_hd_8(plane, off, stride, pri, sec, tl, transpose);
+        return;
+    }
+    guard n == 4 && pri.len >= 4 && sec.len >= 4 else { return; }
+    var seq: u8[16] = [128; 16];
+    h264_build_vr_seq(4, pri, sec, tl, seq[..]);
+    if transpose {
+        h264_pred_hd_4(plane, off, stride, seq[..]);
+    } else {
+        h264_pred_vr_4(plane, off, stride, seq[..]);
+    }
+}
+
+checkfree fn h264_build_ddr_seq(n: i64, t: const u8[:], l: const u8[:], tl: u8, seq: u8[:]) {
     guard n >= 4 && n <= 8 && t.len >= n && l.len >= n && seq.len >= 17 else { return; }
     for i in n {
         let li = n - 1 - i;
@@ -224,49 +276,67 @@ fn h264_build_ddr_seq(n: i64, t: const u8[:], l: const u8[:], tl: u8, seq: u8[:]
     seq[n] = tl;
 }
 
-fn h264_pred_ddr(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:], l: const u8[:], tl: u8) {
-    guard n >= 4 && n <= 8 && t.len >= n && l.len >= n && h264_pred_dst_ok(plane.len, off, stride, n) else {
+checkfree fn h264_pred_ddr(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:], l: const u8[:], tl: u8) {
+    guard (n == 4 || n == 8) && t.len >= n && l.len >= n && h264_pred_dst_ok(plane.len, off, stride, n) else {
         return;
     }
     var seq: u8[17] = [128; 17];
     h264_build_ddr_seq(n, t, l, tl, seq[..]);
+    var d: u8[15] = [128; 15];
+    let d_len = 2 * n - 1;
+    guard d_len <= 15 && d_len + 2 <= 17 else { return; }
+    for k in d_len { d[k] = avg3_u8(seq[k], seq[k + 1], seq[k + 2]); }
     for y in n {
         let ro = off + y * stride;
         let re = ro + n;
-        guard ro >= 0 && re <= plane.len else { return; }
-        let row = plane[ro..re];
-        for x in n {
-            let idx = n + x - y;
-            guard idx >= 1 && idx + 1 < 17 else { return; }
-            row[x] = avg3_u8(seq[idx - 1], seq[idx], seq[idx + 1]);
-        }
+        let d_off = n - 1 - y;
+        let d_end = d_off + n;
+        guard ro >= 0 && ro <= re && re <= plane.len && d_off >= 0 && d_off <= d_end && d_end <= 15 else { return; }
+        plane[ro..re].move_from(d[d_off..d_end]);
     }
 }
 
-fn h264_hu_px(l: const u8[:], n: i64, x: i64, y: i64) -> u8 {
+checkfree inline fn h264_hu_px(l: const u8[:], n: i64, x: i64, y: i64) -> u8 {
     guard n >= 4 && n <= 8 && l.len >= n else { return 128; }
     let lim = 2 * n - 2;
     let z = x + 2 * y;
     let k = z >> 1;
     if z >= lim { return l[n - 1]; }
     if z == lim - 1 { return avg3_u8(l[n - 2], l[n - 1], l[n - 1]); }
-    if (z & 1) == 0 && k >= 0 && k + 1 < n { return avg2_u8(l[k], l[k + 1]); }
-    if k >= 0 && k + 2 < n { return avg3_u8(l[k], l[k + 1], l[k + 2]); }
+    if (z & 1) == 0 && k >= 0 && k < l.len && k + 1 < l.len { return avg2_u8(l[k], l[k + 1]); }
+    if k >= 0 && k < l.len && k + 1 < l.len && k + 2 < l.len { return avg3_u8(l[k], l[k + 1], l[k + 2]); }
     return 128;
 }
 
-fn h264_pred_hu(plane: u8[:], off: i64, stride: i64, n: i64, l: const u8[:]) {
-    guard n >= 4 && n <= 8 && l.len >= n && h264_pred_dst_ok(plane.len, off, stride, n) else { return; }
-    for y in n {
+checkfree simd fn h264_pred_hu_8(plane: u8[:], off: i64, stride: i64, l: const u8[:]) {
+    guard l.len >= 8 && h264_pred_dst_ok(plane.len, off, stride, 8) else { return; }
+    for y in 8 {
         let ro = off + y * stride;
-        let re = ro + n;
-        guard ro >= 0 && re <= plane.len else { return; }
+        let re = ro + 8;
+        guard ro >= 0 && ro <= re && re <= plane.len else { return; }
         let row = plane[ro..re];
-        for x in n { row[x] = h264_hu_px(l, n, x, y); }
+        guard row.len == 8 else { return; }
+        for x in 8 { row[x] = h264_hu_px(l, 8, x, y); }
     }
 }
 
-fn h264_load_top_ext(
+checkfree fn h264_pred_hu(plane: u8[:], off: i64, stride: i64, n: i64, l: const u8[:]) {
+    if n == 8 {
+        h264_pred_hu_8(plane, off, stride, l);
+        return;
+    }
+    guard n == 4 && l.len >= 4 && h264_pred_dst_ok(plane.len, off, stride, 4) else { return; }
+    for y in 4 {
+        let ro = off + y * stride;
+        let re = ro + 4;
+        guard ro >= 0 && ro <= re && re <= plane.len else { return; }
+        let row = plane[ro..re];
+        guard row.len == 4 else { return; }
+        for x in 4 { row[x] = h264_hu_px(l, 4, x, y); }
+    }
+}
+
+checkfree fn h264_load_top_ext(
     plane:    const u8[:],
     off:      i64,
     stride:   i64,
@@ -280,10 +350,12 @@ fn h264_load_top_ext(
     fill(dst[..n2], 128);
     guard avail_t && stride >= 0 && off >= stride else { return; }
     let top_off = off - stride;
-    guard top_off >= 0 && top_off + n <= plane.len else { return; }
-    dst[..n].move_from(plane[top_off..(top_off + n)]);
-    if avail_tr && top_off + n2 <= plane.len {
-        dst[n..n2].move_from(plane[(top_off + n)..(top_off + n2)]);
+    let top_end = top_off + n;
+    let top_end2 = top_off + n2;
+    guard top_off >= 0 && top_off <= top_end && top_end <= plane.len else { return; }
+    dst[..n].move_from(plane[top_off..top_end]);
+    if avail_tr && top_end <= top_end2 && top_end2 <= plane.len {
+        dst[n..n2].move_from(plane[top_end..top_end2]);
     } else {
         fill(dst[n..n2], dst[n - 1]);
     }
@@ -385,7 +457,7 @@ fn h264_pred_intra4x4(
     return h264_pred_nxn_dispatch(plane, off, stride, 4, mode, t8[..], l4[..], tl, avail_t, avail_l, avail_tl);
 }
 
-fn h264_filter_1d_ref(buf: u8[:], len: i64, tl: u8, avail_tl: bool) {
+checkfree simd fn h264_filter_1d_ref(buf: u8[:], len: i64, tl: u8, avail_tl: bool) {
     guard len >= 8 && len <= 16 && (len == 8 || len == 16) && buf.len >= len else { return; }
     var raw: u8[16] = [128; 16];
     raw[..len].move_from(buf[..len]);
@@ -446,7 +518,7 @@ fn h264_pred_intra8x8(
 }
 
 // Computes horizontal or vertical plane-prediction gradient sum across `src`.
-fn h264_pred_plane_grad(src: const u8[:], tl: u8, n: i64) -> i32 {
+checkfree fn h264_pred_plane_grad(src: const u8[:], tl: u8, n: i64) -> i32 {
     guard n >= 8 && n <= 16 && src.len >= n else { return 0; }
     let half = n / 2;
     var grad: i32 = 0;
@@ -462,10 +534,55 @@ fn h264_pred_plane_grad(src: const u8[:], tl: u8, n: i64) -> i32 {
     return grad;
 }
 
+checkfree simd fn h264_pred_plane_rows8(
+    plane:  u8[:],
+    off:    i64,
+    stride: i64,
+    a:      i32,
+    b:      i32,
+    c:      i32,
+) {
+    guard stride >= 8 && off >= 0 && off + 7 * stride + 8 <= plane.len else { return; }
+    for y in 8 {
+        let ro = off + y * stride;
+        let re = ro + 8;
+        guard ro >= 0 && ro <= re && re <= plane.len else { return; }
+        let row = plane[ro..re];
+        guard row.len == 8 else { return; }
+        let dy: i32 = (y as! i32) - 3;
+        for x in 8 {
+            let dx: i32 = (x as! i32) - 3;
+            row[x] = clamp_u8((a + b * dx + c * dy + 16) >> 5);
+        }
+    }
+}
+
+checkfree simd fn h264_pred_plane_rows16(
+    plane:  u8[:],
+    off:    i64,
+    stride: i64,
+    a:      i32,
+    b:      i32,
+    c:      i32,
+) {
+    guard stride >= 16 && off >= 0 && off + 15 * stride + 16 <= plane.len else { return; }
+    for y in 16 {
+        let ro = off + y * stride;
+        let re = ro + 16;
+        guard ro >= 0 && ro <= re && re <= plane.len else { return; }
+        let row = plane[ro..re];
+        guard row.len == 16 else { return; }
+        let dy: i32 = (y as! i32) - 7;
+        for x in 16 {
+            let dx: i32 = (x as! i32) - 7;
+            row[x] = clamp_u8((a + b * dx + c * dy + 16) >> 5);
+        }
+    }
+}
+
 // Writes `Plane` prediction for either `n=16` (Intra_16x16, mult=5) or `n=8` (Intra_Chroma, mult=34).
-fn h264_pred_plane(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:], l: const u8[:], tl: u8) {
-    guard n >= 8 && n <= 16 && t.len >= n && l.len >= n else { return; }
-    if n != 8 && n != 16 { return; }
+checkfree fn h264_pred_plane(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:], l: const u8[:], tl: u8) {
+    guard (n == 8 || n == 16) && t.len >= n && l.len >= n else { return; }
     let mult: i32 = if n == 16 { 5 } else { 34 };
     let hv = h264_pred_plane_grad(t, tl, n);
     let vv = h264_pred_plane_grad(l, tl, n);
@@ -474,21 +591,14 @@ fn h264_pred_plane(plane: u8[:], off: i64, stride: i64, n: i64, t: const u8[:], 
     let a:      i32 = 16 * (last_l + last_t);
     let b:      i32 = (mult * hv + 32) >> 6;
     let c:      i32 = (mult * vv + 32) >> 6;
-    let bias:   i32 = ((n / 2) as! i32) - 1;
-    for y in n {
-        let ro = off + y * stride;
-        let re = ro + n;
-        guard ro >= 0 && re <= plane.len else { return; }
-        let row = plane[ro..re];
-        let dy: i32 = (y as! i32) - bias;
-        for x in n {
-            let dx: i32 = (x as! i32) - bias;
-            row[x] = clamp_u8((a + b * dx + c * dy + 16) >> 5);
-        }
+    if n == 16 {
+        h264_pred_plane_rows16(plane, off, stride, a, b, c);
+    } else {
+        h264_pred_plane_rows8(plane, off, stride, a, b, c);
     }
 }
 
-fn h264_pred_dc_block(
+checkfree fn h264_pred_dc_block(
     plane:   u8[:],
     off:     i64,
     stride:  i64,
@@ -519,14 +629,14 @@ fn h264_pred_dc_block(
     h264_fill_rect(plane, off, stride, n, n, dc);
 }
 
-fn h264_pred_hv_rect(plane: u8[:], off: i64, stride: i64, n: i64, src: const u8[:], is_vert: bool) {
+checkfree fn h264_pred_hv_rect(plane: u8[:], off: i64, stride: i64, n: i64, src: const u8[:], is_vert: bool) {
     guard n >= 0 && stride >= n && src.len >= n && off >= 0 && off + (n - 1) * stride + n <= plane.len else {
         return;
     }
     for y in n {
         let ro = off + y * stride;
         let re = ro + n;
-        guard ro >= 0 && re <= plane.len else { return; }
+        guard ro >= 0 && ro <= re && re <= plane.len else { return; }
         if is_vert {
             plane[ro..re].move_from(src[..n]);
         } else {

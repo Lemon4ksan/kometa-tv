@@ -199,12 +199,13 @@ struct Av1MsacDecoder {
     allow_update_cdf: bool = true,
 }
 
-fn av1_msac_refill(d: Av1MsacDecoder&, src: const u8[:]) {
+checkfree fn av1_msac_refill(d: Av1MsacDecoder&, src: const u8[:]) {
     var c: i32 = 40 - d.cnt;
     var dif = d.dif;
+    var pos = d.pos;
     let src_len = src.len;
     while c >= 0 {
-        if d.pos >= src_len {
+        if pos < 0 || pos >= src_len {
             let fill_bits = c + 8;
             if fill_bits >= 64 {
                 dif = 0xFFFFFFFFFFFFFFFF;
@@ -213,16 +214,17 @@ fn av1_msac_refill(d: Av1MsacDecoder&, src: const u8[:]) {
             }
             break;
         }
-        let b = (src[d.pos] ^ 0xff) as! u64;
-        d.pos += 1;
+        let b = (src[pos] ^ 0xff) as! u64;
+        pos += 1;
         if c < 64 { dif |= b << (c as! u64); }
         c -= 8;
     }
+    d.pos = pos;
     d.dif = dif;
     d.cnt = 40 - c;
 }
 
-fn av1_msac_init(d: Av1MsacDecoder&, src: const u8[:], disable_cdf_update: bool) {
+checkfree fn av1_msac_init(d: Av1MsacDecoder&, src: const u8[:], disable_cdf_update: bool) {
     d.pos = 0;
     d.dif = 0;
     d.rng = 0x8000;
@@ -231,7 +233,7 @@ fn av1_msac_init(d: Av1MsacDecoder&, src: const u8[:], disable_cdf_update: bool)
     av1_msac_refill(d, src);
 }
 
-inline fn av1_msac_norm(d: Av1MsacDecoder&, src: const u8[:], dif: u64, rng: u32) {
+checkfree inline fn av1_msac_norm(d: Av1MsacDecoder&, src: const u8[:], dif: u64, rng: u32) {
     if rng == 0 {
         d.rng = 0x8000;
         return;
@@ -247,7 +249,7 @@ inline fn av1_msac_norm(d: Av1MsacDecoder&, src: const u8[:], dif: u64, rng: u32
     }
 }
 
-inline fn av1_msac_decode_bool_equi(d: Av1MsacDecoder&, src: const u8[:]) -> i32 {
+checkfree inline fn av1_msac_decode_bool_equi(d: Av1MsacDecoder&, src: const u8[:]) -> i32 {
     let r = d.rng;
     var dif = d.dif;
     var v = ((r >> 8) << 7) + AV1_EC_MIN_PROB;
@@ -261,7 +263,7 @@ inline fn av1_msac_decode_bool_equi(d: Av1MsacDecoder&, src: const u8[:]) -> i32
     return (1 - ret) as! i32;
 }
 
-inline fn av1_msac_decode_bool(d: Av1MsacDecoder&, src: const u8[:], f: u32) -> i32 {
+checkfree inline fn av1_msac_decode_bool(d: Av1MsacDecoder&, src: const u8[:], f: u32) -> i32 {
     let r = d.rng;
     var dif = d.dif;
     var v = (((r >> 8) * (f >> AV1_EC_PROB_SHIFT)) >> (7 - AV1_EC_PROB_SHIFT)) + AV1_EC_MIN_PROB;
@@ -275,7 +277,7 @@ inline fn av1_msac_decode_bool(d: Av1MsacDecoder&, src: const u8[:], f: u32) -> 
     return (1 - ret) as! i32;
 }
 
-fn av1_msac_decode_bools(d: Av1MsacDecoder&, src: const u8[:], n: i64) -> i32 {
+checkfree fn av1_msac_decode_bools(d: Av1MsacDecoder&, src: const u8[:], n: i64) -> i32 {
     var v: i32 = 0;
     for _ in n {
         v = (v << 1) | av1_msac_decode_bool_equi(d, src);
@@ -283,7 +285,7 @@ fn av1_msac_decode_bools(d: Av1MsacDecoder&, src: const u8[:], n: i64) -> i32 {
     return v;
 }
 
-fn av1_msac_decode_uniform(d: Av1MsacDecoder&, src: const u8[:], n: i32) -> i32 {
+checkfree fn av1_msac_decode_uniform(d: Av1MsacDecoder&, src: const u8[:], n: i32) -> i32 {
     if n <= 1 { return 0; }
     let l = (floor_log2_u64(n as! u64) + 1) as! i32;
     let m = (1 << (l as! u32)) - n;
@@ -292,7 +294,7 @@ fn av1_msac_decode_uniform(d: Av1MsacDecoder&, src: const u8[:], n: i32) -> i32 
     return (v << 1) - m + av1_msac_decode_bool_equi(d, src);
 }
 
-inline fn av1_msac_decode_bool_adapt(d: Av1MsacDecoder&, src: const u8[:], cdf: u16[:]) -> i32 {
+checkfree inline fn av1_msac_decode_bool_adapt(d: Av1MsacDecoder&, src: const u8[:], cdf: u16[:]) -> i32 {
     guard cdf.len >= 2 else { return 0; }
     let bit = av1_msac_decode_bool(d, src, cdf[0]);
     if d.allow_update_cdf {
@@ -308,20 +310,31 @@ inline fn av1_msac_decode_bool_adapt(d: Av1MsacDecoder&, src: const u8[:], cdf: 
     return bit;
 }
 
-inline fn av1_msac_update_cdf(cdf: u16[:], n_symbols: i64, val: i64) {
+checkfree inline fn av1_msac_update_cdf_const(cdf: u16[:], n_symbols: i64, val: i64) {
     guard n_symbols >= 0 && n_symbols < cdf.len && val >= 0 && val <= n_symbols else { return; }
     let count = cdf[n_symbols];
     let rate: u16 = 4 + (count >> 4) + (if n_symbols > 2 { 1 } else { 0 });
-    for i in 0..val {
-        cdf[i] = cdf[i] + ((32768 - cdf[i]) >> rate);
-    }
-    for i in val..n_symbols {
-        cdf[i] = cdf[i] - (cdf[i] >> rate);
+    for i in 0..n_symbols {
+        if i < val {
+            cdf[i] = cdf[i] + ((32768 - cdf[i]) >> rate);
+        } else {
+            cdf[i] = cdf[i] - (cdf[i] >> rate);
+        }
     }
     if count < 32 { cdf[n_symbols] = count + 1; }
 }
 
-fn av1_msac_decode_symbol_adapt(
+checkfree inline fn av1_msac_update_cdf(cdf: u16[:], n_symbols: i64, val: i64) {
+    const for <N> in [2, 3, 4, 8, 16] {
+        if n_symbols == N {
+            av1_msac_update_cdf_const(cdf, N, val);
+            return;
+        }
+    }
+    av1_msac_update_cdf_const(cdf, n_symbols, val);
+}
+
+checkfree inline fn av1_msac_decode_symbol_const(
     d:         Av1MsacDecoder&,
     src:       const u8[:],
     cdf:       u16[:],
@@ -335,7 +348,7 @@ fn av1_msac_decode_symbol_adapt(
     var val:   i64 = n_symbols;
     var min_p: u32 = (n_symbols as! u32) * AV1_EC_MIN_PROB;
 
-    for i in n_symbols {
+    for i in 0..n_symbols {
         u = v;
         v = ((r * ((cdf[i] as! u32) >> AV1_EC_PROB_SHIFT)) >> (7 - AV1_EC_PROB_SHIFT)) + min_p;
         if c >= v {
@@ -350,34 +363,48 @@ fn av1_msac_decode_symbol_adapt(
     }
 
     av1_msac_norm(d, src, d.dif - ((v as! u64) << 48), u - v);
-    if d.allow_update_cdf { av1_msac_update_cdf(cdf, n_symbols, val); }
+    if d.allow_update_cdf { av1_msac_update_cdf_const(cdf, n_symbols, val); }
     return val as! i32;
 }
 
-fn av1_msac_decode_hi_tok(d: Av1MsacDecoder&, src: const u8[:], cdf: u16[:]) -> i32 {
-    var tok_br = av1_msac_decode_symbol_adapt(d, src, cdf, 3);
+checkfree fn av1_msac_decode_symbol_adapt(
+    d:         Av1MsacDecoder&,
+    src:       const u8[:],
+    cdf:       u16[:],
+    n_symbols: i64,
+) -> i32 {
+    const for <N> in [2, 3, 4, 8, 16] {
+        if n_symbols == N {
+            return av1_msac_decode_symbol_const(d, src, cdf, N);
+        }
+    }
+    return av1_msac_decode_symbol_const(d, src, cdf, n_symbols);
+}
+
+checkfree fn av1_msac_decode_hi_tok(d: Av1MsacDecoder&, src: const u8[:], cdf: u16[:]) -> i32 {
+    var tok_br = av1_msac_decode_symbol_const(d, src, cdf, 3);
     var tok = 3 + tok_br;
     if tok_br == 3 {
-        tok_br = av1_msac_decode_symbol_adapt(d, src, cdf, 3);
+        tok_br = av1_msac_decode_symbol_const(d, src, cdf, 3);
         tok = 6 + tok_br;
         if tok_br == 3 {
-            tok_br = av1_msac_decode_symbol_adapt(d, src, cdf, 3);
+            tok_br = av1_msac_decode_symbol_const(d, src, cdf, 3);
             tok = 9 + tok_br;
             if tok_br == 3 {
-                tok = 12 + av1_msac_decode_symbol_adapt(d, src, cdf, 3);
+                tok = 12 + av1_msac_decode_symbol_const(d, src, cdf, 3);
             }
         }
     }
     return tok;
 }
 
-inline fn av1_inv_recenter(r: i32, v: i32) -> i32 {
+checkfree inline fn av1_inv_recenter(r: i32, v: i32) -> i32 {
     if v > (r << 1) { return v; }
     if (v & 1) != 0 { return r - ((v + 1) >> 1); }
     return r + (v >> 1);
 }
 
-fn av1_msac_decode_subexp(
+checkfree fn av1_msac_decode_subexp(
     d:   Av1MsacDecoder&,
     src: const u8[:],
     ref: i32,

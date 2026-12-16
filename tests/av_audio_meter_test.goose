@@ -6,7 +6,7 @@
 // CHECK: av audio meter tests ok
 
 import std;
-import kometa from "../vendor/kometa-fm";
+import kometa from "github.com/Lemon4ksan/kometa-fm@v0.1.0";
 import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
 import av_audio_meter from "../av";
 

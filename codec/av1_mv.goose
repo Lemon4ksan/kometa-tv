@@ -77,6 +77,14 @@ fn av1_mv_is_invalid(mv: Av1Mv) -> bool {
     return mv.x == AV1_MV_INVALID_COMP && mv.y == AV1_MV_INVALID_COMP;
 }
 
+inline fn av1_pack_mv_u32(mv: Av1Mv) -> u32 {
+    return (((mv.y as! u16) as! u32) << 16) | (mv.x as! u16);
+}
+
+inline fn av1_unpack_mv_u32(v: u32) -> Av1Mv {
+    return Av1Mv { x: (v & 0xffff) as! i16, y: (v >> 16) as! i16 };
+}
+
 fn av1_mv_eq(a: Av1Mv, b: Av1Mv) -> bool {
     return a.x == b.x && a.y == b.y;
 }
@@ -150,7 +158,8 @@ root struct Av1RefMvFrame {
     ref_rp_slot:       i32[7]              = [-1; 7],
     r:                 Av1RefMvBlock[>..]  = [],
     rp_proj:           Av1TempMvBlock[>..] = [],
-    rp_pool:           Av1TempMvBlock[>..] = [],
+    rp_pool_mv:        u32[>..]            = [],
+    rp_pool_ref:       u8[>..]             = [],
 }
 
 struct Av1RefMvTile {
@@ -607,14 +616,14 @@ fn av1_find_temporal_cands(
     return gmv_ctx;
 }
 
-fn av1_compute_mv_ctx(nearest_match: i32, ref_match_count: i32, have_newmv: i32) -> i32, i32 {
+inline fn av1_compute_mv_ctx(nearest_match: i32, ref_match_count: i32, have_newmv: i32) -> i32 {
     if nearest_match == 0 {
-        return imin(2, ref_match_count), if ref_match_count > 0 { 1 } else { 0 };
+        return (imin(2, ref_match_count) << 8) | (if ref_match_count > 0 { 1 } else { 0 });
     }
     if nearest_match == 1 {
-        return imin(ref_match_count * 3, 4), 3 - have_newmv;
+        return (imin(ref_match_count * 3, 4) << 8) | (3 - have_newmv);
     }
-    return 5, 5 - have_newmv;
+    return (5 << 8) | (5 - have_newmv);
 }
 
 fn av1_find_secondary_cands(
@@ -788,13 +797,22 @@ fn av1_resolve_refmvs_ctx(is_comp: bool, refmv_ctx: i32, gmv_ctx: i32, newmv_ctx
     return iclip(3 + newmv_ctx, 4, 7);
 }
 
-fn av1_resolve_gmv_one(hdr: const Av1FrameHeader&, ref_i: i32, bx4: i32, by4: i32, bw4: i32, bh4: i32) -> Av1Mv, Av1Mv {
+inline fn av1_resolve_gmv_one(
+    hdr:    const Av1FrameHeader&,
+    ref_i:  i32,
+    bx4:    i32,
+    by4:    i32,
+    bw4:    i32,
+    bh4:    i32,
+    gm_out: Av1Mv&,
+) -> Av1Mv {
     if ref_i <= 0 || hdr.gmv[ref_i - 1].wm_type == AV1_WM_IDENTITY {
-        return av1_mv_zero(), av1_mv_invalid();
+        gm_out = av1_mv_invalid();
+        return av1_mv_zero();
     }
     let tg = av1_get_gmv_2d(hdr.gmv[ref_i - 1], bx4, by4, bw4, bh4, hdr);
-    let gm = if hdr.gmv[ref_i - 1].wm_type > AV1_WM_TRANSLATION { tg } else { av1_mv_invalid() };
-    return tg, gm;
+    gm_out = if hdr.gmv[ref_i - 1].wm_type > AV1_WM_TRANSLATION { tg } else { av1_mv_invalid() };
+    return tg;
 }
 
 fn av1_scan_nearest_cands(
@@ -854,8 +872,10 @@ fn av1_refmvs_find(
     let bh4 = AV1_BLOCK_DIMS[bs * 4 + 1] as! i32;
     let w4 = imin(imin(bw4, 16), rt.tile_col_end - bx4);
     let h4 = imin(imin(bh4, 16), rt.tile_row_end - by4);
-    let tgmv0, gmv0 = av1_resolve_gmv_one(hdr, ref0, bx4, by4, bw4, bh4);
-    let tgmv1, gmv1 = av1_resolve_gmv_one(hdr, ref1, bx4, by4, bw4, bh4);
+    var gmv0 = Av1Mv {};
+    var gmv1 = Av1Mv {};
+    let tgmv0 = av1_resolve_gmv_one(hdr, ref0, bx4, by4, bw4, bh4, gmv0);
+    let tgmv1 = av1_resolve_gmv_one(hdr, ref1, bx4, by4, bw4, bh4, gmv1);
     cnt = 0;
     var have_newmv: i32 = 0; var have_col_mvs: i32 = 0; var have_row_mvs: i32 = 0;
     var max_rows:   i32 = 0; var max_cols: i32 = 0; var n_rows: i32 = -1; var n_cols: i32 = -1;
@@ -866,7 +886,9 @@ fn av1_refmvs_find(
     for n in 0..nearest_cnt { mvstack[n].weight += 640; }
     let gmv_ctx = av1_find_temporal_cands(rf, rt, mvstack, cnt, ref0, ref1, bx4, by4, bw4, bh4, w4, h4, tgmv0, hdr.use_ref_frame_mvs);
     av1_find_secondary_cands(rf, rt, mvstack, cnt, ref0, ref1, gmv0, gmv1, bx4, by4, bw4, bh4, w4, h4, top_off, max_rows, max_cols, n_rows, n_cols, have_row_mvs, have_col_mvs);
-    let refmv_ctx, newmv_ctx = av1_compute_mv_ctx(nearest_match, have_col_mvs + have_row_mvs, have_newmv);
+    let mv_ctx = av1_compute_mv_ctx(nearest_match, have_col_mvs + have_row_mvs, have_newmv);
+    let refmv_ctx = mv_ctx >> 8;
+    let newmv_ctx = mv_ctx & 0xff;
     av1_sort_mvstack(mvstack, 0, nearest_cnt);
     av1_sort_mvstack(mvstack, nearest_cnt, cnt);
     av1_fill_extended_cands(rf, rt, mvstack, cnt, ref0, ref1, tgmv0, tgmv1, bx4, by4, w4, h4, top_off, n_rows >= 0, n_cols >= 0);
@@ -917,7 +939,6 @@ fn av1_refmvs_save_tmvs(rf: Av1RefMvFrame&, rt: const Av1RefMvTile&, col_start8:
     let col_end8 = imin(col_end8_in, rf.iw8);
     let stride = rf.rp_stride;
     let base = rf.cur_rp_slot * rf.rp_frame_len;
-    let zero = Av1TempMvBlock { mv: av1_mv_zero(), ref_idx: 0 };
     for y in row_start8..row_end8 {
         let b_off = rt.r_off[6 + (y & 15) * 2];
         let rp_off = base + y * stride;
@@ -925,29 +946,32 @@ fn av1_refmvs_save_tmvs(rf: Av1RefMvFrame&, rt: const Av1RefMvTile&, col_start8:
         while x < col_end8 {
             let cb = rf.r[b_off + (x * 2 + 1)];
             let bw8 = ((AV1_BLOCK_DIMS[(cb.bs as! i32) * 4] as! i32) + 1) >> 1;
-            var tmv = zero;
+            var tmv_mv:  u32 = 0;
+            var tmv_ref: u8  = 0;
             let r1 = cb.ref1 as! i32;
             let r0 = cb.ref0 as! i32;
             if r1 > 0 && rf.mfmv_sign[r1 - 1] != 0 && (iabs(cb.mv1.y) | iabs(cb.mv1.x)) < 4096 {
-                tmv = Av1TempMvBlock { mv: cb.mv1, ref_idx: r1 as! u8 };
+                tmv_mv = av1_pack_mv_u32(cb.mv1);
+                tmv_ref = r1 as! u8;
             } else if r0 > 0 && rf.mfmv_sign[r0 - 1] != 0 && (iabs(cb.mv0.y) | iabs(cb.mv0.x)) < 4096 {
-                tmv = Av1TempMvBlock { mv: cb.mv0, ref_idx: r0 as! u8 };
+                tmv_mv = av1_pack_mv_u32(cb.mv0);
+                tmv_ref = r0 as! u8;
             }
             for _ in 0..bw8 {
-                rf.rp_pool[rp_off + x] = tmv;
+                rf.rp_pool_mv[rp_off + x] = tmv_mv;
+                rf.rp_pool_ref[rp_off + x] = tmv_ref;
                 x += 1;
             }
         }
     }
 }
 
-fn av1_skip_tmvs_run(rf: const Av1RefMvFrame&, r_row: i64, x_in: i32, col_end8i: i32, b_ref: i32, b_mv: Av1Mv) -> i32 {
+fn av1_skip_tmvs_run(rf: const Av1RefMvFrame&, r_row: i64, x_in: i32, col_end8i: i32, b_ref: u8, b_mv: u32) -> i32 {
     var x = x_in;
     while x < col_end8i {
         x += 1;
         if x >= col_end8i { break; }
-        let nxt = rf.rp_pool[r_row + x];
-        if nxt.ref_idx != b_ref || !av1_mv_eq(nxt.mv, b_mv) { break; }
+        if rf.rp_pool_ref[r_row + x] != b_ref || rf.rp_pool_mv[r_row + x] != b_mv { break; }
     }
     return x;
 }
@@ -970,12 +994,13 @@ fn av1_load_tmvs_run(
     col_start8: i32,
     col_end8:   i32,
     col_end8i:  i32,
-    b_ref:      i32,
+    b_ref:      u8,
+    b_mv_u32:   u32,
     b_mv:       Av1Mv,
     ref2ref:    i32,
 ) -> i32 {
     if pos_y < y_start || pos_y >= y_end {
-        return av1_skip_tmvs_run(rf, r_row, x_in, col_end8i, b_ref, b_mv);
+        return av1_skip_tmvs_run(rf, r_row, x_in, col_end8i, b_ref, b_mv_u32);
     }
     var x = x_in;
     var px = pos_x_in;
@@ -984,8 +1009,7 @@ fn av1_load_tmvs_run(
         av1_write_tmvs_cell(rf, pos, x, px, col_start8, col_end8, b_mv, ref2ref);
         x += 1;
         if x >= col_end8i { break; }
-        let nxt = rf.rp_pool[r_row + x];
-        if nxt.ref_idx != b_ref || !av1_mv_eq(nxt.mv, b_mv) { break; }
+        if rf.rp_pool_ref[r_row + x] != b_ref || rf.rp_pool_mv[r_row + x] != b_mv_u32 { break; }
         px += 1;
     }
     return x;
@@ -1010,14 +1034,16 @@ fn av1_load_tmvs_row(
     let r_row = ref_base + y * rf.rp_stride;
     var x: i32 = imax(col_start8 - 8, 0);
     while x < col_end8i {
-        let rb = rf.rp_pool[r_row + x];
-        let b_ref = rb.ref_idx as! i32;
+        let b_ref_u8 = rf.rp_pool_ref[r_row + x];
+        let b_ref = b_ref_u8 as! i32;
         let r2r = if b_ref > 0 { rf.mfmv_ref2ref[n * 7 + (b_ref - 1)] as! i32 } else { 0 };
         if b_ref == 0 || r2r == 0 { x += 1; continue; }
-        let omv = av1_mv_projection(rb.mv, ref2cur, r2r);
+        let b_mv_u32 = rf.rp_pool_mv[r_row + x];
+        let rb_mv = av1_unpack_mv_u32(b_mv_u32);
+        let omv = av1_mv_projection(rb_mv, ref2cur, r2r);
         let px = x + av1_apply_sign_i32(iabs(omv.x) >> 6, omv.x ^ ref_sign);
         let py = y + av1_apply_sign_i32(iabs(omv.y) >> 6, omv.y ^ ref_sign);
-        x = av1_load_tmvs_run(rf, r_row, x, px, py, y0, y1, col_start8, col_end8, col_end8i, b_ref, rb.mv, r2r);
+        x = av1_load_tmvs_run(rf, r_row, x, px, py, y0, y1, col_start8, col_end8, col_end8i, b_ref_u8, b_mv_u32, rb_mv, r2r);
     }
 }
 
@@ -1158,8 +1184,10 @@ fn av1_refmvs_init_frame(
     let frame_len = rp_stride * rf.ih8;
     if frame_len > rf.rp_frame_len {
         rf.rp_frame_len = frame_len;
-        rf.rp_pool.resize(0);
-        rf.rp_pool.resize(9 * frame_len, Av1TempMvBlock { mv: av1_mv_zero(), ref_idx: 0 });
+        rf.rp_pool_mv.resize(0);
+        rf.rp_pool_mv.resize(9 * frame_len, 0);
+        rf.rp_pool_ref.resize(0);
+        rf.rp_pool_ref.resize(9 * frame_len, 0);
     }
     av1_refmvs_setup_mfmv(rf, seq, hdr, refs, ref_has_tmv);
 }

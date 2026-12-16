@@ -71,7 +71,9 @@ fn h264_cabac_b_read_one_list_mv(
     dst_grid: H264Mv[:],
     out_mv:   H264Mv&,
 ) -> bool {
-    let mvd_x, mvd_y = h264_cabac_read_part_mvd(c, ctx, rbsp, gx, gy, bw, bh, ref_i > 0, slice_id, is_l1);
+    var mvd_x: i32 = 0;
+    var mvd_y: i32 = 0;
+    h264_cabac_read_part_mvd(c, ctx, rbsp, gx, gy, bw, bh, ref_i > 0, slice_id, is_l1, mvd_x, mvd_y);
     if c.overread { return false; }
 
     let list_len = if is_l1 { dpb.l1_len } else { dpb.l0_len };

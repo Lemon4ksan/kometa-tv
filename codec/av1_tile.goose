@@ -1341,7 +1341,7 @@ fn av1_decode_single_inter(
     av1_decode_inter_ii_and_mm(w, ts, rf, seq, hdr, src, b, a_ctx, bs, bx4, by4, bw4, bh4, w4, h4, intra_ef, have_t, have_l, has_subpel);
 }
 
-fn av1_read_inter_filter(
+inline fn av1_read_inter_filter(
     ts:         Av1TileState&,
     seq:        const Av1SequenceHeader&,
     hdr:        const Av1FrameHeader&,
@@ -1352,18 +1352,18 @@ fn av1_read_inter_filter(
     bx4:        i32,
     by4:        i32,
     has_subpel: bool,
-) -> i32, i32 {
+) -> i32 {
     if hdr.subpel_filter_mode != AV1_FILTER_SWITCHABLE {
-        return hdr.subpel_filter_mode, hdr.subpel_filter_mode;
+        return (hdr.subpel_filter_mode << 8) | hdr.subpel_filter_mode;
     }
-    if !has_subpel { return AV1_FILTER_8TAP_REGULAR, AV1_FILTER_8TAP_REGULAR; }
+    if !has_subpel { return (AV1_FILTER_8TAP_REGULAR << 8) | AV1_FILTER_8TAP_REGULAR; }
     let comp: i32 = if b.comp_type != AV1_COMP_INTER_NONE { 1 } else { 0 };
     let c1 = av1_ctx_filter(a_ctx, l_ctx, comp, 0, b.ref_i[0], by4, bx4);
     let f0 = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_filter[c1 * 4..], 2);
-    if !seq.dual_filter { return f0, f0; }
+    if !seq.dual_filter { return (f0 << 8) | f0; }
     let c2 = av1_ctx_filter(a_ctx, l_ctx, comp, 1, b.ref_i[0], by4, bx4);
     let f1 = av1_msac_decode_symbol_adapt(ts.msac, src, ts.cdf.m_filter[(8 + c2) * 4..], 2);
-    return f0, f1;
+    return (f1 << 8) | f0;
 }
 
 fn av1_update_inter_side(
@@ -1488,7 +1488,9 @@ fn av1_decode_inter_block(
     } else {
         av1_decode_single_inter(w, ts, rf, seq, hdr, src, b, w.a_ctx[a_idx], bs, bx4, by4, bw4, bh4, w4, h4, intra_ef, have_t, have_l, has_subpel);
     }
-    let f0, f1 = av1_read_inter_filter(ts, seq, hdr, src, b, w.a_ctx[a_idx], w.l_ctx, bx4, by4, has_subpel);
+    let pf = av1_read_inter_filter(ts, seq, hdr, src, b, w.a_ctx[a_idx], w.l_ctx, bx4, by4, has_subpel);
+    let f0 = pf & 0xff;
+    let f1 = pf >> 8;
     b.filter2d = AV1_FILTER_2D[f1 * 4 + f0];
     av1_read_vartx_tree(w, ts, hdr, src, b, a_idx, bs, bx4, by4);
     av1_recon_b_inter(w, ts, rf, wm, hdr, refs, src, b, w.a_ctx[a_idx], bs);
@@ -1719,11 +1721,6 @@ fn av1_decode_sb_t(
     return av1_decode_sb_t_split_second(w, ts, rf, wm, seq, hdr, refs, src, a_idx, lf_idx, bl, bp, b0, b1, hsz, 0, 0, hsz, node.v0, node.h0);
 }
 
-fn av1_hv4_setup(node: const Av1EdgeNode&, is_h: bool, step: i32) -> i32, i32, i32, i32, i32, i32 {
-    if is_h { return 0, step, node.h0, node.h4, AV1_EDGE_ALL_BL, node.h1; }
-    return step, 0, node.v0, node.v4, AV1_EDGE_ALL_TR, node.v1;
-}
-
 fn av1_hv4_in_bounds(w: const Av1TileWork&, is_h: bool) -> bool {
     if is_h { return w.by < w.bh; }
     return w.bx < w.bw;
@@ -1748,8 +1745,9 @@ fn av1_decode_sb_hv4(
     let b0: i32 = AV1_BLOCK_SIZES[bl * 20 + bp * 2];
     let step = hsz >> 1;
     let is_h = bp == AV1_PARTITION_H4;
-    let dx, dy, ef0, ef1, ef2, ef3 = av1_hv4_setup(node, is_h, step);
-    let efs: i32[4] = [ef0, ef1, ef2, ef3];
+    let dx = if is_h { 0 } else { step };
+    let dy = if is_h { step } else { 0 };
+    let efs: i32[4] = if is_h { [node.h0, node.h4, AV1_EDGE_ALL_BL, node.h1] } else { [node.v0, node.v4, AV1_EDGE_ALL_TR, node.v1] };
     for i in 4 {
         if i == 3 && !av1_hv4_in_bounds(w, is_h) { break; }
         if av1_decode_b(w, ts, rf, wm, seq, hdr, refs, src, a_idx, lf_idx, bl, b0, bp, efs[i]) {

@@ -146,11 +146,12 @@ Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 
 
 Prerequisites: Goose `v2026.5+`, `goose-lit`, a C compiler (`gcc` or `clang`; Windows tests/builds use `tools/gcc_noavx.cmd`), optional `just`, `ruff` (Python linting), and `ffmpeg` (for `tools/diff_oracle.py`).
 
-Set up `vendor/` (`goose-etch`, `goose-raven`, `kometa-fm`) via sibling NTFS junctions / POSIX symlinks or shallow clones:
+`kometa` (`github.com/Lemon4ksan/kometa-fm@v0.1.0`) and `etch` (`github.com/Lemon4ksan/goose-etch@v0.1.0`) are Goose package dependencies fetched automatically into `~/.goose/pkg/` (or explicitly via `goose fetch app/main.goose`). Set up `vendor/` (`vendor/goose-raven`, plus `vendor/kometa-fm` for the `../vendor/kometa-fm/audio` subpath imported by `app/main.goose`) via sibling NTFS junctions / POSIX symlinks or shallow clones:
 
 ```bash
 python tools/setup_vendor.py        # or: just vendor
 python tools/setup_vendor.py --check
+goose fetch app/main.goose
 ```
 
 Common tasks:

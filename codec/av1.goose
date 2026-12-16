@@ -678,12 +678,14 @@ fn av1_dec_cdef_active(seq: const Av1SequenceHeader&, hdr: const Av1FrameHeader&
 
 fn av1_dec_copy_plane_rows(dst: u8[:], src: const u8[:], stride: i64, rows: i64) {
     let n = rows * stride;
-    for i in 0..n { dst[i] = src[i]; }
+    guard n > 0 && n <= dst.len && n <= src.len else { return; }
+    simd_copy_u8(dst[0..n], src[0..n]);
 }
 
 fn av1_dec_copy_plane_rows_u16(dst: u16[:], src: const u16[:], stride: i64, rows: i64) {
     let n = rows * stride;
-    for i in 0..n { dst[i] = src[i]; }
+    guard n > 0 && n <= dst.len && n <= src.len else { return; }
+    simd_copy_u16(dst[0..n], src[0..n]);
 }
 
 fn av1_dec_snapshot_slots(w: Av1TileWork&, slot: i64, dst_y: u8[:], dst_u: u8[:], dst_v: u8[:], h: i64, ch: i64) {
@@ -1115,7 +1117,8 @@ fn av1_dec_refresh_dpb(dec: Av1Decoder&, w: const Av1TileWork&, rf: Av1RefMvFram
         if save_tmv {
             let src_base = 8 * tmvs;
             let dst_base = i * tmvs;
-            for k in 0..tmvs { rf.rp_pool[dst_base + k] = rf.rp_pool[src_base + k]; }
+            simd_copy_u8(rf.rp_pool_ref[dst_base..(dst_base + tmvs)], rf.rp_pool_ref[src_base..(src_base + tmvs)]);
+            rf.rp_pool_mv[dst_base..(dst_base + tmvs)].move_from(rf.rp_pool_mv[src_base..(src_base + tmvs)]);
         }
         dec.dpb_has_tmv[i] = save_tmv;
     }

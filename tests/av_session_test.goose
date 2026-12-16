@@ -9,7 +9,7 @@ import std;
 import os;
 import av from "../av";
 import kometa_tv from "..";
-import kometa from "../vendor/kometa-fm";
+import kometa from "github.com/Lemon4ksan/kometa-fm@v0.1.0";
 import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
 
 var g_pcm:         f32[34560]                   = [0.0; 34560];
