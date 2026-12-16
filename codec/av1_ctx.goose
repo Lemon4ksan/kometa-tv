@@ -306,8 +306,8 @@ fn av1_ctx_jnt_comp(
     by4:     i32,
     bx4:     i32,
 ) -> i64 {
-    let d0 = iabs(av1_get_poc_diff(oh_bits, r0poc, poc));
-    let d1 = iabs(av1_get_poc_diff(oh_bits, poc, r1poc));
+    let d0 = av1_iabs(av1_get_poc_diff(oh_bits, r0poc, poc));
+    let d1 = av1_iabs(av1_get_poc_diff(oh_bits, poc, r1poc));
     let off = if d0 == d1 { 3 } else { 0 };
     let ac = if a.comp_type[bx4] >= (AV1_COMP_INTER_AVG as! u8) || a.ref_i[bx4] == 6 { 1 } else { 0 };
     let lc = if l.comp_type[by4] >= (AV1_COMP_INTER_AVG as! u8) || l.ref_i[by4] == 6 { 1 } else { 0 };
@@ -317,7 +317,7 @@ fn av1_ctx_jnt_comp(
 fn av1_ctx_mask_comp(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32) -> i64 {
     let ac: i32 = if a.comp_type[bx4] >= (AV1_COMP_INTER_SEG as! u8) { 1 } else if a.ref_i[bx4] == 6 { 3 } else { 0 };
     let lc: i32 = if l.comp_type[by4] >= (AV1_COMP_INTER_SEG as! u8) { 1 } else if l.ref_i[by4] == 6 { 3 } else { 0 };
-    return imin(ac + lc, 5);
+    return av1_imin(ac + lc, 5);
 }
 
 fn av1_count_ref_in(r: i8, lo0: i8, hi0: i8, lo1: i8, hi1: i8, c0: i32&, c1: i32&) {
@@ -375,7 +375,7 @@ fn av1_get_prev_segid(by4: i32, bx4: i32, w4: i32, h4: i32, segmap: const u8[:],
     var seg_id:  i32 = 8;
     var row_off: i64 = by4 * stride + bx4;
     for _ in h4 {
-        for x in w4 { seg_id = imin(seg_id, segmap[row_off + x]); }
+        for x in w4 { seg_id = av1_imin(seg_id, segmap[row_off + x]); }
         if seg_id == 0 { break; }
         row_off += stride;
     }
@@ -447,7 +447,7 @@ fn av1_ctx_skip(
     var ll: i32 = 0;
     for i in tw4 { la |= a[a_off + i]; }
     for j in th4 { ll |= l[l_off + j]; }
-    return AV1_SKIP_CTX[imin(la & 0x3f, 4) * 5 + imin(ll & 0x3f, 4)];
+    return AV1_SKIP_CTX[av1_imin(la & 0x3f, 4) * 5 + av1_imin(ll & 0x3f, 4)];
 }
 
 inline fn av1_ctx_dc_sign(tx: i32, a: const u8[:], a_off: i64, l: const u8[:], l_off: i64) -> i64 {
@@ -482,12 +482,12 @@ fn av1_init_quant_tables_bd(hdr: const Av1FrameHeader&, qidx: i32, bd: i32, dq: 
     let tbl:   const u16[:] = if bd == 10 { AV1_DQ_TBL_10[..] } else { AV1_DQ_TBL_8[..] };
     let n_seg: i64          = if hdr.seg.enabled { 8 } else { 1 };
     for i in n_seg {
-        let yac = if hdr.seg.enabled { iclip(qidx + hdr.seg.seg_data.d[i].delta_q, 0, 255) } else { qidx };
-        let ydc = iclip(yac + hdr.quant.ydc_delta, 0, 255);
-        let udc = iclip(yac + hdr.quant.udc_delta, 0, 255);
-        let uac = iclip(yac + hdr.quant.uac_delta, 0, 255);
-        let vdc = iclip(yac + hdr.quant.vdc_delta, 0, 255);
-        let vac = iclip(yac + hdr.quant.vac_delta, 0, 255);
+        let yac = if hdr.seg.enabled { av1_iclip(qidx + hdr.seg.seg_data.d[i].delta_q, 0, 255) } else { qidx };
+        let ydc = av1_iclip(yac + hdr.quant.ydc_delta, 0, 255);
+        let udc = av1_iclip(yac + hdr.quant.udc_delta, 0, 255);
+        let uac = av1_iclip(yac + hdr.quant.uac_delta, 0, 255);
+        let vdc = av1_iclip(yac + hdr.quant.vdc_delta, 0, 255);
+        let vac = av1_iclip(yac + hdr.quant.vac_delta, 0, 255);
         dq[i * 6 + 0] = tbl[ydc * 2];
         dq[i * 6 + 1] = tbl[yac * 2 + 1];
         dq[i * 6 + 2] = tbl[udc * 2];

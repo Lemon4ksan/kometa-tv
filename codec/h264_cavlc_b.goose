@@ -152,18 +152,18 @@ fn h264_cavlc_decode_b_16_or_split(
         return false;
     }
 
+    var parts: H264McPart[2] = [H264McPart {}; 2];
     for p in n_parts {
+        guard p < 2 else { return false; }
         var gx:  i64 = 0;
         var gy:  i64 = 0;
         var tag: i32 = 0;
         h264_b_part_coords_out(mb_x, mb_y, bw, bh, p, gx, gy, tag);
         let u0 = (masks[p] & 1) != 0;
         let u1 = (masks[p] & 2) != 0;
-        if !h264_apply_mv_pair_rect(ctx, dpb, pps, sh, cur_poc, gx, gy, bw, bh, mv0[p], u0, mv1[p], u1, mv_l1, true) {
-            return false;
-        }
+        parts[p] = H264McPart { gx: gx, gy: gy, bw: bw, bh: bh, mv0: mv0[p], mv1: mv1[p], use0: u0, use1: u1 };
     }
-    return true;
+    return h264_apply_mv_batch(ctx, dpb, pps, sh, cur_poc, parts[..], n_parts, mv_l1, true);
 }
 
 fn h264_cavlc_b_read_sub_types(
@@ -320,12 +320,15 @@ fn h264_cavlc_decode_b_8x8(
         return false;
     }
 
+    var parts:   H264McPart[16] = [H264McPart {}; 16];
+    var n_parts: i64            = 0;
     for sb in 4 {
-        if !h264_cabac_b_render_sub(ctx, dpb, pps, sh, cur_poc, mb_x, mb_y, sb, sub_types[sb], mv0[..], mv1[..], mv_l1) {
+        if !h264_cabac_b_collect_sub(mb_x, mb_y, sb, sub_types[sb], mv0[..], mv1[..], parts[..], n_parts) {
             return false;
         }
     }
-    return true;
+    if n_parts == 0 { return true; }
+    return h264_apply_mv_batch(ctx, dpb, pps, sh, cur_poc, parts[..], n_parts, mv_l1, true);
 }
 
 fn h264_cavlc_b_set_mb_flags(ctx: H264FrameCtx&, mb_idx: i64, slice_id: i32, is_skip: bool) -> bool {

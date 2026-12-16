@@ -96,7 +96,7 @@ fn av1_last_col_lut_init(lut: Av1LastColLut&) {
         for n in cnt {
             let rc:  i64 = av1_scan_pos(tx as! i32, n);
             let rcx: i32 = (rc & mask) as! i32;
-            max_col = imax(max_col, rcx);
+            max_col = av1_imax(max_col, rcx);
             let pos = lut_off + n;
             if pos >= 0 && pos < 3344 {
                 lut.data[pos] = max_col as! u8;
@@ -107,7 +107,7 @@ fn av1_last_col_lut_init(lut: Av1LastColLut&) {
 
 fn av1_last_nonzero_col(lut: const Av1LastColLut&, tx: i32, eob: i32, row_1d: i32, col_1d: i32, lw: i32, sh: i32) -> i32 {
     if col_1d == AV1_TX1D_IDENTITY && row_1d != AV1_TX1D_IDENTITY {
-        return imin(sh - 1, eob);
+        return av1_imin(sh - 1, eob);
     }
     if row_1d == AV1_TX1D_IDENTITY && col_1d != AV1_TX1D_IDENTITY {
         return eob >> (lw + 2);
@@ -117,12 +117,12 @@ fn av1_last_nonzero_col(lut: const Av1LastColLut&, tx: i32, eob: i32, row_1d: i3
 }
 
 fn clamp_bd(v: i32, max_px: i32) -> u16 {
-    return iclip(v, 0, max_px) as! u16;
+    return av1_iclip(v, 0, max_px) as! u16;
 }
 
 fn av1_max_px(bd: i32) -> i32 {
     let one: i32 = 1;
-    return (one << (iclip(bd, 1, 16) as! u32)) - 1;
+    return (one << (av1_iclip(bd, 1, 16) as! u32)) - 1;
 }
 
 fn av1_wht4x4_core(coeff: i32[:], tmp: i32[:]) {
@@ -231,7 +231,7 @@ fn av1_inv_txfm_2d_core(
     for i in sw * sh { coeff[i] = 0; }
     let rnd: i32 = (1 << shift) >> 1;
     for i in w * sh {
-        tmp[i] = iclip((tmp[i] + rnd) >> shift, col_mn, col_mx);
+        tmp[i] = av1_iclip((tmp[i] + rnd) >> shift, col_mn, col_mx);
     }
     for x in w {
         av1_apply_1d_tx(tmp, x, w, lh, c1d, col_mn, col_mx);
@@ -325,12 +325,12 @@ fn av1_inv_txfm_add_u16(
         return;
     }
     let one:    i32 = 1;
-    let b:      i32 = iclip(bd, 1, 16);
+    let b:      i32 = av1_iclip(bd, 1, 16);
     let row_sh: u32 = (b + 7) as! u32;
     let row_r:  i32 = one << row_sh;
     let row_mn: i32 = -row_r;
     let row_mx: i32 = row_r - 1;
-    let col_sh: u32 = imax(15, b + 5) as! u32;
+    let col_sh: u32 = av1_imax(15, b + 5) as! u32;
     let col_r:  i32 = one << col_sh;
     let col_mn: i32 = -col_r;
     let col_mx: i32 = col_r - 1;

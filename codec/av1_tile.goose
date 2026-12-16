@@ -42,8 +42,8 @@ fn av1_read_mv_residual(ts: Av1TileState&, src: const u8[:], mv: Av1Mv&, use_fp:
     var dx: i32 = 0;
     if (j & AV1_MV_JOINT_V) != 0 { dy = av1_read_mv_component(ts, src, 0, use_fp, use_hp); }
     if (j & AV1_MV_JOINT_H) != 0 { dx = av1_read_mv_component(ts, src, 1, use_fp, use_hp); }
-    mv.y = iclip(mv.y + dy, -32768, 32767) as! i16;
-    mv.x = iclip(mv.x + dx, -32768, 32767) as! i16;
+    mv.y = av1_iclip(mv.y + dy, -32768, 32767) as! i16;
+    mv.x = av1_iclip(mv.x + dx, -32768, 32767) as! i16;
 }
 
 fn av1_findoddzero(buf: const u8[:], off: i64, cnt: i32) -> bool {
@@ -65,7 +65,7 @@ fn av1_splat_intrabc_mv(w: const Av1TileWork&, rf: Av1RefMvFrame&, bs: i32, b: c
 }
 
 fn av1_splat_oneref_mv(w: const Av1TileWork&, rf: Av1RefMvFrame&, bs: i32, b: const Av1Block&, bw4: i32, bh4: i32) {
-    let mf = (if b.inter_mode == AV1_GLOBALMV && imin(bw4, bh4) >= 2 { 1 } else { 0 }) |
+    let mf = (if b.inter_mode == AV1_GLOBALMV && av1_imin(bw4, bh4) >= 2 { 1 } else { 0 }) |
              (if b.inter_mode == AV1_NEWMV { 2 } else { 0 });
     let rmv = Av1RefMvBlock {
         mv0:  b.mv0, mv1: Av1Mv {},
@@ -263,7 +263,7 @@ fn av1_find_matching_top(
     }
     var m0: u32 = 0;
     var x = aw4;
-    let lim = imin(w4, 32);
+    let lim = av1_imin(w4, 32);
     while x < lim {
         let r2 = rf.r[top_row + w.bx + x];
         if av1_ref_matches(r2, ref_i) {
@@ -303,7 +303,7 @@ fn av1_find_matching_left(
     }
     var m1: u32 = 0;
     var y = lh4;
-    let lim = imin(h4, 32);
+    let lim = av1_imin(h4, 32);
     while y < lim {
         let r2 = rf.r[w.rt.r_off[by_base + y] + w.bx - 1];
         if av1_ref_matches(r2, ref_i) {
@@ -336,7 +336,7 @@ fn av1_find_matching_ref(
 ) {
     var count:  i32  = 0;
     var has_tl: bool = have_t && have_l;
-    var has_tr: bool = imax(bw4, bh4) < 32 && have_t && w.bx + bw4 < ts.col_end && (intra_ef & AV1_EDGE_I444_TR) != 0;
+    var has_tr: bool = av1_imax(bw4, bh4) < 32 && have_t && w.bx + bw4 < ts.col_end && (intra_ef & AV1_EDGE_I444_TR) != 0;
     if have_t && av1_find_matching_top(w, rf, bw4, w4, ref_i, masks, count, has_tl, has_tr) { return; }
     if have_l && av1_find_matching_left(w, rf, bh4, h4, ref_i, masks, count, has_tl) { return; }
     let top_row = w.rt.r_off[(w.by & 31) + 4];
@@ -462,9 +462,9 @@ fn av1_warp_filter_samples(
 ) -> i32 {
     var mvd: i32[8] = [0; 8];
     var ret: i32    = 0;
-    let thresh = 4 * iclip(imax(bw4, bh4), 4, 28);
+    let thresh = 4 * av1_iclip(av1_imax(bw4, bh4), 4, 28);
     for i in 0..np {
-        let d = iabs(out_x[i] - in_x[i] - mv.x) + iabs(out_y[i] - in_y[i] - mv.y);
+        let d = av1_iabs(out_x[i] - in_x[i] - mv.x) + av1_iabs(out_y[i] - in_y[i] - mv.y);
         if d > thresh { mvd[i] = -1; } else { ret += 1; }
     }
     if ret == 0 { return 1; }
@@ -579,7 +579,7 @@ fn av1_read_delta_lf_vals(w: const Av1TileWork&, ts: Av1TileState&, hdr: const A
     let mul_off: i64 = if hdr.delta_lf_multi { 1 } else { 0 };
     for i in 0..n_lfs {
         let dlf = av1_decode_delta_sym(ts, src, ts.cdf.m_delta_lf[(i + mul_off) * 4..], hdr.delta_lf_res_log2);
-        ts.last_dlf[i] = iclip(ts.last_dlf[i] + dlf, -63, 63);
+        ts.last_dlf[i] = av1_iclip(ts.last_dlf[i] + dlf, -63, 63);
     }
     ts.last_dlf_u32 = ((ts.last_dlf[0] & 0xff) as! u32) | (((ts.last_dlf[1] & 0xff) as! u32) << 8) |
                       (((ts.last_dlf[2] & 0xff) as! u32) << 16) | (((ts.last_dlf[3] & 0xff) as! u32) << 24);
@@ -593,7 +593,7 @@ fn av1_read_delta_q_lf(w: const Av1TileWork&, ts: Av1TileState&, seq: const Av1S
     let prev_q = ts.last_qidx;
     let prev_dlf = ts.last_dlf_u32;
     let dq = av1_decode_delta_sym(ts, src, ts.cdf.m_delta_q[..], hdr.delta_q_res_log2);
-    ts.last_qidx = iclip(ts.last_qidx + dq, 1, 255);
+    ts.last_qidx = av1_iclip(ts.last_qidx + dq, 1, 255);
     if hdr.delta_lf_present { av1_read_delta_lf_vals(w, ts, hdr, src); }
     if ts.last_qidx == hdr.quant.yac {
         ts.use_frame_dq = true;
@@ -688,7 +688,7 @@ fn av1_read_intra_pal_uv(w: Av1TileWork&, ts: Av1TileState&, src: const u8[:], b
 }
 
 fn av1_read_filter_intra(ts: Av1TileState&, seq: const Av1SequenceHeader&, src: const u8[:], b: Av1Block&, bs: i32, blw: i32, blh: i32) {
-    if b.y_mode != AV1_DC_PRED || b.pal_sz[0] != 0 || imax(blw, blh) > 3 || !seq.filter_intra { return; }
+    if b.y_mode != AV1_DC_PRED || b.pal_sz[0] != 0 || av1_imax(blw, blh) > 3 || !seq.filter_intra { return; }
     if av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.m_use_filter_intra[(bs - AV1_BS_32x32) * 2..]) != 0 {
         b.y_mode = AV1_FILTER_PRED;
         b.y_angle = av1_msac_decode_symbol_const(ts.msac, src, ts.cdf.m_filter_intra[..], 4);
@@ -716,7 +716,7 @@ fn av1_read_intra_pal(
     let blh: i32 = AV1_BLOCK_DIMS[bs * 4 + 3];
     b.pal_sz[0] = 0;
     b.pal_sz[1] = 0;
-    if hdr.allow_screen_content_tools && imax(bw4, bh4) <= 16 && bw4 + bh4 >= 4 {
+    if hdr.allow_screen_content_tools && av1_imax(bw4, bh4) <= 16 && bw4 + bh4 >= 4 {
         let sz_ctx: i64 = blw + blh - 2;
         av1_read_intra_pal_y(w, ts, src, b, a_ctx, sz_ctx, bx4, by4);
         av1_read_intra_pal_uv(w, ts, src, b, a_ctx, sz_ctx, bx4, by4, has_chroma);
@@ -1169,7 +1169,7 @@ fn av1_decode_comp_block(
     let im1: i32 = AV1_COMP_INTER_MODES[b.inter_mode * 2 + 1];
     b.drl_idx = if b.inter_mode == AV1_NEWMV_NEWMV { av1_decode_drl(ts, src, mvstack[..], 0, nmvs) }
                 else if im0 == AV1_NEARMV || im1 == AV1_NEARMV { av1_decode_drl(ts, src, mvstack[..], 1, nmvs) } else { 0 };
-    has_subpel = imin(bw4, bh4) == 1 || b.inter_mode != AV1_GLOBALMV_GLOBALMV;
+    has_subpel = av1_imin(bw4, bh4) == 1 || b.inter_mode != AV1_GLOBALMV_GLOBALMV;
     av1_assign_comp_mv(w, ts, hdr, src, mvstack[..], bw4, bh4, im0, b.ref_i[0], b.drl_idx, 0, b.mv0, has_subpel);
     av1_assign_comp_mv(w, ts, hdr, src, mvstack[..], bw4, bh4, im1, b.ref_i[1], b.drl_idx, 1, b.mv1, has_subpel);
     av1_decode_comp_type(w, ts, seq, hdr, src, b, a_ctx, bs, bx4, by4);
@@ -1231,7 +1231,7 @@ fn av1_decode_single_mv(
         if seg_forced || av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.m_globalmv_mode[((ctx >> 3) & 1) * 2..]) == 0 {
             b.inter_mode = AV1_GLOBALMV;
             b.mv0 = av1_get_gmv_2d(hdr.gmv[b.ref_i[0]], w.bx, w.by, bw4, bh4, hdr);
-            has_subpel = imin(bw4, bh4) == 1 || hdr.gmv[b.ref_i[0]].wm_type == AV1_WM_TRANSLATION;
+            has_subpel = av1_imin(bw4, bh4) == 1 || hdr.gmv[b.ref_i[0]].wm_type == AV1_WM_TRANSLATION;
             return;
         }
         has_subpel = true;
@@ -1292,7 +1292,7 @@ fn av1_decode_inter_ii_and_mm(
     has_subpel: bool&,
 ) {
     av1_decode_inter_ii(ts, seq, src, b, bs);
-    if !hdr.switchable_motion_mode || b.ii_type != AV1_II_NONE || imin(bw4, bh4) < 2 {
+    if !hdr.switchable_motion_mode || b.ii_type != AV1_II_NONE || av1_imin(bw4, bh4) < 2 {
         b.motion_mode = AV1_MM_TRANSLATION;
         return;
     }
@@ -1433,7 +1433,7 @@ fn av1_read_inter_is_comp(
     if b.skip_mode { return true; }
     let sd = hdr.seg.seg_data.d[b.seg_id];
     let seg_clear = !hdr.seg.enabled || (sd.ref_frame == -1 && !sd.globalmv && !sd.skip);
-    if !seg_clear || !hdr.switchable_comp_refs || imin(bw4, bh4) <= 1 { return false; }
+    if !seg_clear || !hdr.switchable_comp_refs || av1_imin(bw4, bh4) <= 1 { return false; }
     let cctx = av1_ctx_comp(w.a_ctx[a_idx], w.l_ctx, by4, bx4, have_t, have_l);
     let res = av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.m_comp[cctx * 2..]) != 0;
     return res;
@@ -1566,7 +1566,7 @@ fn av1_decode_b_skip_flags(
 ) {
     let sd = hdr.seg.seg_data.d[b.seg_id];
     let seg_clear = !hdr.seg.enabled || (sd.ref_frame == -1 && !sd.globalmv && !sd.skip);
-    if seg_clear && hdr.skip_mode_enabled && imin(bw4, bh4) > 1 {
+    if seg_clear && hdr.skip_mode_enabled && av1_imin(bw4, bh4) > 1 {
         let smctx: i64 = (a_ctx.skip_mode[bx4] as! i64) + w.l_ctx.skip_mode[by4];
         b.skip_mode = av1_msac_decode_bool_adapt(ts.msac, src, ts.cdf.m_skip_mode[smctx * 2..]) != 0;
     }
@@ -1634,8 +1634,8 @@ fn av1_decode_b(
     let by4 = w.by & 31;
     let bw4: i32 = AV1_BLOCK_DIMS[bs * 4];
     let bh4: i32 = AV1_BLOCK_DIMS[bs * 4 + 1];
-    let w4 = imin(bw4, w.bw - w.bx);
-    let h4 = imin(bh4, w.bh - w.by);
+    let w4 = av1_imin(bw4, w.bw - w.bx);
+    let h4 = av1_imin(bh4, w.bh - w.by);
     let have_t = w.by > ts.row_start;
     let have_l = w.bx > ts.col_start;
     let has_chroma = w.has_chroma && (bw4 > w.ss_hor || (w.bx & 1) != 0) && (bh4 > w.ss_ver || (w.by & 1) != 0);
@@ -1984,13 +1984,13 @@ fn av1_read_sb_lr_plane(w: Av1TileWork&, ts: Av1TileState&, hdr: const Av1FrameH
     let ftype = hdr.lr.rest_type[p];
     if hdr.width[0] != hdr.width[1] {
         let rw = (hdr.width[1] + ss_hor) >> (ss_hor as! u32);
-        let n_units = imax(1, (rw + (usz >> 1)) >> (ulog2 as! u32));
+        let n_units = av1_imax(1, (rw + (usz >> 1)) >> (ulog2 as! u32));
         let d = hdr.superres_denom;
         let rnd = usz * 8 - 1;
         let sh: u32 = (ulog2 + 3) as! u32;
         let x0 = (((4 * w.bx * d) >> (ss_hor as! u32)) + rnd) >> sh;
         let x1 = (((4 * (w.bx + w.sb_step) * d) >> (ss_hor as! u32)) + rnd) >> sh;
-        for ux in x0..imin(x1, n_units) {
+        for ux in x0..av1_imin(x1, n_units) {
             let px_x = ux << ((ulog2 + ss_hor) as! u32);
             let sb_idx = (w.by >> 5) * w.sr_sb128w + (px_x >> 7);
             let uidx = ((w.by & 16) >> 3) + ((px_x & 64) >> 6);
@@ -2040,9 +2040,9 @@ fn av1_setup_tile(
     ts.row = tile_row;
     ts.col = tile_col;
     ts.col_start = col_sb_start << w.sb_shift;
-    ts.col_end = imin(col_sb_end << w.sb_shift, w.bw);
+    ts.col_end = av1_imin(col_sb_end << w.sb_shift, w.bw);
     ts.row_start = row_sb_start << w.sb_shift;
-    ts.row_end = imin(row_sb_end << w.sb_shift, w.bh);
+    ts.row_end = av1_imin(row_sb_end << w.sb_shift, w.bh);
     for p in 3 {
         if ((w.restore_planes >> (p as! u32)) & 1) == 0 { continue; }
         ts.lr_ref[p] = Av1LrUnit {

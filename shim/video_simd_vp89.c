@@ -7,6 +7,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sched.h>
+#endif
+
 static inline int32_t ktv_iclip(int32_t v, int32_t lo, int32_t hi) {
     if (v < lo) return lo;
     if (v > hi) return hi;
@@ -5169,6 +5178,7 @@ typedef struct {
     int64_t tile_src_len;
     int64_t tile_starts[64];
     int64_t tile_ends[64];
+    int32_t tile_order[64];
     int32_t tile_cols;
     volatile int32_t next_tile;
 } ktv_vp9_mt_ctx;
@@ -6219,7 +6229,19 @@ void ktv_vp9_mt_lf_worker_run(int64_t id) {
         for (int64_t c = 0; c < sb_cols; c++) {
             if (r > 0) {
                 int32_t need = (c + 1 < sb_cols) ? (int32_t)(c + 2) : (int32_t)sb_cols;
-                while (__atomic_load_n(&ctx->lf_done[r - 1], __ATOMIC_ACQUIRE) < need) {}
+                for (int32_t spin = 0; __atomic_load_n(&ctx->lf_done[r - 1], __ATOMIC_ACQUIRE) < need; spin++) {
+                    if (spin < 64) {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+                        __builtin_ia32_pause();
+#endif
+                    } else {
+#if defined(_WIN32)
+                        SwitchToThread();
+#else
+                        sched_yield();
+#endif
+                    }
+                }
             }
             if (ok_row) {
                 const uint64_t *m = ctx->lf_masks + ((int64_t)r * sb_cols + c) * 18;
@@ -7258,6 +7280,16 @@ void ktv_vp9_mt_set_tiles(
     for (int32_t i = 0; i < tile_cols; i++) {
         c->tile_starts[i] = starts.data[i];
         c->tile_ends[i] = ends.data[i];
+        int32_t ins = i;
+        int64_t sz_i = ends.data[i] - starts.data[i];
+        while (ins > 0) {
+            int32_t prev = c->tile_order[ins - 1];
+            int64_t sz_p = ends.data[prev] - starts.data[prev];
+            if (sz_p >= sz_i) break;
+            c->tile_order[ins] = prev;
+            ins--;
+        }
+        c->tile_order[ins] = i;
     }
     c->tile_cols = tile_cols;
     __atomic_store_n(&c->next_tile, 0, __ATOMIC_RELEASE);
@@ -7266,8 +7298,8 @@ void ktv_vp9_mt_set_tiles(
 int32_t ktv_vp9_mt_claim_tile(int64_t id) {
     if (id < 0 || id >= KTV_VP9_MT_MAX_CTX || !g_vp9_mt_ctxs[id].in_use) return -1;
     ktv_vp9_mt_ctx *c = &g_vp9_mt_ctxs[id];
-    int32_t tc = __atomic_fetch_add(&c->next_tile, 1, __ATOMIC_ACQ_REL);
-    return (tc >= 0 && tc < c->tile_cols) ? tc : -1;
+    int32_t idx = __atomic_fetch_add(&c->next_tile, 1, __ATOMIC_ACQ_REL);
+    return (idx >= 0 && idx < c->tile_cols) ? c->tile_order[idx] : -1;
 }
 
 int64_t ktv_vp9_mt_tile_len(int64_t id, int32_t tc) {

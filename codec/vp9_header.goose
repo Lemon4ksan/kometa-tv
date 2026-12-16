@@ -12,7 +12,7 @@ struct Vp9RawBitReader {
 fn vp9_rb_read_bit(rb: Vp9RawBitReader&, src: const u8[:]) -> i32 {
     let p = rb.bit_pos >> 3;
     let q = (7 - (rb.bit_pos & 7)) as! i32;
-    if p < src.len {
+    if p >= 0 && p < src.len {
         let b: i32 = src[p];
         let bit = (b >> q) & 1;
         rb.bit_pos += 1;
@@ -73,6 +73,7 @@ fn vp9_parse_superframe(data: const u8[:], starts: i64[:], sizes: i64[:]) -> i64
     let limit = data.len - index_sz;
     for i in frames {
         var sz: i64 = 0;
+        guard tbl_off >= 0 && tbl_off + mag <= data.len else { return 0; }
         for j in mag {
             let b: i64 = data[tbl_off + j];
             sz = sz | (b << (j * 8));
@@ -237,7 +238,7 @@ fn vp9_reset_past_independence(
     if hdr.frame_type == VP9_KEY_FRAME || hdr.error_resilient_mode || hdr.reset_frame_context == 3 {
         for i in 4 { fctx[i] = fc; }
     } else if hdr.reset_frame_context == 2 {
-        fctx[hdr.frame_context_idx] = fc;
+        fctx[hdr.frame_context_idx & 3] = fc;
     }
     for i in 4 { hdr.ref_frame_sign_bias[i] = 0; }
     hdr.frame_context_idx = 0;
@@ -367,9 +368,12 @@ fn vp9_validate_inter_refs(
     slot_ssy: const i32[:],
 ) -> bool {
     guard hdr.width > 0 && hdr.height > 0 else { return false; }
+    let slen = min(min(slot_w.len, slot_h.len), min(slot_ssx.len, slot_ssy.len));
+    guard slen >= 1 else { return false; }
     var has_valid_ref = false;
     for i in 3 {
         let si: i64 = hdr.ref_frame_idx[i];
+        guard si >= 0 && si < slen else { return false; }
         if slot_ssx[si] != hdr.subsampling_x || slot_ssy[si] != hdr.subsampling_y { return false; }
         if vp9_valid_ref_size(slot_w[si], slot_h[si], hdr.width, hdr.height) { has_valid_ref = true; }
     }
@@ -389,9 +393,9 @@ fn vp9_parse_inter_refs_and_size(
     const FILTER_MAP: i32[4] = [1, 0, 2, 3];
     hdr.refresh_frame_flags = vp9_rb_read_lit(rb, src, 8);
     for i in 3 {
-        let r:   i64 = vp9_rb_read_lit(rb, src, 3);
+        let r:   i64 = vp9_rb_read_lit(rb, src, 3) & 7;
         let idx: i64 = ref_frame_map[r];
-        guard idx >= 0 && idx < slot_w.len else { return false; }
+        guard idx >= 0 && idx < slot_w.len && idx < slot_h.len else { return false; }
         hdr.ref_frame_idx[i] = idx as! i32;
         hdr.ref_frame_sign_bias[VP9_REF_LAST + i] = vp9_rb_read_bit(rb, src);
     }
@@ -399,6 +403,7 @@ fn vp9_parse_inter_refs_and_size(
     for i in 3 {
         if vp9_rb_read_bit(rb, src) != 0 {
             let si: i64 = hdr.ref_frame_idx[i];
+            guard si >= 0 && si < slot_w.len && si < slot_h.len else { return false; }
             hdr.width = slot_w[si];
             hdr.height = slot_h[si];
             found = true;
@@ -413,7 +418,7 @@ fn vp9_parse_inter_refs_and_size(
     hdr.interp_filter = if vp9_rb_read_bit(rb, src) != 0 {
         VP9_FILTER_SWITCHABLE
     } else {
-        FILTER_MAP[vp9_rb_read_lit(rb, src, 2)]
+        FILTER_MAP[vp9_rb_read_lit(rb, src, 2) & 3]
     };
     return !rb.error;
 }
@@ -471,7 +476,7 @@ fn vp9_parse_uncomp_prefix(
     hdr.profile = prof;
     hdr.show_existing_frame = vp9_rb_read_bit(rb, src) != 0;
     if !hdr.show_existing_frame { return true; }
-    let show_id: i64 = ref_frame_map[vp9_rb_read_lit(rb, src, 3)];
+    let show_id: i64 = ref_frame_map[vp9_rb_read_lit(rb, src, 3) & 7];
     guard !rb.error && show_id >= 0 && show_id < slot_w.len && slot_w[show_id] > 0 else { return false; }
     hdr.frame_to_show_idx = show_id as! i32;
     hdr.refresh_frame_flags = 0;
@@ -584,7 +589,7 @@ fn vp9_read_coef_probs_band(fc: Vp9FrameContext&, tx: i64, pl: i64, rf: i64, ban
 }
 
 fn vp9_read_coef_probs_hdr(fc: Vp9FrameContext&, tx_mode: i32, d: Vp8BoolDecoder&, src: const u8[:]) {
-    let max_tx: i64 = VP9_TX_BIGGEST[tx_mode];
+    let max_tx: i64 = VP9_TX_BIGGEST[tx_mode & 7];
     for tx in 0..(max_tx + 1) {
         if d.read_bit(src) != 0 {
             for pl in 2 {

@@ -195,18 +195,18 @@ fn h264_cabac_decode_b_16_or_split(
         return false;
     }
 
+    var parts: H264McPart[2] = [H264McPart {}; 2];
     for p in n_parts {
+        guard p < 2 else { return false; }
         var gx:  i64 = 0;
         var gy:  i64 = 0;
         var tag: i32 = 0;
         h264_b_part_coords_out(mb_x, mb_y, bw, bh, p, gx, gy, tag);
         let u0 = (masks[p] & 1) != 0;
         let u1 = (masks[p] & 2) != 0;
-        if !h264_apply_mv_pair_rect(ctx, dpb, pps, sh, cur_poc, gx, gy, bw, bh, mv0[p], u0, mv1[p], u1, mv_l1, true) {
-            return false;
-        }
+        parts[p] = H264McPart { gx: gx, gy: gy, bw: bw, bh: bh, mv0: mv0[p], mv1: mv1[p], use0: u0, use1: u1 };
     }
-    return true;
+    return h264_apply_mv_batch(ctx, dpb, pps, sh, cur_poc, parts[..], n_parts, mv_l1, true);
 }
 
 checkfree inline fn h264_b_sub_part_xy_out(
@@ -390,19 +390,15 @@ fn h264_cabac_b_init_direct_8x8(
     return true;
 }
 
-fn h264_cabac_b_render_sub(
-    ctx:     H264FrameCtx&,
-    dpb:     const H264Dpb&,
-    pps:     const H264Pps&,
-    sh:      const H264SliceHdr&,
-    cur_poc: i32,
+fn h264_cabac_b_collect_sub(
     mb_x:    i64,
     mb_y:    i64,
     sb:      i64,
     st:      i32,
     mv0:     const H264Mv[:],
     mv1:     const H264Mv[:],
-    mv_l1:   H264Mv[:],
+    parts:   H264McPart[:],
+    n_parts: i64&,
 ) -> bool {
     if st == 0 { return true; }
     var mask:  i32 = 0;
@@ -419,9 +415,13 @@ fn h264_cabac_b_render_sub(
         var gx: i64 = 0;
         var gy: i64 = 0;
         h264_b_sub_part_xy_out(mb_x, mb_y, sb, bw, bh, sp, gx, gy);
-        if !h264_apply_mv_pair_rect(ctx, dpb, pps, sh, cur_poc, gx, gy, bw, bh, mv0[sb * 4 + sp], u0, mv1[sb * 4 + sp], u1, mv_l1, true) {
-            return false;
-        }
+        let np = n_parts;
+        guard np >= 0 && np < parts.len else { return false; }
+        parts[np] = H264McPart {
+            gx:  gx, gy: gy, bw: bw, bh: bh,
+            mv0: mv0[sb * 4 + sp], mv1: mv1[sb * 4 + sp], use0: u0, use1: u1,
+        };
+        n_parts = np + 1;
     }
     return true;
 }
@@ -483,12 +483,15 @@ fn h264_cabac_decode_b_8x8(
         return false;
     }
 
+    var parts:   H264McPart[16] = [H264McPart {}; 16];
+    var n_parts: i64            = 0;
     for sb in 4 {
-        if !h264_cabac_b_render_sub(ctx, dpb, pps, sh, cur_poc, mb_x, mb_y, sb, sub_types[sb], mv0[..], mv1[..], mv_l1) {
+        if !h264_cabac_b_collect_sub(mb_x, mb_y, sb, sub_types[sb], mv0[..], mv1[..], parts[..], n_parts) {
             return false;
         }
     }
-    return true;
+    if n_parts == 0 { return true; }
+    return h264_apply_mv_batch(ctx, dpb, pps, sh, cur_poc, parts[..], n_parts, mv_l1, true);
 }
 
 fn h264_cabac_b_skip_mb(

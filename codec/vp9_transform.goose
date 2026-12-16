@@ -64,16 +64,16 @@ inline fn vp9_clip_pixel_add_u8(pred: u8, trans: i32) -> u8 {
 fn vp9_dct_rot(a: i32, b: i32, ca_idx: i64, cb_idx: i64, bd: i32) -> i32, i32 {
     let a64: i64 = a;
     let b64: i64 = b;
-    let ca:  i64 = VP9_COSPI[ca_idx];
-    let cb:  i64 = VP9_COSPI[cb_idx];
+    let ca:  i64 = VP9_COSPI[ca_idx & 31];
+    let cb:  i64 = VP9_COSPI[cb_idx & 31];
     return vp9_dct_const_round(a64 * ca - b64 * cb, bd), vp9_dct_const_round(a64 * cb + b64 * ca, bd);
 }
 
 fn vp9_dct_rot_inv(a: i32, b: i32, ca_idx: i64, cb_idx: i64, bd: i32) -> i32, i32 {
     let a64: i64 = a;
     let b64: i64 = b;
-    let ca:  i64 = VP9_COSPI[ca_idx];
-    let cb:  i64 = VP9_COSPI[cb_idx];
+    let ca:  i64 = VP9_COSPI[ca_idx & 31];
+    let cb:  i64 = VP9_COSPI[cb_idx & 31];
     return vp9_dct_const_round(-a64 * ca + b64 * cb, bd), vp9_dct_const_round(a64 * cb + b64 * ca, bd);
 }
 
@@ -87,16 +87,16 @@ fn vp9_dct_half_rot(sum_v: i32, diff_v: i32, bd: i32) -> i32, i32 {
 fn vp9_adst_pair(a: i32, b: i32, ca_idx: i64, cb_idx: i64) -> i64, i64 {
     let a64: i64 = a;
     let b64: i64 = b;
-    let ca:  i64 = VP9_COSPI[ca_idx];
-    let cb:  i64 = VP9_COSPI[cb_idx];
+    let ca:  i64 = VP9_COSPI[ca_idx & 31];
+    let cb:  i64 = VP9_COSPI[cb_idx & 31];
     return a64 * ca + b64 * cb, a64 * cb - b64 * ca;
 }
 
 fn vp9_adst_pair_rev(a: i32, b: i32, ca_idx: i64, cb_idx: i64) -> i64, i64 {
     let a64: i64 = a;
     let b64: i64 = b;
-    let ca:  i64 = VP9_COSPI[ca_idx];
-    let cb:  i64 = VP9_COSPI[cb_idx];
+    let ca:  i64 = VP9_COSPI[ca_idx & 31];
+    let cb:  i64 = VP9_COSPI[cb_idx & 31];
     return -a64 * ca + b64 * cb, a64 * cb + b64 * ca;
 }
 
@@ -112,6 +112,7 @@ fn vp9_wht4_1d(x0: i32, x1: i32, x2: i32, x3: i32, bd: i32) -> i32, i32, i32, i3
 }
 
 fn vp9_iwht4x4_add(plane: u16[:], off: i64, stride: i64, inp: const i32[:], eob: i32, bd: i32) {
+    guard inp.len >= 16 && stride >= 4 && off >= 0 && off + 3 * stride + 4 <= plane.len else { return; }
     if eob <= 1 {
         let a0 = vp9_tx_clamp(inp[0], bd) >> 2;
         let e0 = a0 >> 1;
@@ -153,6 +154,7 @@ fn vp9_iwht4x4_add(plane: u16[:], off: i64, stride: i64, inp: const i32[:], eob:
 }
 
 fn vp9_iadst4_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: i32) {
+    guard in_off >= 0 && in_off + 4 <= inp.len && out_off >= 0 && out_off + 4 <= out.len else { return; }
     let x0: i64 = vp9_tx_clamp(inp[in_off], bd);
     let x1: i64 = vp9_tx_clamp(inp[in_off + 1], bd);
     let x2: i64 = vp9_tx_clamp(inp[in_off + 2], bd);
@@ -173,6 +175,7 @@ fn vp9_iadst4_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: 
 }
 
 fn vp9_idct4_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: i32) {
+    guard in_off >= 0 && in_off + 4 <= inp.len && out_off >= 0 && out_off + 4 <= out.len else { return; }
     let i0 = vp9_tx_clamp(inp[in_off], bd);
     let i1 = vp9_tx_clamp(inp[in_off + 1], bd);
     let i2 = vp9_tx_clamp(inp[in_off + 2], bd);
@@ -186,6 +189,7 @@ fn vp9_idct4_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: i
 }
 
 fn vp9_iadst8_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: i32) {
+    guard in_off >= 0 && in_off + 8 <= inp.len && out_off >= 0 && out_off + 8 <= out.len else { return; }
     var x0 = vp9_tx_clamp(inp[in_off + 7], bd);
     var x1 = vp9_tx_clamp(inp[in_off], bd);
     var x2 = vp9_tx_clamp(inp[in_off + 5], bd);
@@ -235,6 +239,7 @@ fn vp9_iadst8_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: 
 }
 
 fn vp9_idct8_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: i32) {
+    guard in_off >= 0 && in_off + 8 <= inp.len && out_off >= 0 && out_off + 8 <= out.len else { return; }
     let a0 = vp9_tx_clamp(inp[in_off], bd);
     let a1 = vp9_tx_clamp(inp[in_off + 2], bd);
     let a2 = vp9_tx_clamp(inp[in_off + 4], bd);
@@ -265,6 +270,7 @@ fn vp9_idct8_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: i
 }
 
 fn vp9_iadst16_stage1(x: i32[:], bd: i32) {
+    guard x.len >= 16 else { return; }
     let s0, s1 = vp9_adst_pair(x[0], x[1], 1, 31);
     let s2, s3 = vp9_adst_pair(x[2], x[3], 5, 27);
     let s4, s5 = vp9_adst_pair(x[4], x[5], 9, 23);
@@ -292,6 +298,7 @@ fn vp9_iadst16_stage1(x: i32[:], bd: i32) {
 }
 
 fn vp9_iadst16_stage2(x: i32[:], bd: i32) {
+    guard x.len >= 16 else { return; }
     for k in 4 {
         let a = x[k];
         let b = x[k + 4];
@@ -313,6 +320,7 @@ fn vp9_iadst16_stage2(x: i32[:], bd: i32) {
 }
 
 fn vp9_iadst16_stage34(x: i32[:], bd: i32) {
+    guard x.len >= 16 else { return; }
     let s4, s5 = vp9_adst_pair(x[4], x[5], 8, 24);
     let s6, s7 = vp9_adst_pair_rev(x[6], x[7], 24, 8);
     let s12, s13 = vp9_adst_pair(x[12], x[13], 8, 24);
@@ -343,6 +351,7 @@ fn vp9_iadst16_stage34(x: i32[:], bd: i32) {
 }
 
 fn vp9_iadst16_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: i32) {
+    guard in_off >= 0 && in_off + 16 <= inp.len && out_off >= 0 && out_off + 16 <= out.len else { return; }
     const PERM: i64[16] = [15, 0, 13, 2, 11, 4, 9, 6, 7, 8, 5, 10, 3, 12, 1, 14];
     var x:  i32[16] = [0; 16];
     var nz: i32     = 0;
@@ -378,6 +387,7 @@ fn vp9_iadst16_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd:
 
 // Runs IDCT-16 stages 2..7 on s1[0..15] using s2[0..15] as scratch, leaving stage 7 result in s1[0..15].
 fn vp9_idct16_core(s1: i32[:], s2: i32[:], bd: i32) {
+    guard s1.len >= 16 && s2.len >= 16 else { return; }
     // Stage 2
     for k in 8 { s2[k] = s1[k]; }
     s2[8], s2[15] = vp9_dct_rot(s1[8], s1[15], 30, 2, bd);
@@ -449,6 +459,7 @@ fn vp9_idct16_core(s1: i32[:], s2: i32[:], bd: i32) {
 }
 
 fn vp9_idct16_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: i32) {
+    guard in_off >= 0 && in_off + 16 <= inp.len && out_off >= 0 && out_off + 16 <= out.len else { return; }
     const EVEN_PERM: i64[16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
     var s1: i32[16] = [0; 16];
     var s2: i32[16] = [0; 16];
@@ -462,6 +473,7 @@ fn vp9_idct16_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: 
 }
 
 fn vp9_idct32_stage1(inp: const i32[:], in_off: i64, s1: i32[:], bd: i32) {
+    guard in_off >= 0 && in_off + 32 <= inp.len && s1.len >= 32 else { return; }
     const EVEN_PERM: i64[16] = [0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30];
     for k in 16 {
         s1[k] = vp9_tx_clamp(inp[in_off + EVEN_PERM[k]], bd);
@@ -477,6 +489,7 @@ fn vp9_idct32_stage1(inp: const i32[:], in_off: i64, s1: i32[:], bd: i32) {
 }
 
 fn vp9_idct32_hi(s1: i32[:], s2: i32[:], bd: i32) {
+    guard s1.len >= 32 && s2.len >= 32 else { return; }
     // Stage 2 high [16..31]
     for k in 4 {
         let b = 16 + k * 4;
@@ -545,6 +558,7 @@ fn vp9_idct32_hi(s1: i32[:], s2: i32[:], bd: i32) {
 }
 
 fn vp9_idct32_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: i32) {
+    guard in_off >= 0 && in_off + 32 <= inp.len && out_off >= 0 && out_off + 32 <= out.len else { return; }
     var s1: i32[32] = [0; 32];
     var s2: i32[32] = [0; 32];
     vp9_idct32_stage1(inp, in_off, s1[..], bd);
@@ -569,12 +583,14 @@ fn vp9_tx_1d(n: i64, is_adst: bool, inp: const i32[:], in_off: i64, out: i32[:],
 }
 
 fn vp9_row_nonzero(inp: const i32[:], off: i64, n: i64) -> bool {
+    guard n >= 0 && off >= 0 && off + n <= inp.len else { return false; }
     var acc: i32 = 0;
     for k in n { acc = acc | inp[off + k]; }
     return acc != 0;
 }
 
 fn vp9_idct_dc_add(plane: u16[:], off: i64, stride: i64, dc: i32, n: i64, shift: i32, bd: i32) {
+    guard n > 0 && stride >= n && off >= 0 && off + (n - 1) * stride + n <= plane.len else { return; }
     let c16:  i64 = VP9_COSPI[16];
     let dc64: i64 = vp9_tx_clamp(dc, bd);
     var out: i64 = vp9_dct_const_round(dc64 * c16, bd);
@@ -600,6 +616,8 @@ fn vp9_txfm_2d_add(
     col_adst:    bool,
     bd:          i32,
 ) {
+    guard (n == 4 || n == 8 || n == 16 || n == 32) && active_rows >= 0 && active_rows <= n else { return; }
+    guard stride >= n && off >= 0 && off + (n - 1) * stride + n <= plane.len && inp.len >= n * n else { return; }
     var out:     i32[1024] = [0; 1024];
     var tmp_in:  i32[32]   = [0; 32];
     var tmp_out: i32[32]   = [0; 32];
@@ -689,6 +707,7 @@ fn vp9_inv_txfm_add_u16(
 }
 
 fn vp9_iwht4x4_add_u8(plane: u8[:], off: i64, stride: i64, inp: const i32[:], eob: i32) {
+    guard inp.len >= 16 && stride >= 4 && off >= 0 && off + 3 * stride + 4 <= plane.len else { return; }
     if eob <= 1 {
         let a0 = vp9_tx_clamp(inp[0], 8) >> 2;
         let e0 = a0 >> 1;
@@ -730,6 +749,7 @@ fn vp9_iwht4x4_add_u8(plane: u8[:], off: i64, stride: i64, inp: const i32[:], eo
 }
 
 fn vp9_idct_dc_add_u8(plane: u8[:], off: i64, stride: i64, dc: i32, n: i64, shift: i32) {
+    guard n > 0 && stride >= n && off >= 0 && off + (n - 1) * stride + n <= plane.len else { return; }
     let c16:  i64 = VP9_COSPI[16];
     let dc64: i64 = vp9_tx_clamp(dc, 8);
     var out: i64 = vp9_dct_const_round(dc64 * c16, 8);
@@ -754,6 +774,8 @@ fn vp9_txfm_2d_add_u8(
     row_adst:    bool,
     col_adst:    bool,
 ) {
+    guard (n == 4 || n == 8 || n == 16 || n == 32) && active_rows >= 0 && active_rows <= n else { return; }
+    guard stride >= n && off >= 0 && off + (n - 1) * stride + n <= plane.len && inp.len >= n * n else { return; }
     var out:     i32[1024] = [0; 1024];
     var tmp_in:  i32[32]   = [0; 32];
     var tmp_out: i32[32]   = [0; 32];

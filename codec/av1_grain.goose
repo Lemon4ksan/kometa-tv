@@ -283,7 +283,7 @@ fn av1_grain_init_scaling(
     guard num64 <= points_val.len && num64 <= points_scale.len else { return; }
     let sh = shift_x as! u32;
     let v0:       i32 = points_val[0];
-    let head_end: i32 = imin(v0 << sh, scaling_size);
+    let head_end: i32 = av1_imin(v0 << sh, scaling_size);
     let head64:   i64 = head_end;
     av1_grain_fill_const_u8(scaling, 0, head64, points_scale[0]);
     let n_segs: i64 = num - 1;
@@ -295,7 +295,7 @@ fn av1_grain_init_scaling(
         av1_grain_init_scaling_seg(scaling, bx, by, ex, ey, shift_x);
     }
     let last_v:     i32 = points_val[num - 1];
-    let tail_start: i32 = imin(last_v << sh, scaling_size);
+    let tail_start: i32 = av1_imin(last_v << sh, scaling_size);
     let tail64:     i64 = tail_start;
     av1_grain_fill_const_u8(scaling, tail64, sz64, points_scale[num - 1]);
     if shift_x > 0 {
@@ -382,7 +382,7 @@ fn av1_grain_ar_y_pixel(
     let cur_idx = y64 * gw64 + x64;
     guard cur_idx >= 0 && cur_idx < buf.len else { return; }
     let cur: i32 = buf[cur_idx];
-    buf[cur_idx] = iclip(cur + av1_round2(sum, ar_shift), g_min, g_max) as! i16;
+    buf[cur_idx] = av1_iclip(cur + av1_round2(sum, ar_shift), g_min, g_max) as! i16;
 }
 
 fn av1_grain_ar_uv_row(
@@ -441,7 +441,7 @@ fn av1_grain_ar_uv_pixel(
     let cur_idx = y64 * gw64 + x64;
     guard cur_idx >= 0 && cur_idx < uv_buf.len else { return; }
     let cur: i32 = uv_buf[cur_idx];
-    uv_buf[cur_idx] = iclip(cur + av1_round2(sum, ar_shift), g_min, g_max) as! i16;
+    uv_buf[cur_idx] = av1_iclip(cur + av1_round2(sum, ar_shift), g_min, g_max) as! i16;
 }
 
 fn av1_grain_generate_y(grain: const Av1FilmGrainParams&, bd: i32, y_buf: i16[:]) {
@@ -536,7 +536,7 @@ fn av1_grain_blend_pair(old_g: i32, cur_g: i32, ss: i32, pos: i32, g_min: i32, g
         w0 = if pos == 0 { 27 } else { 17 };
         w1 = if pos == 0 { 17 } else { 27 };
     }
-    return iclip(av1_round2(old_g * w0 + cur_g * w1, 5), g_min, g_max);
+    return av1_iclip(av1_round2(old_g * w0 + cur_g * w1, 5), g_min, g_max);
 }
 
 fn av1_grain_block_sample(
@@ -651,7 +651,7 @@ inline fn av1_grain_ave_luma(y_data: const u8[:], ctx: const Av1GrainCtx&, ss_x:
     let row_off = lys * ctx.y_stride;
     let y0 = av1_grain_read_px(y_data, row_off + lx0 * ctx.pb, ctx.is_10);
     if ss_x == 0 { return y0; }
-    let lx1 = imin64(lx0 + 1, ctx.w - 1);
+    let lx1 = av1_imin64(lx0 + 1, ctx.w - 1);
     let y1 = av1_grain_read_px(y_data, row_off + lx1 * ctx.pb, ctx.is_10);
     return av1_round2(y0 + y1, 1);
 }
@@ -663,8 +663,8 @@ fn av1_grain_apply_y_block(
     let x0_64: i64 = x0;
     let y0_64: i64 = y0;
     let bs64:  i64 = AV1_GRAIN_BLOCK_SIZE;
-    let bw = imin64(bs64, ctx.w - x0_64) as! i32;
-    let bh = imin64(bs64, ctx.h - y0_64) as! i32;
+    let bw = av1_imin64(bs64, ctx.w - x0_64) as! i32;
+    let bh = av1_imin64(bs64, ctx.h - y0_64) as! i32;
     guard bw > 0 && bh > 0 else { return; }
     let xstart: i32 = if ctx.overlap && has_lft { 2 } else { 0 };
     let ystart: i32 = if ctx.overlap && has_top { 2 } else { 0 };
@@ -677,7 +677,7 @@ fn av1_grain_apply_y_block(
             let orig = av1_grain_read_px(y_data, off, ctx.is_10);
             let sc = av1_grain_scale_at(sc_y, orig);
             let g = av1_grain_block_sample(y_lut, offs, 0, 0, x, y, xstart, ystart, ctx.g_min, ctx.g_max);
-            let out_px = iclip(orig + av1_round2(g * sc, ctx.grain_scale), ctx.min_px, ctx.max_y);
+            let out_px = av1_iclip(orig + av1_round2(g * sc, ctx.grain_scale), ctx.min_px, ctx.max_y);
             av1_grain_write_px(y_data, off, out_px, ctx.is_10);
         }
     }
@@ -692,11 +692,11 @@ fn av1_grain_apply_uv_px(
     let orig = av1_grain_read_px(uv_data, off, ctx.is_10);
     let ave_y = av1_grain_ave_luma(y_data, ctx, ss_x, ss_y, cx, cy);
     let s_idx = if from_luma { ave_y } else {
-        iclip(((orig * mult + ave_y * luma_mult) >> 6) + uv_off_sh, 0, peak)
+        av1_iclip(((orig * mult + ave_y * luma_mult) >> 6) + uv_off_sh, 0, peak)
     };
     let sc = av1_grain_scale_at(sc_uv, s_idx);
     let g = av1_grain_block_sample(uv_lut, offs, ss_x, ss_y, x, y, xstart, ystart, ctx.g_min, ctx.g_max);
-    let out_px = iclip(orig + av1_round2(g * sc, ctx.grain_scale), ctx.min_px, ctx.max_uv);
+    let out_px = av1_iclip(orig + av1_round2(g * sc, ctx.grain_scale), ctx.min_px, ctx.max_uv);
     av1_grain_write_px(uv_data, off, out_px, ctx.is_10);
 }
 
@@ -712,8 +712,8 @@ fn av1_grain_apply_uv_block(
     let y0_64:  i64 = y0;
     let bw_sub: i64 = AV1_GRAIN_BLOCK_SIZE >> shx;
     let bh_sub: i64 = AV1_GRAIN_BLOCK_SIZE >> shy;
-    let bw = imin64(bw_sub, ctx.cw - x0_64) as! i32;
-    let bh = imin64(bh_sub, ctx.ch - y0_64) as! i32;
+    let bw = av1_imin64(bw_sub, ctx.cw - x0_64) as! i32;
+    let bh = av1_imin64(bh_sub, ctx.ch - y0_64) as! i32;
     guard bw > 0 && bh > 0 else { return; }
     let xstart: i32 = if ctx.overlap && has_lft { (2 as i32) >> shx } else { 0 };
     let ystart: i32 = if ctx.overlap && has_top { (2 as i32) >> shy } else { 0 };

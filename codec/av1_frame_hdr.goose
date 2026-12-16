@@ -294,7 +294,7 @@ fn av1_compute_lossless_flags(hdr: Av1FrameHeader&, seg: Av1SegParams&) {
     let dl = hdr.quant.ydc_delta == 0 && hdr.quant.udc_delta == 0 && hdr.quant.uac_delta == 0 && hdr.quant.vdc_delta == 0 && hdr.quant.vac_delta == 0;
     hdr.all_lossless = true;
     for i in 8 {
-        let q = if seg.enabled { iclip(hdr.quant.yac + seg.seg_data.d[i].delta_q, 0, 255) } else { hdr.quant.yac };
+        let q = if seg.enabled { av1_iclip(hdr.quant.yac + seg.seg_data.d[i].delta_q, 0, 255) } else { hdr.quant.yac };
         seg.qidx[i] = q;
         seg.lossless[i] = q == 0 && dl;
         if !seg.lossless[i] { hdr.all_lossless = false; }

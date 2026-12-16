@@ -221,33 +221,33 @@ root struct Av1MtPool {
     out_cdf_u16:  u16[>..] = [],
 }
 
-fn mt_put_i32(buf: i32[:], pos: i64&, v: i32) {
+inline fn mt_put_i32(buf: i32[:], pos: i64&, v: i32) {
     guard pos >= 0 && pos < buf.len else { return; }
     buf[pos] = v;
     pos += 1;
 }
 
-fn mt_get_i32(buf: const i32[:], pos: i64&) -> i32 {
+inline fn mt_get_i32(buf: const i32[:], pos: i64&) -> i32 {
     guard pos >= 0 && pos < buf.len else { return 0; }
     let v = buf[pos];
     pos += 1;
     return v;
 }
 
-fn mt_put_bool(buf: i32[:], pos: i64&, v: bool) {
+inline fn mt_put_bool(buf: i32[:], pos: i64&, v: bool) {
     mt_put_i32(buf, pos, if v { 1 } else { 0 });
 }
 
-fn mt_get_bool(buf: const i32[:], pos: i64&) -> bool {
+inline fn mt_get_bool(buf: const i32[:], pos: i64&) -> bool {
     return mt_get_i32(buf, pos) != 0;
 }
 
-fn mt_put_i64(buf: i32[:], pos: i64&, v: i64) {
+inline fn mt_put_i64(buf: i32[:], pos: i64&, v: i64) {
     mt_put_i32(buf, pos, (v & 0xffffffff) as! i32);
     mt_put_i32(buf, pos, (v >> 32) as! i32);
 }
 
-fn mt_get_i64(buf: const i32[:], pos: i64&) -> i64 {
+inline fn mt_get_i64(buf: const i32[:], pos: i64&) -> i64 {
     let lo = (mt_get_i32(buf, pos) as! u32) as! i64;
     let hi = mt_get_i32(buf, pos) as! i64;
     return (hi << 32) | lo;
@@ -341,8 +341,8 @@ fn mt_pack_hdr_core(buf: i32[:], pos: i64&, hdr: const kometa_video::Av1FrameHea
     mt_put_i32(buf, pos, hdr.tiling.cols);
     mt_put_i32(buf, pos, hdr.tiling.rows);
     mt_put_i32(buf, pos, hdr.tiling.context_update);
-    for i in 0..kometa_video::imin(65, hdr.tiling.cols + 1) { mt_put_i32(buf, pos, hdr.tiling.col_start_sb[i]); }
-    for i in 0..kometa_video::imin(65, hdr.tiling.rows + 1) { mt_put_i32(buf, pos, hdr.tiling.row_start_sb[i]); }
+    for i in 0..kometa_video::av1_imin(65, hdr.tiling.cols + 1) { mt_put_i32(buf, pos, hdr.tiling.col_start_sb[i]); }
+    for i in 0..kometa_video::av1_imin(65, hdr.tiling.rows + 1) { mt_put_i32(buf, pos, hdr.tiling.row_start_sb[i]); }
 }
 
 fn mt_unpack_hdr_core(buf: const i32[:], pos: i64&, hdr: kometa_video::Av1FrameHeader&) {
@@ -381,8 +381,8 @@ fn mt_unpack_hdr_core(buf: const i32[:], pos: i64&, hdr: kometa_video::Av1FrameH
     hdr.tiling.cols = mt_get_i32(buf, pos);
     hdr.tiling.rows = mt_get_i32(buf, pos);
     hdr.tiling.context_update = mt_get_i32(buf, pos);
-    for i in 0..kometa_video::imin(65, hdr.tiling.cols + 1) { hdr.tiling.col_start_sb[i] = mt_get_i32(buf, pos); }
-    for i in 0..kometa_video::imin(65, hdr.tiling.rows + 1) { hdr.tiling.row_start_sb[i] = mt_get_i32(buf, pos); }
+    for i in 0..kometa_video::av1_imin(65, hdr.tiling.cols + 1) { hdr.tiling.col_start_sb[i] = mt_get_i32(buf, pos); }
+    for i in 0..kometa_video::av1_imin(65, hdr.tiling.rows + 1) { hdr.tiling.row_start_sb[i] = mt_get_i32(buf, pos); }
 }
 
 fn mt_pack_hdr_sub(buf: i32[:], pos: i64&, hdr: const kometa_video::Av1FrameHeader&) {
@@ -646,14 +646,14 @@ fn mt_pack_frame_meta(
         let row_sb_start = hdr.tiling.row_start_sb[tr];
         let row_sb_end = hdr.tiling.row_start_sb[tr + 1];
         let r0 = row_sb_start << w.sb_shift;
-        let r1 = kometa_video::imin(row_sb_end << w.sb_shift, w.bh);
+        let r1 = kometa_video::av1_imin(row_sb_end << w.sb_shift, w.bh);
         for tc in 0..hdr.tiling.cols {
             let tidx = (tr as! i64) * hdr.tiling.cols + tc;
             guard tidx < nt else { continue; }
             let col_sb_start = hdr.tiling.col_start_sb[tc];
             let col_sb_end = hdr.tiling.col_start_sb[tc + 1];
             let c0 = col_sb_start << w.sb_shift;
-            let c1 = kometa_video::imin(col_sb_end << w.sb_shift, w.bw);
+            let c1 = kometa_video::av1_imin(col_sb_end << w.sb_shift, w.bw);
             mt_put_i32(buf, pos, tr);
             mt_put_i32(buf, pos, tc);
             mt_put_i32(buf, pos, c0);
@@ -853,8 +853,8 @@ fn mt_init_tile_state_for_tile(
 }
 
 fn mt_commit_tile_pixels(lw: const kometa_video::Av1TileWork&, mt_ctx_id: i64, ts: const kometa_video::Av1TileState&, bd: i32) {
-    let pw = kometa_video::imin(ts.col_end * 4, lw.w4 * 4) - ts.col_start * 4;
-    let ph = kometa_video::imin(ts.row_end * 4, lw.h4 * 4) - ts.row_start * 4;
+    let pw = kometa_video::av1_imin(ts.col_end * 4, lw.w4 * 4) - ts.col_start * 4;
+    let ph = kometa_video::av1_imin(ts.row_end * 4, lw.h4 * 4) - ts.row_start * 4;
     guard pw > 0 && ph > 0 else { return; }
     let px0: i64 = ts.col_start * 4;
     let py0: i64 = ts.row_start * 4;
@@ -910,8 +910,8 @@ fn mt_commit_actx(ctx_id: i64, lw: const kometa_video::Av1TileWork&, ts: const k
     for sbx in sbx0..sbx1 {
         let a_off = ts.row * sbw64 + sbx;
         guard a_off >= 0 && a_off < lw.a_ctx.len else { continue; }
-        let sub0 = kometa_video::imax(0, ts.col_start - sbx * 32);
-        let sub1 = kometa_video::imin(32, ts.col_end - sbx * 32);
+        let sub0 = kometa_video::av1_imax(0, ts.col_start - sbx * 32);
+        let sub1 = kometa_video::av1_imin(32, ts.col_end - sbx * 32);
         if sub1 > sub0 {
             ktv_av1_mt_commit_actx_slice(ctx_id, ts.row, sbx, sub0, sub1, lw.a_ctx[a_off].tx_lpf_y[..], lw.a_ctx[a_off].tx_lpf_uv[..]);
         }
@@ -1058,6 +1058,77 @@ fn mt_read_tile_desc(
     d1 = mt_get_i64(meta, pos);
 }
 
+fn mt_worker_prepare_frame(
+    mt_ctx_id:  i64,
+    lw:         kometa_video::Av1TileWork&,
+    lrf:        kometa_video::Av1RefMvFrame&,
+    ldec:       kometa_video::Av1Decoder&,
+    meta_buf:   i32[:],
+    in_cdf_buf: u16[:],
+    has_ps:     bool&,
+    seg_len:    i64&,
+) -> bool {
+    guard ktv_av1_mt_pull_meta(mt_ctx_id, meta_buf) != 0 else { return false; }
+    guard ktv_av1_mt_pull_in_cdf(mt_ctx_id, in_cdf_buf) != 0 else { return false; }
+    var pos: i64 = 1;
+    mt_unpack_seq(meta_buf, pos, ldec.seq);
+    mt_unpack_hdr_core(meta_buf, pos, ldec.hdr);
+    mt_unpack_hdr_sub(meta_buf, pos, ldec.hdr);
+    mt_unpack_work_rf(meta_buf, pos, ldec, lw, lrf, has_ps, seg_len);
+    lw.mt_ctx_id = mt_ctx_id;
+    mt_worker_ensure_bufs(lw, lrf, ldec);
+    return true;
+}
+
+fn mt_worker_run_one_tile(
+    mt_ctx_id:    i64,
+    lw:           kometa_video::Av1TileWork&,
+    lrf:          kometa_video::Av1RefMvFrame&,
+    lwm:          const kometa_video::Av1WedgeMaster&,
+    ldec:         kometa_video::Av1Decoder&,
+    meta_buf:     const i32[:],
+    in_cdf_buf:   const u16[:],
+    out_cdf_buf:  u16[:],
+    tile_buf:     u8[>..]&,
+    cur_ts:       kometa_video::Av1TileState&,
+    base_cdf:     kometa_video::Av1CdfContext&,
+    cdf_unpacked: bool&,
+    tidx:         i32,
+    is_ki:        bool,
+    has_ps:       bool,
+    seg_len:      i64,
+) -> bool {
+    var d0: i64 = 0;
+    var d1: i64 = 0;
+    mt_read_tile_desc(meta_buf, tidx, cur_ts, d0, d1);
+    let tlen = d1 - d0;
+    if tlen <= 0 { ktv_av1_mt_mark_tile_err(mt_ctx_id); return false; }
+    if tile_buf.len < tlen { tile_buf.resize(tlen, 0); }
+    if ktv_av1_mt_pull_tile_bytes(mt_ctx_id, d0, d1, tile_buf[0..tlen]) == 0 {
+        ktv_av1_mt_mark_tile_err(mt_ctx_id);
+        return false;
+    }
+    cur_ts.data_start = 0;
+    cur_ts.data_end = tlen;
+    if !cdf_unpacked {
+        kometa_video::av1_cdf_unpack(in_cdf_buf, base_cdf);
+        cdf_unpacked = true;
+    }
+    cur_ts.cdf = base_cdf;
+    mt_init_tile_state_for_tile(lw, cur_ts, ldec.hdr, tile_buf[0..tlen]);
+    mt_worker_clear_tile_sbs(lw, cur_ts, ldec.hdr);
+    mt_worker_setup_seg(lw, mt_ctx_id, cur_ts, ldec.hdr, has_ps, seg_len);
+    mt_reset_tile_actx(lw, cur_ts, is_ki);
+    mt_worker_pull_tmv(lrf, mt_ctx_id, cur_ts);
+    let err = kometa_video::av1_decode_tile(lw, cur_ts, lrf, lwm, ldec.seq, ldec.hdr, ldec.pool_refs[..], tile_buf[0..tlen]);
+    if err {
+        ktv_av1_mt_mark_tile_err(mt_ctx_id);
+        return false;
+    }
+    mt_commit_worker_tile(lw, lrf, ldec, cur_ts, tidx, mt_ctx_id, out_cdf_buf);
+    return true;
+}
+
 fn mt_worker_run_tiles(
     mt_ctx_id:   i64,
     lw:          kometa_video::Av1TileWork&,
@@ -1069,47 +1140,20 @@ fn mt_worker_run_tiles(
     out_cdf_buf: u16[:],
     tile_buf:    u8[>..]&,
 ) -> bool {
-    guard ktv_av1_mt_pull_meta(mt_ctx_id, meta_buf) != 0 else { return false; }
-    guard ktv_av1_mt_pull_in_cdf(mt_ctx_id, in_cdf_buf) != 0 else { return false; }
-    var pos:     i64  = 1;
     var has_ps:  bool = false;
     var seg_len: i64  = 0;
-    mt_unpack_seq(meta_buf, pos, ldec.seq);
-    mt_unpack_hdr_core(meta_buf, pos, ldec.hdr);
-    mt_unpack_hdr_sub(meta_buf, pos, ldec.hdr);
-    mt_unpack_work_rf(meta_buf, pos, ldec, lw, lrf, has_ps, seg_len);
-    lw.mt_ctx_id = mt_ctx_id;
-    mt_worker_ensure_bufs(lw, lrf, ldec);
+    guard mt_worker_prepare_frame(mt_ctx_id, lw, lrf, ldec, meta_buf, in_cdf_buf, has_ps, seg_len) else { return false; }
     let is_ki = ldec.hdr.frame_type == kometa_video::AV1_FRAME_KEY || ldec.hdr.frame_type == kometa_video::AV1_FRAME_INTRA;
 
     var cur_ts = kometa_video::Av1TileState {};
+    var base_cdf = kometa_video::Av1CdfContext {};
+    var cdf_unpacked = false;
     while true {
         let tidx = ktv_av1_mt_next_tile(mt_ctx_id);
         if tidx < 0 { break; }
-        var d0: i64 = 0;
-        var d1: i64 = 0;
-        mt_read_tile_desc(meta_buf, tidx, cur_ts, d0, d1);
-        let tlen = d1 - d0;
-        if tlen <= 0 { ktv_av1_mt_mark_tile_err(mt_ctx_id); return false; }
-        if tile_buf.len < tlen { tile_buf.resize(tlen, 0); }
-        if ktv_av1_mt_pull_tile_bytes(mt_ctx_id, d0, d1, tile_buf[0..tlen]) == 0 {
-            ktv_av1_mt_mark_tile_err(mt_ctx_id);
+        if !mt_worker_run_one_tile(mt_ctx_id, lw, lrf, lwm, ldec, meta_buf, in_cdf_buf, out_cdf_buf, tile_buf, cur_ts, base_cdf, cdf_unpacked, tidx, is_ki, has_ps, seg_len) {
             return false;
         }
-        cur_ts.data_start = 0;
-        cur_ts.data_end = tlen;
-        kometa_video::av1_cdf_unpack(in_cdf_buf, cur_ts.cdf);
-        mt_init_tile_state_for_tile(lw, cur_ts, ldec.hdr, tile_buf[0..tlen]);
-        mt_worker_clear_tile_sbs(lw, cur_ts, ldec.hdr);
-        mt_worker_setup_seg(lw, mt_ctx_id, cur_ts, ldec.hdr, has_ps, seg_len);
-        mt_reset_tile_actx(lw, cur_ts, is_ki);
-        mt_worker_pull_tmv(lrf, mt_ctx_id, cur_ts);
-        let err = kometa_video::av1_decode_tile(lw, cur_ts, lrf, lwm, ldec.seq, ldec.hdr, ldec.pool_refs[..], tile_buf[0..tlen]);
-        if err {
-            ktv_av1_mt_mark_tile_err(mt_ctx_id);
-            return false;
-        }
-        mt_commit_worker_tile(lw, lrf, ldec, cur_ts, tidx, mt_ctx_id, out_cdf_buf);
     }
     return true;
 }
@@ -1159,14 +1203,6 @@ thread_fn av1_mt_worker() {
     }
 }
 
-fn mt_reset_lr_masks(lr_masks: kometa_video::Av1Restoration[:], sr_cnt: i64) {
-    let lr_sent = kometa_video::Av1LrUnit { rest_type: 255 };
-    let lim = if sr_cnt < lr_masks.len { sr_cnt } else { lr_masks.len };
-    for i in 0..lim {
-        for k in 12 { lr_masks[i].lr[k] = lr_sent; }
-    }
-}
-
 fn mt_setup_pool_bufs(
     pool: Av1MtPool&,
     dec:  const kometa_video::Av1Decoder&,
@@ -1188,7 +1224,6 @@ fn mt_setup_pool_bufs(
     if pool.in_cdf_u16.len < kometa_video::AV1_CDF_U16_LEN { pool.in_cdf_u16.resize(kometa_video::AV1_CDF_U16_LEN, 0); }
     if pool.out_cdf_u16.len < kometa_video::AV1_CDF_U16_LEN { pool.out_cdf_u16.resize(kometa_video::AV1_CDF_U16_LEN, 0); }
 
-    if w.restore_planes != 0 { mt_reset_lr_masks(w.lr_masks[..], sr_cnt); }
     let align_h = ((w.bh as! i64) + 31) & ~31;
     ktv_av1_mt_begin_frame(
         pool.mt_ctx_id, w.pool_y[..], w.pool_u[..], w.pool_v[..],
@@ -1228,6 +1263,46 @@ fn mt_decode_inline(
     return true;
 }
 
+fn mt_main_run_one_tile(
+    pool:         Av1MtPool&,
+    dec:          const kometa_video::Av1Decoder&,
+    w:            kometa_video::Av1TileWork&,
+    rf:           kometa_video::Av1RefMvFrame&,
+    wm:           const kometa_video::Av1WedgeMaster&,
+    pkt:          const u8[:],
+    cur_ts:       kometa_video::Av1TileState&,
+    tidx:         i32,
+    is_ki:        bool,
+    lf_on:        bool,
+    lf_or_cdef:   bool,
+    main_got_cdf: bool&,
+) -> bool {
+    let hdr = dec.hdr;
+    var d0: i64 = 0;
+    var d1: i64 = 0;
+    mt_read_tile_desc(pool.meta_i32[..], tidx, cur_ts, d0, d1);
+    cur_ts.data_start = d0;
+    cur_ts.data_end = d1;
+    cur_ts.cdf = w.in_cdf;
+    mt_init_tile_state_for_tile(w, cur_ts, hdr, pkt[d0..d1]);
+    if w.restore_planes != 0 {
+        mt_worker_clear_lr_sbs(w, hdr, cur_ts.col_start >> 5, (cur_ts.col_end + 31) >> 5, cur_ts.row_start >> 5, (cur_ts.row_end + 31) >> 5);
+    }
+    mt_reset_tile_actx(w, cur_ts, is_ki);
+    let err = kometa_video::av1_decode_tile(w, cur_ts, rf, wm, dec.seq, hdr, dec.pool_refs[..], pkt);
+    if err {
+        ktv_av1_mt_mark_tile_err(pool.mt_ctx_id);
+        return false;
+    }
+    mt_commit_sbs(pool.mt_ctx_id, w, hdr, cur_ts.col_start, cur_ts.row_start, cur_ts.col_end, cur_ts.row_end, lf_or_cdef);
+    if lf_on && cur_ts.row < hdr.tiling.rows - 1 { mt_commit_actx(pool.mt_ctx_id, w, cur_ts); }
+    if hdr.refresh_context && tidx == hdr.tiling.context_update {
+        w.ts[tidx].cdf = cur_ts.cdf;
+        main_got_cdf = true;
+    }
+    return true;
+}
+
 fn mt_main_steal_tiles(
     pool: Av1MtPool&,
     dec:  const kometa_video::Av1Decoder&,
@@ -1246,24 +1321,8 @@ fn mt_main_steal_tiles(
     while true {
         let tidx = ktv_av1_mt_next_tile(pool.mt_ctx_id);
         if tidx < 0 { break; }
-        var d0: i64 = 0;
-        var d1: i64 = 0;
-        mt_read_tile_desc(pool.meta_i32[..], tidx, cur_ts, d0, d1);
-        cur_ts.data_start = d0;
-        cur_ts.data_end = d1;
-        cur_ts.cdf = w.in_cdf;
-        mt_init_tile_state_for_tile(w, cur_ts, hdr, pkt[d0..d1]);
-        mt_reset_tile_actx(w, cur_ts, is_ki);
-        let err = kometa_video::av1_decode_tile(w, cur_ts, rf, wm, dec.seq, hdr, dec.pool_refs[..], pkt);
-        if err {
-            ktv_av1_mt_mark_tile_err(pool.mt_ctx_id);
+        if !mt_main_run_one_tile(pool, dec, w, rf, wm, pkt, cur_ts, tidx, is_ki, lf_on, lf_or_cdef, main_got_cdf) {
             return false;
-        }
-        mt_commit_sbs(pool.mt_ctx_id, w, hdr, cur_ts.col_start, cur_ts.row_start, cur_ts.col_end, cur_ts.row_end, lf_or_cdef);
-        if lf_on && cur_ts.row < hdr.tiling.rows - 1 { mt_commit_actx(pool.mt_ctx_id, w, cur_ts); }
-        if hdr.refresh_context && tidx == hdr.tiling.context_update {
-            w.ts[tidx].cdf = cur_ts.cdf;
-            main_got_cdf = true;
         }
     }
     return main_got_cdf;

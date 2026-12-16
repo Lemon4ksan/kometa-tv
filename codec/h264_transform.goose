@@ -236,9 +236,9 @@ fn h264_idct4x4_residuals(c: const i32[:], out_res: i32[:]) {
 }
 
 // Adds 4x4 residual from raster-order dequantized `c[0..16]` directly onto prediction pixels in `plane`.
-fn h264_idct4x4_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]) {
+checkfree inline fn h264_idct4x4_add_inplace_ex(plane: u8[:], off: i64, stride: i64, c: const i32[:], simd_on: bool) {
     guard c.len >= 16 && stride >= 4 && off >= 0 && off + 3 * stride + 4 <= plane.len else { return; }
-    if simd_enabled() {
+    if simd_on {
         ktv_h264_idct4x4_add_inplace(plane, off, stride, c);
         return;
     }
@@ -256,6 +256,10 @@ fn h264_idct4x4_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]
             row[col] = clamp_u8(p + res[rb + col]);
         }
     }
+}
+
+fn h264_idct4x4_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]) {
+    h264_idct4x4_add_inplace_ex(plane, off, stride, c, simd_enabled());
 }
 
 // Fast path adding a single DC-only 4x4 residual `(dc + 32) >> 6` in-place.
@@ -344,9 +348,9 @@ fn h264_idct8x8_residuals(c: const i32[:], out_res: i32[:]) {
 }
 
 // Adds 8x8 residual from raster-order dequantized `c[0..64]` directly onto prediction pixels in `plane`.
-fn h264_idct8x8_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]) {
+checkfree inline fn h264_idct8x8_add_inplace_ex(plane: u8[:], off: i64, stride: i64, c: const i32[:], simd_on: bool) {
     guard c.len >= 64 && stride >= 8 && off >= 0 && off + 7 * stride + 8 <= plane.len else { return; }
-    if simd_enabled() {
+    if simd_on {
         ktv_h264_idct8x8_add_inplace(plane, off, stride, c);
         return;
     }
@@ -364,4 +368,8 @@ fn h264_idct8x8_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]
             row[col] = clamp_u8(p + res[rb + col]);
         }
     }
+}
+
+fn h264_idct8x8_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]) {
+    h264_idct8x8_add_inplace_ex(plane, off, stride, c, simd_enabled());
 }

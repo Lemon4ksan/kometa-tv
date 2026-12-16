@@ -58,6 +58,17 @@ struct H264BDirectBase {
     direct_zero: bool   = false,
 }
 
+struct H264McPart {
+    gx:   i64    = 0,
+    gy:   i64    = 0,
+    bw:   i64    = 1,
+    bh:   i64    = 1,
+    mv0:  H264Mv = H264Mv {},
+    mv1:  H264Mv = H264Mv {},
+    use0: bool   = false,
+    use1: bool   = false,
+}
+
 checkfree inline fn h264_b_slot_uid(dpb: const H264Dpb&, slot: i32) -> i32 {
     let s: i64 = slot;
     guard s >= 0 && s < dpb.slots.len else { return -1; }
@@ -402,7 +413,7 @@ fn h264_b_blend_expl_bi_planes(
     return true;
 }
 
-fn h264_b_blend_bi_unweighted_rect(
+inline fn h264_b_blend_bi_unweighted_rect(
     ctx: H264FrameCtx&,
     dpb: const H264Dpb&,
     gx:  i64,
@@ -468,7 +479,7 @@ fn h264_b_blend_bi_weighted_rect(
     return true;
 }
 
-fn h264_b_blend_bi_rect(
+inline fn h264_b_blend_bi_rect(
     ctx:     H264FrameCtx&,
     dpb:     const H264Dpb&,
     pps:     const H264Pps&,
@@ -604,6 +615,44 @@ checkfree inline fn h264_b_apply_uni_rect(
     return true;
 }
 
+checkfree inline fn h264_b_apply_resolved_rect(
+    ctx:     H264FrameCtx&,
+    dpb:     const H264Dpb&,
+    pps:     const H264Pps&,
+    sh:      const H264SliceHdr&,
+    cur_poc: i32,
+    gx:      i64,
+    gy:      i64,
+    bw:      i64,
+    bh:      i64,
+    s0:      i32,
+    r0:      H264Mv,
+    use0:    bool,
+    s1:      i32,
+    r1:      H264Mv,
+    use1:    bool,
+) -> bool {
+    if !use0 && !use1 { return false; }
+    if !sh.has_explicit_weights && !(use0 && use1 && pps.weighted_bipred_idc == 2) && simd_enabled() {
+        var pack: i32[5] = [0; 5];
+        h264_b_pack_mc_part(gx, gy, bw, bh, use0, use1, s0, s1, r0, r1, pack[..], 0);
+        ktv_h264_mc_yuv_batch(
+            ctx.y[..], ctx.u[..], ctx.v[..], ctx.y_stride, ctx.c_stride,
+            dpb.pool_y[..], dpb.pool_u[..], dpb.pool_v[..], dpb.num_slots,
+            dpb.y_plane_bytes, dpb.c_plane_bytes, ctx.mb_w * 16, ctx.mb_h * 16,
+            dpb.y_stride, dpb.c_stride, pack[..], 1,
+        );
+        return true;
+    }
+    if !use0 {
+        return h264_b_apply_uni_rect(ctx, dpb, sh, gx, gy, bw, bh, s1, r1, true);
+    }
+    if !use1 {
+        return h264_b_apply_uni_rect(ctx, dpb, sh, gx, gy, bw, bh, s0, r0, false);
+    }
+    return h264_b_blend_bi_rect(ctx, dpb, pps, sh, cur_poc, gx, gy, bw, bh, s0, r0, s1, r1);
+}
+
 fn h264_apply_mv_pair_rect(
     ctx:       H264FrameCtx&,
     dpb:       const H264Dpb&,
@@ -630,14 +679,134 @@ fn h264_apply_mv_pair_rect(
     if use1 && !h264_b_resolve_mv(dpb, dpb.l1_list[..], dpb.l1_len, mv1, s1, r1) { return false; }
     h264_b_store_mv_rect(ctx.mv_grid[..], ctx.mb_w, gx, gy, bw, bh, r0);
     if record_l1 { h264_b_store_mv_rect(mv_l1, ctx.mb_w, gx, gy, bw, bh, r1); }
+    return h264_b_apply_resolved_rect(ctx, dpb, pps, sh, cur_poc, gx, gy, bw, bh, s0, r0, use0, s1, r1, use1);
+}
 
-    if !use0 {
-        return use1 && h264_b_apply_uni_rect(ctx, dpb, sh, gx, gy, bw, bh, s1, r1, true);
+checkfree inline fn h264_b_pack_mc_part(
+    gx:   i64,
+    gy:   i64,
+    bw:   i64,
+    bh:   i64,
+    use0: bool,
+    use1: bool,
+    s0:   i32,
+    s1:   i32,
+    r0:   H264Mv,
+    r1:   H264Mv,
+    pack: i32[:],
+    off:  i64,
+) {
+    guard off >= 0 && off + 5 <= pack.len else { return; }
+    let u0_b: u32 = if use0 { 1 << 8 } else { 0 };
+    let u1_b: u32 = if use1 { 1 << 9 } else { 0 };
+    let s0_u: u32 = if use0 { (s0 & 0xFF) as! u32 } else { 0 };
+    let s1_u: u32 = if use1 { (s1 & 0xFF) as! u32 } else { 0 };
+    let meta = (bw as! u32) | ((bh as! u32) << 4) | u0_b | u1_b | (s0_u << 16) | (s1_u << 24);
+    let m0x: u32 = r0.x as! u32;
+    let m0y: u32 = r0.y as! u32;
+    let m1x: u32 = r1.x as! u32;
+    let m1y: u32 = r1.y as! u32;
+    pack[off + 0] = gx as! i32;
+    pack[off + 1] = gy as! i32;
+    pack[off + 2] = meta as! i32;
+    pack[off + 3] = ((m0x & 0xFFFF) | (m0y << 16)) as! i32;
+    pack[off + 4] = ((m1x & 0xFFFF) | (m1y << 16)) as! i32;
+}
+
+checkfree inline fn h264_b_prepare_batch_part(
+    ctx:            H264FrameCtx&,
+    dpb:            const H264Dpb&,
+    pps:            const H264Pps&,
+    cur_poc:        i32,
+    pt:             const H264McPart&,
+    mv_l1:          H264Mv[:],
+    record_l1:      bool,
+    s0_out:         i32&,
+    r0_out:         H264Mv&,
+    s1_out:         i32&,
+    r1_out:         H264Mv&,
+    pack:           i32[:],
+    off:            i64,
+    all_unweighted: bool&,
+) -> bool {
+    guard pt.gx >= 0 && pt.gy >= 0 && pt.gx + pt.bw <= ctx.mb_w * 4 && pt.gy + pt.bh <= ctx.mb_h * 4 else {
+        return false;
     }
-    if !use1 {
-        return h264_b_apply_uni_rect(ctx, dpb, sh, gx, gy, bw, bh, s0, r0, false);
+    var r0 = H264Mv {};
+    var r1 = H264Mv {};
+    var s0: i32 = -1;
+    var s1: i32 = -1;
+    if pt.use0 && !h264_b_resolve_mv(dpb, dpb.l0_list[..], dpb.l0_len, pt.mv0, s0, r0) { return false; }
+    if pt.use1 && !h264_b_resolve_mv(dpb, dpb.l1_list[..], dpb.l1_len, pt.mv1, s1, r1) { return false; }
+    h264_b_store_mv_rect(ctx.mv_grid[..], ctx.mb_w, pt.gx, pt.gy, pt.bw, pt.bh, r0);
+    if record_l1 { h264_b_store_mv_rect(mv_l1, ctx.mb_w, pt.gx, pt.gy, pt.bw, pt.bh, r1); }
+    if all_unweighted && pt.use0 && pt.use1 && pps.weighted_bipred_idc == 2 {
+        var wy0: i32 = 32;
+        var wy1: i32 = 32;
+        h264_b_implicit_weights_out(dpb, cur_poc, s0, s1, wy0, wy1);
+        if !(wy0 == 32 && wy1 == 32) { all_unweighted = false; }
     }
-    return h264_b_blend_bi_rect(ctx, dpb, pps, sh, cur_poc, gx, gy, bw, bh, s0, r0, s1, r1);
+    s0_out = s0;
+    r0_out = r0;
+    s1_out = s1;
+    r1_out = r1;
+    h264_b_pack_mc_part(pt.gx, pt.gy, pt.bw, pt.bh, pt.use0, pt.use1, s0, s1, r0, r1, pack, off);
+    return true;
+}
+
+fn h264_apply_mv_batch(
+    ctx:       H264FrameCtx&,
+    dpb:       const H264Dpb&,
+    pps:       const H264Pps&,
+    sh:        const H264SliceHdr&,
+    cur_poc:   i32,
+    parts:     const H264McPart[:],
+    n_parts:   i64,
+    mv_l1:     H264Mv[:],
+    record_l1: bool,
+) -> bool {
+    guard n_parts >= 1 && n_parts <= 16 && n_parts <= parts.len else { return false; }
+    var pack: i32[80]    = [0; 80];
+    var s0s:  i32[16]    = [-1; 16];
+    var s1s:  i32[16]    = [-1; 16];
+    var r0s:  H264Mv[16] = [H264Mv {}; 16];
+    var r1s:  H264Mv[16] = [H264Mv {}; 16];
+    var all_unweighted = !sh.has_explicit_weights && simd_enabled();
+    for p in n_parts {
+        var s0: i32 = -1;
+        var s1: i32 = -1;
+        var r0 = H264Mv {};
+        var r1 = H264Mv {};
+        if !h264_b_prepare_batch_part(
+            ctx, dpb, pps, cur_poc, parts[p], mv_l1, record_l1,
+            s0, r0, s1, r1, pack[..], p * 5, all_unweighted,
+        ) {
+            return false;
+        }
+        s0s[p] = s0;
+        s1s[p] = s1;
+        r0s[p] = r0;
+        r1s[p] = r1;
+    }
+    if all_unweighted {
+        ktv_h264_mc_yuv_batch(
+            ctx.y[..], ctx.u[..], ctx.v[..], ctx.y_stride, ctx.c_stride,
+            dpb.pool_y[..], dpb.pool_u[..], dpb.pool_v[..], dpb.num_slots,
+            dpb.y_plane_bytes, dpb.c_plane_bytes, ctx.mb_w * 16, ctx.mb_h * 16,
+            dpb.y_stride, dpb.c_stride, pack[..], n_parts,
+        );
+        return true;
+    }
+    for p in n_parts {
+        let pt .= parts[p];
+        if !h264_b_apply_resolved_rect(
+            ctx, dpb, pps, sh, cur_poc, pt.gx, pt.gy, pt.bw, pt.bh,
+            s0s[p], r0s[p], pt.use0, s1s[p], r1s[p], pt.use1,
+        ) {
+            return false;
+        }
+    }
+    return true;
 }
 
 fn h264_apply_mb_l0_weight_inplace(ctx: H264FrameCtx&, sh: const H264SliceHdr&, mb_x: i64, mb_y: i64) {
@@ -952,6 +1121,11 @@ inline fn h264_b_spatial_needs_col_check(sbase: const H264BDirectBase&) -> bool 
     return !(z0 && z1);
 }
 
+checkfree inline fn h264_b_col_is_zero_in_slot(dpb: const H264Dpb&, col_slot: i32, col_gx: i64, col_gy: i64) -> bool {
+    let cm = h264_dpb_col_mv_at(dpb, col_slot, col_gx, col_gy);
+    return cm.ref_idx == 0 && cm.x >= -1 && cm.x <= 1 && cm.y >= -1 && cm.y <= 1;
+}
+
 inline fn h264_b_spatial_direct_uniform_out(
     dpb:            const H264Dpb&,
     sbase:          const H264BDirectBase&,
@@ -967,10 +1141,14 @@ inline fn h264_b_spatial_direct_uniform_out(
     if !direct_8x8_inf { return false; }
     let gx = mb_x * 4;
     let gy = mb_y * 4;
-    let z0 = h264_b_col_is_zero(dpb, gx, gy);
-    if h264_b_col_is_zero(dpb, gx + 3, gy) != z0 { return false; }
-    if h264_b_col_is_zero(dpb, gx, gy + 3) != z0 { return false; }
-    if h264_b_col_is_zero(dpb, gx + 3, gy + 3) != z0 { return false; }
+    if dpb.l1_len <= 0 { return true; }
+    let col_slot = dpb.l1_list[0];
+    let cs: i64 = col_slot;
+    if cs < 0 || cs >= 17 || dpb.slots[cs].is_long { return true; }
+    let z0 = h264_b_col_is_zero_in_slot(dpb, col_slot, gx, gy);
+    if h264_b_col_is_zero_in_slot(dpb, col_slot, gx + 3, gy) != z0 { return false; }
+    if h264_b_col_is_zero_in_slot(dpb, col_slot, gx, gy + 3) != z0 { return false; }
+    if h264_b_col_is_zero_in_slot(dpb, col_slot, gx + 3, gy + 3) != z0 { return false; }
     if z0 {
         if sbase.r0 == 0 {
             m0_out.x = 0;
@@ -1012,6 +1190,45 @@ inline fn h264_b_temporal_direct_uniform_out(
     return true;
 }
 
+checkfree inline fn h264_b_direct_8x8_part(
+    dpb:     const H264Dpb&,
+    sh:      const H264SliceHdr&,
+    cur_poc: i32,
+    sbase:   const H264BDirectBase&,
+    mb_x:    i64,
+    mb_y:    i64,
+    sb:      i64,
+) -> H264McPart {
+    let x8 = sb & 1;
+    let y8 = sb >> 1;
+    let sb_gx = mb_x * 4 + x8 * 2;
+    let sb_gy = mb_y * 4 + y8 * 2;
+    let col_gx = mb_x * 4 + x8 * 3;
+    let col_gy = mb_y * 4 + y8 * 3;
+    if !sh.direct_spatial_mv_pred {
+        var m0 = H264Mv {};
+        var m1 = H264Mv {};
+        h264_b_temporal_block_out(dpb, cur_poc, col_gx, col_gy, m0, m1);
+        return H264McPart { gx: sb_gx, gy: sb_gy, bw: 2, bh: 2, mv0: m0, mv1: m1, use0: true, use1: true };
+    }
+    var m0 = sbase.mv0;
+    var m1 = sbase.mv1;
+    if !sbase.direct_zero && (sbase.r0 == 0 || sbase.r1 == 0) && h264_b_col_is_zero(dpb, col_gx, col_gy) {
+        if sbase.r0 == 0 {
+            m0.x = 0;
+            m0.y = 0;
+        }
+        if sbase.r1 == 0 {
+            m1.x = 0;
+            m1.y = 0;
+        }
+    }
+    return H264McPart {
+        gx:  sb_gx, gy: sb_gy, bw: 2, bh: 2,
+        mv0: m0, mv1: m1, use0: sbase.r0 >= 0, use1: sbase.r1 >= 0,
+    };
+}
+
 fn h264_b_direct_mb_ex(
     ctx:            H264FrameCtx&,
     dpb:            const H264Dpb&,
@@ -1038,6 +1255,13 @@ fn h264_b_direct_mb_ex(
     } else if h264_b_temporal_direct_uniform_out(dpb, cur_poc, mb_x, mb_y, direct_8x8_inf, m0, m1) {
         mv_uniform_out = true;
         return h264_apply_mv_pair_rect(ctx, dpb, pps, sh, cur_poc, mb_x * 4, mb_y * 4, 4, 4, m0, true, m1, true, mv_l1, true);
+    }
+    if direct_8x8_inf {
+        var parts: H264McPart[4] = [H264McPart {}; 4];
+        for sb in 4 {
+            parts[sb] = h264_b_direct_8x8_part(dpb, sh, cur_poc, sbase, mb_x, mb_y, sb);
+        }
+        return h264_apply_mv_batch(ctx, dpb, pps, sh, cur_poc, parts[..], 4, mv_l1, true);
     }
     for sb in 4 {
         if !h264_b_direct_sub8x8(ctx, dpb, pps, sh, cur_poc, sbase, mb_x, mb_y, sb, direct_8x8_inf, mv_l1) {

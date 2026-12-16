@@ -102,6 +102,7 @@ fn vp9_update_ref_map(dec: Vp9Decoder&, cur_s: i64) {
             dec.ref_frame_map[i] = cur_s as! i32;
         }
     }
+    guard cur_s >= 0 && cur_s < VP9_POOL_SLOTS else { return; }
     dec.slot_w[cur_s] = dec.hdr.width;
     dec.slot_h[cur_s] = dec.hdr.height;
     dec.slot_ssx[cur_s] = dec.hdr.subsampling_x;
@@ -120,7 +121,7 @@ fn vp9_adapt_frame_probs(dec: Vp9Decoder&) {
         }
     }
     if dec.hdr.refresh_frame_context {
-        dec.fctx[dec.hdr.frame_context_idx] = dec.fc;
+        dec.fctx[dec.hdr.frame_context_idx & 3] = dec.fc;
     }
 }
 
@@ -132,7 +133,7 @@ fn vp9_prepare_frame_decode(dec: Vp9Decoder&, was_resync: bool, ch_src: const u8
     if cur_s < 0 { return -1; }
     if !dec.hdr.frame_parallel_decoding { vp9_reset_frame_counts(dec.counts); }
     if !vp9_is_intra_only(dec.hdr) && !dec.hdr.error_resilient_mode {
-        dec.fc = dec.fctx[dec.hdr.frame_context_idx];
+        dec.fc = dec.fctx[dec.hdr.frame_context_idx & 3];
     }
     if !dec.fc.initialized { return -1; }
     dec.hdr.use_prev_frame_mvs = !dec.hdr.error_resilient_mode &&

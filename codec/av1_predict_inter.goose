@@ -4,6 +4,15 @@
 // AV1 inter motion compensation, warped affine MC, compound/OBMC/interintra blending, wedge masks, and resize.
 namespace kometa_video;
 
+extern fn ktv_av1_comp_avg_u8(dst: u8[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64) = "ktv_av1_comp_avg_u8";
+extern fn ktv_av1_comp_w_avg_u8(dst: u8[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, wt: i32) = "ktv_av1_comp_w_avg_u8";
+extern fn ktv_av1_comp_mask_u8(dst: u8[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, mask: const u8[:], mask_off: i64) = "ktv_av1_comp_mask_u8";
+extern fn ktv_av1_blend_u8(dst: u8[:], dst_off: i64, stride: i64, tmp: const u8[:], w: i64, h: i64, mask: const u8[:], mask_off: i64) = "ktv_av1_blend_u8";
+extern fn ktv_av1_comp_avg_u16(dst: u16[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, bd: i32) = "ktv_av1_comp_avg_u16";
+extern fn ktv_av1_comp_w_avg_u16(dst: u16[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, wt: i32, bd: i32) = "ktv_av1_comp_w_avg_u16";
+extern fn ktv_av1_comp_mask_u16(dst: u16[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, mask: const u8[:], mask_off: i64, bd: i32) = "ktv_av1_comp_mask_u16";
+extern fn ktv_av1_blend_u16(dst: u16[:], dst_off: i64, stride: i64, tmp: const u16[:], w: i64, h: i64, mask: const u8[:], mask_off: i64, bd: i32) = "ktv_av1_blend_u16";
+
 extern fn ktv_av1_mc_put_u8(
     dst:        u8[:],
     dst_off:    i64,
@@ -166,10 +175,10 @@ fn av1_mc_put(
     mid:        i16[:],
 ) {
     if flt_h == AV1_FILTER_BILINEAR {
-        if mx != 0 && my != 0 { av1_mc_put_bilin_hv(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, my, mid); }
-        else if mx != 0 { av1_mc_put_bilin_1d(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, 1); }
-        else if my != 0 { av1_mc_put_bilin_1d(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, my, src_stride); }
-        else { av1_mc_put_copy(dst, dst_off, dst_stride, src, src_off, src_stride, w, h); }
+        if mx != 0 && my != 0 { av1_mc_put_bilin_hv(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, my, mid); return; }
+        if mx != 0 { av1_mc_put_bilin_1d(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, 1); return; }
+        if my != 0 { av1_mc_put_bilin_1d(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, my, src_stride); return; }
+        ktv_av1_mc_put_u8(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, -1, -1, mid);
         return;
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
@@ -243,10 +252,10 @@ fn av1_mc_prep(
     mid:        i16[:],
 ) {
     if flt_h == AV1_FILTER_BILINEAR {
-        if mx != 0 && my != 0 { av1_mc_prep_bilin_hv(tmp, src, src_off, src_stride, w, h, mx, my, mid); }
-        else if mx != 0 { av1_mc_prep_bilin_1d(tmp, src, src_off, src_stride, w, h, mx, 1); }
-        else if my != 0 { av1_mc_prep_bilin_1d(tmp, src, src_off, src_stride, w, h, my, src_stride); }
-        else { av1_mc_prep_copy(tmp, src, src_off, src_stride, w, h); }
+        if mx != 0 && my != 0 { av1_mc_prep_bilin_hv(tmp, src, src_off, src_stride, w, h, mx, my, mid); return; }
+        if mx != 0 { av1_mc_prep_bilin_1d(tmp, src, src_off, src_stride, w, h, mx, 1); return; }
+        if my != 0 { av1_mc_prep_bilin_1d(tmp, src, src_off, src_stride, w, h, my, src_stride); return; }
+        ktv_av1_mc_prep_u8(tmp, src, src_off, src_stride, w, h, -1, -1, mid);
         return;
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
@@ -416,7 +425,7 @@ fn av1_mc_scaled(
 }
 
 fn av1_warp_tap8_u8(src: const u8[:], off: i64, s: i64, tmx: i32) -> i32 {
-    let idx = iclip(64 + ((tmx + 512) >> 10), 0, 192);
+    let idx = av1_iclip(64 + ((tmx + 512) >> 10), 0, 192);
     let foff: i64 = idx * 8;
     return AV1_MC_WARP_FILTER[foff] * (src[off - 3 * s] as! i32) +
            AV1_MC_WARP_FILTER[foff + 1] * (src[off - 2 * s] as! i32) +
@@ -429,7 +438,7 @@ fn av1_warp_tap8_u8(src: const u8[:], off: i64, s: i64, tmx: i32) -> i32 {
 }
 
 fn av1_warp_tap8_i16(src: const i16[:], off: i64, s: i64, tmy: i32) -> i32 {
-    let idx = iclip(64 + ((tmy + 512) >> 10), 0, 192);
+    let idx = av1_iclip(64 + ((tmy + 512) >> 10), 0, 192);
     let foff: i64 = idx * 8;
     return AV1_MC_WARP_FILTER[foff] * (src[off - 3 * s] as! i32) +
            AV1_MC_WARP_FILTER[foff + 1] * (src[off - 2 * s] as! i32) +
@@ -489,32 +498,11 @@ fn av1_warp_8x8(
 }
 
 simd fn av1_comp_avg(dst: u8[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64) {
-    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len else { return; }
-    var doff = dst_off;
-    var toff: i64 = 0;
-    for _ in h {
-        let dr = dst[doff..doff + w];
-        let r1 = t1[toff..toff + w];
-        let r2 = t2[toff..toff + w];
-        for x in w { dr[x] = clamp_u8((r1[x] + r2[x] + 16) >> 5); }
-        toff += w;
-        doff += stride;
-    }
+    ktv_av1_comp_avg_u8(dst, dst_off, stride, t1, t2, w, h);
 }
 
 simd fn av1_comp_w_avg(dst: u8[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, wt: i32) {
-    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len else { return; }
-    var doff = dst_off;
-    var toff: i64 = 0;
-    let w2 = 16 - wt;
-    for _ in h {
-        let dr = dst[doff..doff + w];
-        let r1 = t1[toff..toff + w];
-        let r2 = t2[toff..toff + w];
-        for x in w { dr[x] = clamp_u8((r1[x] * wt + r2[x] * w2 + 128) >> 8); }
-        toff += w;
-        doff += stride;
-    }
+    ktv_av1_comp_w_avg_u8(dst, dst_off, stride, t1, t2, w, h, wt);
 }
 
 simd fn av1_comp_mask(
@@ -528,23 +516,7 @@ simd fn av1_comp_mask(
     mask:     const u8[:],
     mask_off: i64,
 ) {
-    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len && mask_off >= 0 && mask_off + w * h <= mask.len else { return; }
-    var doff = dst_off;
-    var toff: i64 = 0;
-    var moff = mask_off;
-    for _ in h {
-        let dr = dst[doff..doff + w];
-        let r1 = t1[toff..toff + w];
-        let r2 = t2[toff..toff + w];
-        let mr = mask[moff..moff + w];
-        for x in w {
-            let m: i32 = mr[x];
-            dr[x] = clamp_u8((r1[x] * m + r2[x] * (64 - m) + 512) >> 10);
-        }
-        toff += w;
-        moff += w;
-        doff += stride;
-    }
+    ktv_av1_comp_mask_u8(dst, dst_off, stride, t1, t2, w, h, mask, mask_off);
 }
 
 fn av1_comp_w_mask_sub_row(
@@ -568,8 +540,8 @@ fn av1_comp_w_mask_sub_row(
         let a1: i32 = t1[toff + x + 1];
         let b1: i32 = t2[toff + x + 1];
         let td1 = a1 - b1;
-        let m0 = imin(38 + ((iabs(td0) + 8) >> 8), 64);
-        let m1 = imin(38 + ((iabs(td1) + 8) >> 8), 64);
+        let m0 = av1_imin(38 + ((av1_iabs(td0) + 8) >> 8), 64);
+        let m1 = av1_imin(38 + ((av1_iabs(td1) + 8) >> 8), 64);
         dst[doff + x] = clamp_u8((td0 * m0 + b0 * 64 + 512) >> 10);
         dst[doff + x + 1] = clamp_u8((td1 * m1 + b1 * 64 + 512) >> 10);
         if !ss_ver {
@@ -608,7 +580,7 @@ fn av1_comp_w_mask(
                 let a: i32 = t1[toff + x];
                 let b: i32 = t2[toff + x];
                 let td = a - b;
-                let m0 = imin(38 + ((iabs(td) + 8) >> 8), 64);
+                let m0 = av1_imin(38 + ((av1_iabs(td) + 8) >> 8), 64);
                 dst[doff + x] = clamp_u8((td * m0 + b * 64 + 512) >> 10);
                 mask[moff + x] = m0 as! u8;
             }
@@ -620,20 +592,7 @@ fn av1_comp_w_mask(
 }
 
 fn av1_blend(dst: u8[:], dst_off: i64, stride: i64, tmp: const u8[:], w: i64, h: i64, mask: const u8[:], mask_off: i64) {
-    var doff = dst_off;
-    var toff: i64 = 0;
-    var moff = mask_off;
-    for _ in h {
-        for x in w {
-            let a: i32 = dst[doff + x];
-            let b: i32 = tmp[toff + x];
-            let m: i32 = mask[moff + x];
-            dst[doff + x] = ((a * (64 - m) + b * m + 32) >> 6) as! u8;
-        }
-        doff += stride;
-        toff += w;
-        moff += w;
-    }
+    ktv_av1_blend_u8(dst, dst_off, stride, tmp, w, h, mask, mask_off);
 }
 
 fn av1_blend_v(dst: u8[:], dst_off: i64, stride: i64, tmp: const u8[:], w: i64, h: i64) {
@@ -681,13 +640,13 @@ fn av1_emu_edge(
     ref_off:    i64,
     ref_stride: i64,
 ) {
-    let ry = iclip64(y, 0, ih - 1);
-    let rx = iclip64(x, 0, iw - 1);
+    let ry = av1_iclip64(y, 0, ih - 1);
+    let rx = av1_iclip64(x, 0, iw - 1);
     var rbase: i64 = ref_off + ry * ref_stride + rx;
-    let left_ext:  i64 = iclip64(-x, 0, bw - 1);
-    let right_ext: i64 = iclip64(x + bw - iw, 0, bw - 1);
-    let top_ext:   i64 = iclip64(-y, 0, bh - 1);
-    let bot_ext:   i64 = iclip64(y + bh - ih, 0, bh - 1);
+    let left_ext:  i64 = av1_iclip64(-x, 0, bw - 1);
+    let right_ext: i64 = av1_iclip64(x + bw - iw, 0, bw - 1);
+    let top_ext:   i64 = av1_iclip64(-y, 0, bh - 1);
+    let bot_ext:   i64 = av1_iclip64(y + bh - ih, 0, bh - 1);
     let cw = bw - left_ext - right_ext;
     let ch = bh - top_ext - bot_ext;
     var blk = top_ext * dst_stride;
@@ -736,7 +695,7 @@ fn av1_superres_resize(
             let foff: i64 = (mx >> 8) * 8;
             var acc: i32 = 0;
             for k in 8 {
-                let cx = iclip(sx - 3 + (k as! i32), 0, smax);
+                let cx = av1_iclip(sx - 3 + (k as! i32), 0, smax);
                 acc += AV1_RESIZE_FILTER[foff + k] * (src[soff + cx] as! i32);
             }
             dst[doff + x] = clamp_u8((-acc + 64) >> 7);
@@ -790,11 +749,11 @@ fn av1_wedge_insert_border(dst: u8[:], dst_off: i64, line_type: i64, ctr: i64) {
     guard dst_off >= 0 && dst_off + 64 <= dst.len && line_type >= 0 && line_type < 3 && ctr >= 0 && ctr <= 64 else { return; }
     let dr = dst[dst_off..dst_off + 64];
     let c32: i32 = ctr as! i32;
-    let pre: i64 = imax(0, c32 - 4);
+    let pre: i64 = av1_imax(0, c32 - 4);
     for i in pre { dr[i] = 0; }
     let dstart = pre;
-    let sstart: i64 = imax(0, 4 - c32);
-    let cnt:    i64 = imin(64 - c32, 8);
+    let sstart: i64 = av1_imax(0, 4 - c32);
+    let cnt:    i64 = av1_imin(64 - c32, 8);
     let cbase = line_type * 8 + sstart;
     guard cbase >= 0 && cbase + cnt <= AV1_WEDGE_BORDER.len && dstart + cnt <= 64 else { return; }
     for i in cnt { dr[dstart + i] = AV1_WEDGE_BORDER[cbase + i]; }
@@ -958,7 +917,7 @@ fn av1_mc_put_copy_u16(dst: u16[:], dst_off: i64, ds: i64, src: const u16[:], sr
     var doff = dst_off;
     var soff = src_off;
     for _ in h {
-        for x in w { dst[doff + x] = iclip(src[soff + x], 0, max_px) as! u16; }
+        for x in w { dst[doff + x] = av1_iclip(src[soff + x], 0, max_px) as! u16; }
         doff += ds;
         soff += ss;
     }
@@ -972,7 +931,7 @@ fn av1_mc_put_bilin_hv_u16(dst: u16[:], dst_off: i64, ds: i64, src: const u16[:]
         for x in w {
             let m0: i32 = mid[m_off + x];
             let m1: i32 = mid[m_off + x + 128];
-            dst[doff + x] = iclip((16 * m0 + my * (m1 - m0) + 128) >> 8, 0, max_px) as! u16;
+            dst[doff + x] = av1_iclip((16 * m0 + my * (m1 - m0) + 128) >> 8, 0, max_px) as! u16;
         }
         m_off += 128;
         doff += ds;
@@ -986,7 +945,7 @@ fn av1_mc_put_bilin_1d_u16(dst: u16[:], dst_off: i64, ds: i64, src: const u16[:]
         for x in w {
             let p0: i32 = src[soff + x];
             let p1: i32 = src[soff + x + tap_s];
-            dst[doff + x] = iclip((16 * p0 + m * (p1 - p0) + 8) >> 4, 0, max_px) as! u16;
+            dst[doff + x] = av1_iclip((16 * p0 + m * (p1 - p0) + 8) >> 4, 0, max_px) as! u16;
         }
         doff += ds;
         soff += ss;
@@ -1011,10 +970,10 @@ fn av1_mc_put_u16(
 ) {
     let max_px: i32 = (1 << bd) - 1;
     if flt_h == AV1_FILTER_BILINEAR {
-        if mx != 0 && my != 0 { av1_mc_put_bilin_hv_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, my, mid, max_px); }
-        else if mx != 0 { av1_mc_put_bilin_1d_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, 1, max_px); }
-        else if my != 0 { av1_mc_put_bilin_1d_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, my, src_stride, max_px); }
-        else { av1_mc_put_copy_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, max_px); }
+        if mx != 0 && my != 0 { av1_mc_put_bilin_hv_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, my, mid, max_px); return; }
+        if mx != 0 { av1_mc_put_bilin_1d_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, 1, max_px); return; }
+        if my != 0 { av1_mc_put_bilin_1d_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, my, src_stride, max_px); return; }
+        ktv_av1_mc_put_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, -1, -1, mid, max_px);
         return;
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
@@ -1080,10 +1039,10 @@ fn av1_mc_prep_u16(
 ) {
     let bias: i32 = if bd > 8 { 8192 } else { 0 };
     if flt_h == AV1_FILTER_BILINEAR {
-        if mx != 0 && my != 0 { av1_mc_prep_bilin_hv_u16(tmp, src, src_off, src_stride, w, h, mx, my, mid, bias); }
-        else if mx != 0 { av1_mc_prep_bilin_1d_u16(tmp, src, src_off, src_stride, w, h, mx, 1, bias); }
-        else if my != 0 { av1_mc_prep_bilin_1d_u16(tmp, src, src_off, src_stride, w, h, my, src_stride, bias); }
-        else { av1_mc_prep_copy_u16(tmp, src, src_off, src_stride, w, h, bias); }
+        if mx != 0 && my != 0 { av1_mc_prep_bilin_hv_u16(tmp, src, src_off, src_stride, w, h, mx, my, mid, bias); return; }
+        if mx != 0 { av1_mc_prep_bilin_1d_u16(tmp, src, src_off, src_stride, w, h, mx, 1, bias); return; }
+        if my != 0 { av1_mc_prep_bilin_1d_u16(tmp, src, src_off, src_stride, w, h, my, src_stride, bias); return; }
+        ktv_av1_mc_prep_u16(tmp, src, src_off, src_stride, w, h, -1, -1, mid, bias);
         return;
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
@@ -1155,7 +1114,7 @@ fn av1_mc_scaled_bilin_u16(
             let b: i32 = mid[m2_off + x];
             let v = 16 * a + dmy * (b - a);
             if is_prep { tmp[toff + x] = (((v + 8) >> 4) - bias) as! i16; }
-            else { dst[doff + x] = iclip((v + 128) >> 8, 0, max_px) as! u16; }
+            else { dst[doff + x] = av1_iclip((v + 128) >> 8, 0, max_px) as! u16; }
         }
         my += dy;
         doff += dst_stride;
@@ -1191,9 +1150,9 @@ fn av1_mc_scaled_row_u16(
     }
     let r3 = ring[3] * 128;
     if fv_off >= 0 {
-        for x in w { dst[doff + x] = iclip((av1_scaled_tap8_v(mid, ring, x, fv_off) + 512) >> 10, 0, max_px) as! u16; }
+        for x in w { dst[doff + x] = av1_iclip((av1_scaled_tap8_v(mid, ring, x, fv_off) + 512) >> 10, 0, max_px) as! u16; }
     } else {
-        for x in w { dst[doff + x] = iclip(((mid[r3 + x] as! i32) + 8) >> 4, 0, max_px) as! u16; }
+        for x in w { dst[doff + x] = av1_iclip(((mid[r3 + x] as! i32) + 8) >> 4, 0, max_px) as! u16; }
     }
 }
 
@@ -1248,7 +1207,7 @@ fn av1_mc_scaled_u16(
 }
 
 fn av1_warp_tap8_u16(src: const u16[:], off: i64, s: i64, tmx: i32) -> i32 {
-    let idx = iclip(64 + ((tmx + 512) >> 10), 0, 192);
+    let idx = av1_iclip(64 + ((tmx + 512) >> 10), 0, 192);
     let foff: i64 = idx * 8;
     return AV1_MC_WARP_FILTER[foff] * (src[off - 3 * s] as! i32) +
            AV1_MC_WARP_FILTER[foff + 1] * (src[off - 2 * s] as! i32) +
@@ -1300,7 +1259,7 @@ fn av1_warp_8x8_u16(
         for x in 8 {
             let s = av1_warp_tap8_i16(mid[..], m_off + x, 8, tmy);
             if is_prep { tmp[toff + x] = (((s + 64) >> 7) - bias) as! i16; }
-            else { dst[doff + x] = iclip((s + 1024) >> 11, 0, max_px) as! u16; }
+            else { dst[doff + x] = av1_iclip((s + 1024) >> 11, 0, max_px) as! u16; }
             tmy += abcd[2];
         }
         my += abcd[3];
@@ -1311,61 +1270,15 @@ fn av1_warp_8x8_u16(
 }
 
 simd fn av1_comp_avg_u16(dst: u16[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, bd: i32) {
-    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len else { return; }
-    let max_px: i32 = (1 << bd) - 1;
-    let bias:   i32 = if bd > 8 { 8192 } else { 0 };
-    let rnd:    i32 = 16 + bias * 2;
-    var doff = dst_off;
-    var toff: i64 = 0;
-    for _ in h {
-        let dr = dst[doff..doff + w];
-        let r1 = t1[toff..toff + w];
-        let r2 = t2[toff..toff + w];
-        for x in w { dr[x] = iclip(((r1[x] as! i32) + r2[x] + rnd) >> 5, 0, max_px) as! u16; }
-        toff += w;
-        doff += stride;
-    }
+    ktv_av1_comp_avg_u16(dst, dst_off, stride, t1, t2, w, h, bd);
 }
 
 simd fn av1_comp_w_avg_u16(dst: u16[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, wt: i32, bd: i32) {
-    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len else { return; }
-    let max_px: i32 = (1 << bd) - 1;
-    let bias:   i32 = if bd > 8 { 8192 } else { 0 };
-    let rnd:    i32 = 128 + bias * 16;
-    var doff = dst_off;
-    var toff: i64 = 0;
-    let w2 = 16 - wt;
-    for _ in h {
-        let dr = dst[doff..doff + w];
-        let r1 = t1[toff..toff + w];
-        let r2 = t2[toff..toff + w];
-        for x in w { dr[x] = iclip((r1[x] * wt + r2[x] * w2 + rnd) >> 8, 0, max_px) as! u16; }
-        toff += w;
-        doff += stride;
-    }
+    ktv_av1_comp_w_avg_u16(dst, dst_off, stride, t1, t2, w, h, wt, bd);
 }
 
 simd fn av1_comp_mask_u16(dst: u16[:], dst_off: i64, stride: i64, t1: const i16[:], t2: const i16[:], w: i64, h: i64, mask: const u8[:], mask_off: i64, bd: i32) {
-    guard w > 0 && h > 0 && stride > 0 && dst_off >= 0 && dst_off + (h - 1) * stride + w <= dst.len && w * h <= t1.len && w * h <= t2.len && mask_off >= 0 && mask_off + w * h <= mask.len else { return; }
-    let max_px: i32 = (1 << bd) - 1;
-    let bias:   i32 = if bd > 8 { 8192 } else { 0 };
-    let rnd:    i32 = 512 + bias * 64;
-    var doff = dst_off;
-    var toff: i64 = 0;
-    var moff = mask_off;
-    for _ in h {
-        let dr = dst[doff..doff + w];
-        let r1 = t1[toff..toff + w];
-        let r2 = t2[toff..toff + w];
-        let mr = mask[moff..moff + w];
-        for x in w {
-            let m: i32 = mr[x];
-            dr[x] = iclip((r1[x] * m + r2[x] * (64 - m) + rnd) >> 10, 0, max_px) as! u16;
-        }
-        toff += w;
-        moff += w;
-        doff += stride;
-    }
+    ktv_av1_comp_mask_u16(dst, dst_off, stride, t1, t2, w, h, mask, mask_off, bd);
 }
 
 fn av1_comp_w_mask_sub_row_u16(
@@ -1393,10 +1306,10 @@ fn av1_comp_w_mask_sub_row_u16(
         let a1: i32 = t1[toff + x + 1];
         let b1: i32 = t2[toff + x + 1];
         let td1 = a1 - b1;
-        let m0 = imin(38 + ((iabs(td0) + mask_rnd) >> bd), 64);
-        let m1 = imin(38 + ((iabs(td1) + mask_rnd) >> bd), 64);
-        dst[doff + x] = iclip((td0 * m0 + b0 * 64 + rnd) >> 10, 0, max_px) as! u16;
-        dst[doff + x + 1] = iclip((td1 * m1 + b1 * 64 + rnd) >> 10, 0, max_px) as! u16;
+        let m0 = av1_imin(38 + ((av1_iabs(td0) + mask_rnd) >> bd), 64);
+        let m1 = av1_imin(38 + ((av1_iabs(td1) + mask_rnd) >> bd), 64);
+        dst[doff + x] = av1_iclip((td0 * m0 + b0 * 64 + rnd) >> 10, 0, max_px) as! u16;
+        dst[doff + x + 1] = av1_iclip((td1 * m1 + b1 * 64 + rnd) >> 10, 0, max_px) as! u16;
         if !ss_ver {
             mask[moff + (x >> 1)] = ((m0 + m1 + 1 - sign) >> 1) as! u8;
         } else if (y & 1) != 0 {
@@ -1438,8 +1351,8 @@ fn av1_comp_w_mask_u16(
                 let a: i32 = t1[toff + x];
                 let b: i32 = t2[toff + x];
                 let td = a - b;
-                let m0 = imin(38 + ((iabs(td) + mask_rnd) >> bd), 64);
-                dst[doff + x] = iclip((td * m0 + b * 64 + rnd) >> 10, 0, max_px) as! u16;
+                let m0 = av1_imin(38 + ((av1_iabs(td) + mask_rnd) >> bd), 64);
+                dst[doff + x] = av1_iclip((td * m0 + b * 64 + rnd) >> 10, 0, max_px) as! u16;
                 mask[moff + x] = m0 as! u8;
             }
         }
@@ -1450,21 +1363,7 @@ fn av1_comp_w_mask_u16(
 }
 
 fn av1_blend_u16(dst: u16[:], dst_off: i64, stride: i64, tmp: const u16[:], w: i64, h: i64, mask: const u8[:], mask_off: i64, bd: i32) {
-    let max_px: i32 = (1 << bd) - 1;
-    var doff = dst_off;
-    var toff: i64 = 0;
-    var moff = mask_off;
-    for _ in h {
-        for x in w {
-            let a: i32 = dst[doff + x];
-            let b: i32 = tmp[toff + x];
-            let m: i32 = mask[moff + x];
-            dst[doff + x] = iclip((a * (64 - m) + b * m + 32) >> 6, 0, max_px) as! u16;
-        }
-        doff += stride;
-        toff += w;
-        moff += w;
-    }
+    ktv_av1_blend_u16(dst, dst_off, stride, tmp, w, h, mask, mask_off, bd);
 }
 
 fn av1_blend_v_u16(dst: u16[:], dst_off: i64, stride: i64, tmp: const u16[:], w: i64, h: i64, bd: i32) {
@@ -1477,7 +1376,7 @@ fn av1_blend_v_u16(dst: u16[:], dst_off: i64, stride: i64, tmp: const u16[:], w:
             let a: i32 = dst[doff + x];
             let b: i32 = tmp[toff + x];
             let m: i32 = AV1_OBMC_MASKS[w + x];
-            dst[doff + x] = iclip((a * (64 - m) + b * m + 32) >> 6, 0, max_px) as! u16;
+            dst[doff + x] = av1_iclip((a * (64 - m) + b * m + 32) >> 6, 0, max_px) as! u16;
         }
         doff += stride;
         toff += w;
@@ -1494,7 +1393,7 @@ fn av1_blend_h_u16(dst: u16[:], dst_off: i64, stride: i64, tmp: const u16[:], w:
         for x in w {
             let a: i32 = dst[doff + x];
             let b: i32 = tmp[toff + x];
-            dst[doff + x] = iclip((a * (64 - m) + b * m + 32) >> 6, 0, max_px) as! u16;
+            dst[doff + x] = av1_iclip((a * (64 - m) + b * m + 32) >> 6, 0, max_px) as! u16;
         }
         doff += stride;
         toff += w;
@@ -1516,18 +1415,18 @@ fn av1_emu_edge_u16(
     bd:         i32,
 ) {
     let max_px: i32 = (1 << bd) - 1;
-    let ry = iclip64(y, 0, ih - 1);
-    let rx = iclip64(x, 0, iw - 1);
+    let ry = av1_iclip64(y, 0, ih - 1);
+    let rx = av1_iclip64(x, 0, iw - 1);
     var rbase: i64 = ref_off + ry * ref_stride + rx;
-    let left_ext:  i64 = iclip64(-x, 0, bw - 1);
-    let right_ext: i64 = iclip64(x + bw - iw, 0, bw - 1);
-    let top_ext:   i64 = iclip64(-y, 0, bh - 1);
-    let bot_ext:   i64 = iclip64(y + bh - ih, 0, bh - 1);
+    let left_ext:  i64 = av1_iclip64(-x, 0, bw - 1);
+    let right_ext: i64 = av1_iclip64(x + bw - iw, 0, bw - 1);
+    let top_ext:   i64 = av1_iclip64(-y, 0, bh - 1);
+    let bot_ext:   i64 = av1_iclip64(y + bh - ih, 0, bh - 1);
     let cw = bw - left_ext - right_ext;
     let ch = bh - top_ext - bot_ext;
     var blk = top_ext * dst_stride;
     for _ in ch {
-        for i in cw { dst[blk + left_ext + i] = iclip(ref_px[rbase + i], 0, max_px) as! u16; }
+        for i in cw { dst[blk + left_ext + i] = av1_iclip(ref_px[rbase + i], 0, max_px) as! u16; }
         let lv = dst[blk + left_ext];
         for i in left_ext { dst[blk + i] = lv; }
         let rv = dst[blk + left_ext + cw - 1];
@@ -1573,10 +1472,10 @@ fn av1_superres_resize_u16(
             let foff: i64 = (mx >> 8) * 8;
             var acc: i32 = 0;
             for k in 8 {
-                let cx = iclip(sx - 3 + (k as! i32), 0, smax);
+                let cx = av1_iclip(sx - 3 + (k as! i32), 0, smax);
                 acc += AV1_RESIZE_FILTER[foff + k] * (src[soff + cx] as! i32);
             }
-            dst[doff + x] = iclip((-acc + 64) >> 7, 0, max_px) as! u16;
+            dst[doff + x] = av1_iclip((-acc + 64) >> 7, 0, max_px) as! u16;
             mx += dx;
             sx += mx >> 14;
             mx = mx & 0x3fff;

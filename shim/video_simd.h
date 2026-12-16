@@ -335,4 +335,53 @@ static inline bool ktv_plane_bounds_ok(int64_t len, int64_t off, int64_t stride,
 void ktv_vp9_copy_u16_to_u8_le_rect(
     ktv_bytes_rw dst, int64_t dst_stride, ktv_u16_ro src, int64_t src_off, int64_t src_stride, int64_t w, int64_t h);
 
+/* Wave F H.264 batched MC & MB-wide deblock kernels */
+void ktv_h264_mc_yuv_batch(
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v, int64_t y_str, int64_t c_str,
+    ktv_bytes_ro pool_y, ktv_bytes_ro pool_u, ktv_bytes_ro pool_v,
+    int64_t num_slots, int64_t y_plane_bytes, int64_t c_plane_bytes,
+    int64_t ref_w, int64_t ref_h, int64_t ref_y_str, int64_t ref_c_str,
+    ktv_i32_ro parts, int64_t n_parts);
+void ktv_h264_deblock_mb_avx2(
+    ktv_bytes_rw y_plane, ktv_bytes_rw u_plane, ktv_bytes_rw v_plane,
+    int64_t mb_x, int64_t mb_y, int64_t y_str, int64_t c_str,
+    int64_t v_bs, int64_t h_bs, ktv_i32_ro qp_params);
+
+/* Wave F AV1 LF-lvl fill, intra/CfL prediction, compound, and blend kernels */
+void ktv_av1_fill_lf_lvl_plane(
+    ktv_bytes_rw lvl, int64_t b4_stride, int32_t bx4, int32_t by4,
+    int32_t w4, int32_t h4, uint8_t v0, uint8_t v1, int64_t slot);
+void ktv_av1_intra_pred_u8(
+    ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_bytes_ro edge,
+    int64_t w, int64_t h, int32_t mode, int32_t dc_val, ktv_bytes_ro sm_w);
+void ktv_av1_intra_pred_u16(
+    ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_u16_ro edge,
+    int64_t w, int64_t h, int32_t mode, int32_t dc_val, ktv_bytes_ro sm_w, int32_t max_px);
+void ktv_av1_cfl_pred_u8(
+    ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro ac,
+    int64_t w, int64_t h, int32_t dc, int32_t alpha);
+void ktv_av1_cfl_pred_u16(
+    ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro ac,
+    int64_t w, int64_t h, int32_t dc, int32_t alpha, int32_t max_px);
+void ktv_av1_comp_avg_u8(
+    ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2, int64_t w, int64_t h);
+void ktv_av1_comp_w_avg_u8(
+    ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2, int64_t w, int64_t h, int32_t wt);
+void ktv_av1_comp_mask_u8(
+    ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2,
+    int64_t w, int64_t h, ktv_bytes_ro mask, int64_t mask_off);
+void ktv_av1_blend_u8(
+    ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_bytes_ro tmp,
+    int64_t w, int64_t h, ktv_bytes_ro mask, int64_t mask_off);
+void ktv_av1_comp_avg_u16(
+    ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2, int64_t w, int64_t h, int32_t bd);
+void ktv_av1_comp_w_avg_u16(
+    ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2, int64_t w, int64_t h, int32_t wt, int32_t bd);
+void ktv_av1_comp_mask_u16(
+    ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2,
+    int64_t w, int64_t h, ktv_bytes_ro mask, int64_t mask_off, int32_t bd);
+void ktv_av1_blend_u16(
+    ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_u16_ro tmp,
+    int64_t w, int64_t h, ktv_bytes_ro mask, int64_t mask_off, int32_t bd);
+
 #endif /* KOMETA_VIDEO_SIMD_H */

@@ -274,19 +274,27 @@ fn vp8_load_default_probs(hdr: Vp8EntropyHdr&) {
     for i in 3 { hdr.uv_mode_probs[i] = VP8_DEF_UVMODE_PROBS[i]; }
 }
 
-fn vp8_parse_inter_probs(d: Vp8BoolDecoder&, src: const u8[:], hdr: Vp8EntropyHdr&) {
-    hdr.prob_inter = d.read_lit(src, 8) as! u8;
-    hdr.prob_last = d.read_lit(src, 8) as! u8;
-    hdr.prob_gf = d.read_lit(src, 8) as! u8;
-    if d.read_bit(src) != 0 {
-        for i in 4 { hdr.y_mode_probs[i] = d.read_lit(src, 8) as! u8; }
+fn vp8_parse_inter_probs(
+    rng: u32&,
+    val: u64&,
+    bc:  i32&,
+    pos: i64&,
+    ov:  i64&,
+    src: const u8[:],
+    hdr: Vp8EntropyHdr&,
+) {
+    hdr.prob_inter = read_lit_local(rng, val, bc, pos, ov, src, 8) as! u8;
+    hdr.prob_last = read_lit_local(rng, val, bc, pos, ov, src, 8) as! u8;
+    hdr.prob_gf = read_lit_local(rng, val, bc, pos, ov, src, 8) as! u8;
+    if read_bool_local(rng, val, bc, pos, ov, src, 128) != 0 {
+        for i in 4 { hdr.y_mode_probs[i] = read_lit_local(rng, val, bc, pos, ov, src, 8) as! u8; }
     }
-    if d.read_bit(src) != 0 {
-        for i in 3 { hdr.uv_mode_probs[i] = d.read_lit(src, 8) as! u8; }
+    if read_bool_local(rng, val, bc, pos, ov, src, 128) != 0 {
+        for i in 3 { hdr.uv_mode_probs[i] = read_lit_local(rng, val, bc, pos, ov, src, 8) as! u8; }
     }
     for i in 38 {
-        if d.read_bool(src, VP8_MV_UPDATE_PROBS[i]) != 0 {
-            let x = d.read_lit(src, 7) as! i32;
+        if read_bool_local(rng, val, bc, pos, ov, src, VP8_MV_UPDATE_PROBS[i]) != 0 {
+            let x = read_lit_local(rng, val, bc, pos, ov, src, 7) as! i32;
             hdr.mv_probs[i] = (if x != 0 { x << 1 } else { 1 }) as! u8;
         }
     }
@@ -298,18 +306,28 @@ fn vp8_parse_entropy_hdr(
     hdr:   Vp8EntropyHdr&,
     is_kf: bool,
 ) {
+    var rng = d.range;
+    var val = d.value;
+    var bc = d.bit_count;
+    var pos = d.pos;
+    var ov = d.overread_bytes;
     for i in 1056 {
-        if d.read_bool(src, VP8_COEF_UPDATE_PROBS[i]) != 0 {
-            hdr.coeff_probs[i] = d.read_lit(src, 8) as! u8;
+        if read_bool_local(rng, val, bc, pos, ov, src, VP8_COEF_UPDATE_PROBS[i]) != 0 {
+            hdr.coeff_probs[i] = read_lit_local(rng, val, bc, pos, ov, src, 8) as! u8;
         }
     }
-    hdr.coeff_skip_enabled = d.read_bit(src) != 0;
+    hdr.coeff_skip_enabled = read_bool_local(rng, val, bc, pos, ov, src, 128) != 0;
     if hdr.coeff_skip_enabled {
-        hdr.coeff_skip_prob = d.read_lit(src, 8) as! u8;
+        hdr.coeff_skip_prob = read_lit_local(rng, val, bc, pos, ov, src, 8) as! u8;
     }
     if !is_kf {
-        vp8_parse_inter_probs(d, src, hdr);
+        vp8_parse_inter_probs(rng, val, bc, pos, ov, src, hdr);
     }
+    d.range = rng;
+    d.value = val;
+    d.bit_count = bc;
+    d.pos = pos;
+    d.overread_bytes = ov;
 }
 
 fn vp8_above_b_mode(mb: const Vp8MbInfo&, above: const Vp8MbInfo&, b: i64) -> i32 {

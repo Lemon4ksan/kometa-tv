@@ -112,25 +112,29 @@ fn h264_br_read_se(br: H264BitReader&, rbsp: const u8[:]) -> i32 {
 }
 
 // Unescapes NAL payload (skipping the 1-byte NAL header) into RBSP by dropping `00 00 03`.
-fn h264_unescape_rbsp(nal: const u8[:], rbsp: u8[>..]&) -> u8, u8 {
+checkfree fn h264_unescape_rbsp(nal: const u8[:], rbsp: u8[>..]&) -> u8, u8 {
     rbsp.clear();
     guard nal.len >= 1 else { return 0, 0; }
     let hdr = nal[0];
     let nal_ref_idc = (hdr >> 5) & 3;
     let nal_type = hdr & 0x1F;
-    var zeros: i32 = 0;
-    for i in 1..nal.len {
-        let b = nal[i];
-        if b == 0 {
-            zeros += 1;
-            rbsp.push(0);
-        } else if b == 3 && zeros >= 2 {
-            zeros = 0;
-        } else {
-            zeros = 0;
-            rbsp.push(b);
+    let pay = nal[1..];
+    var start: i64 = 0;
+    var i:     i64 = 0;
+    let n = pay.len;
+    while i >= 0 && i + 2 < n {
+        guard i <= pay.len else { break; }
+        let tail = pay[i..];
+        if tail.len >= 3 && tail[0] == 0 && tail[1] == 0 && tail[2] == 3 {
+            let e = i + 2;
+            if start >= 0 && start <= e && e <= pay.len { rbsp.append(pay[start..e]); }
+            start = i + 3;
+            i = start;
+            continue;
         }
+        i += 1;
     }
+    if start >= 0 && start < n { rbsp.append(pay[start..]); }
     return nal_ref_idc, nal_type;
 }
 
@@ -174,11 +178,12 @@ fn h264_next_annexb_nal(src: const u8[:], pos: i64&) -> i64, i64, bool {
 fn h264_next_avcc_nal(src: const u8[:], nal_len_size: i32, pos: i64&) -> i64, i64, bool {
     let nls: i64 = nal_len_size;
     let p = pos;
-    guard nls >= 1 && nls <= 4 && p >= 0 && p + nls <= src.len else {
+    let end = p + nls;
+    guard nls >= 1 && nls <= 4 && p >= 0 && p <= end && end <= src.len else {
         pos = src.len;
         return 0, 0, false;
     }
-    let tail = src[p..p + nls];
+    let tail = src[p..end];
     guard tail.len >= nls else {
         pos = src.len;
         return 0, 0, false;

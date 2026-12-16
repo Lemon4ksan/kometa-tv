@@ -7,6 +7,19 @@
 // - Macroblock raster deblocking respecting disable_deblocking_filter_idc (0, 1, 2)
 namespace kometa_video;
 
+extern fn ktv_h264_deblock_mb_avx2(
+    y_plane:   u8[:],
+    u_plane:   u8[:],
+    v_plane:   u8[:],
+    mb_x:      i64,
+    mb_y:      i64,
+    y_str:     i64,
+    c_str:     i64,
+    v_bs:      i64,
+    h_bs:      i64,
+    qp_params: const i32[:],
+) = "ktv_h264_deblock_mb_avx2";
+
 extern fn ktv_h264_deblock_mb_inter(
     y_plane: u8[:],
     u_plane: u8[:],
@@ -1589,11 +1602,83 @@ checkfree fn h264_deblock_mb_intra(
     );
 }
 
-checkfree inline fn h264_deblock_can_edge0(qm: const H264MbDeblockInfo&, pm: const H264MbDeblockInfo&) -> bool {
-    return !pm.is_intra && qm.qp_y == pm.qp_y && qm.qp_cb == pm.qp_cb && qm.qp_cr == pm.qp_cr;
+checkfree inline fn h264_deblock_pack_qp(idx: i32, alpha: i32, beta: i32) -> i32 {
+    return (idx & 0xFF) | ((alpha & 0xFF) << 8) | ((beta & 0xFF) << 16);
 }
 
-checkfree inline fn h264_deblock_mb_inter_simd(
+checkfree inline fn h264_deblock_fill_mb_qps(
+    pm:      const H264MbDeblockInfo&,
+    qm:      const H264MbDeblockInfo&,
+    base_y:  i32,
+    base_u:  i32,
+    base_v:  i32,
+    out_qps: i32[:],
+    out_off: i64,
+) {
+    guard out_off >= 0 && out_off + 3 <= out_qps.len else { return; }
+    if qm.qp_y == pm.qp_y && qm.qp_cb == pm.qp_cb && qm.qp_cr == pm.qp_cr {
+        out_qps[out_off + 0] = base_y;
+        out_qps[out_off + 1] = base_u;
+        out_qps[out_off + 2] = base_v;
+        return;
+    }
+    let oa: i32 = qm.filter_off_a;
+    let ob: i32 = qm.filter_off_b;
+    var ay: i32 = 0;
+    var by: i32 = 0;
+    let iy = h264_deblock_ab(h264_qp_avg(pm.qp_y, qm.qp_y), oa, ob, ay, by);
+    var au: i32 = 0;
+    var bu: i32 = 0;
+    let iu = h264_deblock_ab(h264_qp_avg(pm.qp_cb, qm.qp_cb), oa, ob, au, bu);
+    var av = au;
+    var bv = bu;
+    var iv = iu;
+    if pm.qp_cr != pm.qp_cb || qm.qp_cr != qm.qp_cb {
+        iv = h264_deblock_ab(h264_qp_avg(pm.qp_cr, qm.qp_cr), oa, ob, av, bv);
+    }
+    out_qps[out_off + 0] = h264_deblock_pack_qp(iy, ay, by);
+    out_qps[out_off + 1] = h264_deblock_pack_qp(iu, au, bu);
+    out_qps[out_off + 2] = h264_deblock_pack_qp(iv, av, bv);
+}
+
+checkfree inline fn h264_deblock_edge0_bs_any(
+    mb_x:    i64,
+    mb_y:    i64,
+    mb_w:    i64,
+    is_vert: bool,
+    pm:      const H264MbDeblockInfo&,
+    qm:      const H264MbDeblockInfo&,
+    mv_grid: const H264Mv[:],
+    mv_l1:   const H264Mv[:],
+    use_l1:  bool,
+) -> i64 {
+    if qm.disable_idc == 2 && qm.slice_id != pm.slice_id { return 0; }
+    if qm.is_intra || pm.is_intra { return 0x4444; }
+    return h264_deblock_edge0_bs(mb_x, mb_y, mb_w, is_vert, pm, qm, mv_grid, mv_l1, use_l1);
+}
+
+checkfree inline fn h264_deblock_mb_dir_bs(
+    mb_x:    i64,
+    mb_y:    i64,
+    mb_w:    i64,
+    is_vert: bool,
+    pm_nb:   const H264MbDeblockInfo&,
+    qm:      const H264MbDeblockInfo&,
+    mv_grid: const H264Mv[:],
+    mv_l1:   const H264Mv[:],
+    use_l1:  bool,
+) -> i64 {
+    var bs: i64 = if qm.is_intra {
+        if qm.transform_8x8 { 0x0000333300000000 } else { 0x3333333333330000 }
+    } else {
+        h264_deblock_internal_bs(mb_x, mb_y, mb_w, is_vert, qm, mv_grid, mv_l1, use_l1)
+    };
+    let has_nb = if is_vert { mb_x > 0 } else { mb_y > 0 };
+    if has_nb { bs |= h264_deblock_edge0_bs_any(mb_x, mb_y, mb_w, is_vert, pm_nb, qm, mv_grid, mv_l1, use_l1); }
+    return bs;
+}
+
+checkfree inline fn h264_deblock_mb_simd(
     y_plane: u8[:],
     u_plane: u8[:],
     v_plane: u8[:],
@@ -1608,12 +1693,16 @@ checkfree inline fn h264_deblock_mb_inter_simd(
     mv_grid: const H264Mv[:],
     mv_l1:   const H264Mv[:],
     use_l1:  bool,
-    idx_a_y: i32,
-    alpha_y: i32,
-    beta_y:  i32,
 ) {
+    let v_bs = h264_deblock_mb_dir_bs(mb_x, mb_y, mb_w, true, pm_left, qm, mv_grid, mv_l1, use_l1);
+    let h_bs = h264_deblock_mb_dir_bs(mb_x, mb_y, mb_w, false, pm_top, qm, mv_grid, mv_l1, use_l1);
+    if (v_bs | h_bs) == 0 { return; }
+
     let oa: i32 = qm.filter_off_a;
     let ob: i32 = qm.filter_off_b;
+    var alpha_y: i32 = 0;
+    var beta_y:  i32 = 0;
+    let idx_a_y = h264_deblock_ab(qm.qp_y, oa, ob, alpha_y, beta_y);
     var alpha_u: i32 = 0;
     var beta_u:  i32 = 0;
     let idx_u = h264_deblock_ab(qm.qp_cb, oa, ob, alpha_u, beta_u);
@@ -1621,46 +1710,14 @@ checkfree inline fn h264_deblock_mb_inter_simd(
     var beta_v = beta_u;
     var idx_v = idx_u;
     if qm.qp_cr != qm.qp_cb { idx_v = h264_deblock_ab(qm.qp_cr, oa, ob, alpha_v, beta_v); }
-    var v_bs = h264_deblock_internal_bs(mb_x, mb_y, mb_w, true, qm, mv_grid, mv_l1, use_l1);
-    if mb_x > 0 {
-        if h264_deblock_can_edge0(qm, pm_left) {
-            v_bs |= h264_deblock_edge0_bs(mb_x, mb_y, mb_w, true, pm_left, qm, mv_grid, mv_l1, use_l1);
-        } else {
-            h264_deblock_mb_edge0(
-                y_plane, u_plane, v_plane, y_str, c_str, mb_x, mb_y, mb_w, true, pm_left, qm, mv_grid, mv_l1, use_l1,
-                idx_a_y, alpha_y, beta_y,
-            );
-        }
-    }
-    var h_bs = h264_deblock_internal_bs(mb_x, mb_y, mb_w, false, qm, mv_grid, mv_l1, use_l1);
-    if mb_y == 0 || h264_deblock_can_edge0(qm, pm_top) {
-        if mb_y > 0 {
-            h_bs |= h264_deblock_edge0_bs(mb_x, mb_y, mb_w, false, pm_top, qm, mv_grid, mv_l1, use_l1);
-        }
-        if (v_bs | h_bs) != 0 {
-            ktv_h264_deblock_mb_inter(
-                y_plane, u_plane, v_plane, mb_x, mb_y, y_str, c_str, v_bs, h_bs,
-                idx_a_y, alpha_y, beta_y, idx_u, alpha_u, beta_u, idx_v, alpha_v, beta_v,
-            );
-        }
-        return;
-    }
-    if v_bs != 0 {
-        ktv_h264_deblock_mb_inter(
-            y_plane, u_plane, v_plane, mb_x, mb_y, y_str, c_str, v_bs, 0,
-            idx_a_y, alpha_y, beta_y, idx_u, alpha_u, beta_u, idx_v, alpha_v, beta_v,
-        );
-    }
-    h264_deblock_mb_edge0(
-        y_plane, u_plane, v_plane, y_str, c_str, mb_x, mb_y, mb_w, false, pm_top, qm, mv_grid, mv_l1, use_l1,
-        idx_a_y, alpha_y, beta_y,
-    );
-    if h_bs != 0 {
-        ktv_h264_deblock_mb_inter(
-            y_plane, u_plane, v_plane, mb_x, mb_y, y_str, c_str, 0, h_bs,
-            idx_a_y, alpha_y, beta_y, idx_u, alpha_u, beta_u, idx_v, alpha_v, beta_v,
-        );
-    }
+
+    let py = h264_deblock_pack_qp(idx_a_y, alpha_y, beta_y);
+    let pu = h264_deblock_pack_qp(idx_u, alpha_u, beta_u);
+    let pv = h264_deblock_pack_qp(idx_v, alpha_v, beta_v);
+    var qps: i32[9] = [py, pu, pv, py, pu, pv, py, pu, pv];
+    if (v_bs & 0xFFFF) != 0 { h264_deblock_fill_mb_qps(pm_left, qm, py, pu, pv, qps[..], 3); }
+    if (h_bs & 0xFFFF) != 0 { h264_deblock_fill_mb_qps(pm_top, qm, py, pu, pv, qps[..], 6); }
+    ktv_h264_deblock_mb_avx2(y_plane, u_plane, v_plane, mb_x, mb_y, y_str, c_str, v_bs, h_bs, qps[..]);
 }
 
 checkfree fn h264_deblock_mb_inter_scalar(
@@ -1719,20 +1776,20 @@ checkfree fn h264_deblock_mb(
     mv_grid: const H264Mv[:],
     mv_l1:   const H264Mv[:],
     use_l1:  bool,
+    simd_on: bool,
 ) {
     if qm.disable_idc == 1 { return; }
+    if simd_on {
+        h264_deblock_mb_simd(
+            y_plane, u_plane, v_plane, y_str, c_str, mb_x, mb_y, mb_w, pm_left, pm_top, qm, mv_grid, mv_l1, use_l1,
+        );
+        return;
+    }
     var alpha_y: i32 = 0;
     var beta_y:  i32 = 0;
     let idx_a_y = h264_deblock_ab(qm.qp_y, qm.filter_off_a, qm.filter_off_b, alpha_y, beta_y);
     if qm.is_intra {
         h264_deblock_mb_intra(
-            y_plane, u_plane, v_plane, y_str, c_str, mb_x, mb_y, mb_w, pm_left, pm_top, qm, mv_grid, mv_l1, use_l1,
-            idx_a_y, alpha_y, beta_y,
-        );
-        return;
-    }
-    if simd_enabled() {
-        h264_deblock_mb_inter_simd(
             y_plane, u_plane, v_plane, y_str, c_str, mb_x, mb_y, mb_w, pm_left, pm_top, qm, mv_grid, mv_l1, use_l1,
             idx_a_y, alpha_y, beta_y,
         );
@@ -1757,17 +1814,21 @@ checkfree fn h264_deblock_mb_row(
     mv_grid: const H264Mv[:],
     mv_l1:   const H264Mv[:],
     use_l1:  bool,
+    simd_on: bool,
 ) {
     guard mb_w > 0 && mb_row.len >= mb_w && top_row.len >= mb_w else { return; }
     let qm0 .= mb_row[0];
     let top0 .= top_row[0];
-    h264_deblock_mb(y_plane, u_plane, v_plane, y_str, c_str, 0, mb_y, mb_w, qm0, top0, qm0, mv_grid, mv_l1, use_l1);
+    h264_deblock_mb(
+        y_plane, u_plane, v_plane, y_str, c_str, 0, mb_y, mb_w, qm0, top0, qm0, mv_grid, mv_l1, use_l1, simd_on,
+    );
     for mb_x in 1..mb_w {
         let qm .= mb_row[mb_x];
         let pm_left .= mb_row[mb_x - 1];
         let pm_top .= top_row[mb_x];
         h264_deblock_mb(
             y_plane, u_plane, v_plane, y_str, c_str, mb_x, mb_y, mb_w, pm_left, pm_top, qm, mv_grid, mv_l1, use_l1,
+            simd_on,
         );
     }
 }
@@ -1789,6 +1850,7 @@ checkfree fn h264_deblock_frame_impl(
         return;
     }
     if use_l1 && mv_l1.len < mb_w * mb_h * 16 { return; }
+    let simd_on = simd_enabled();
     for mb_y in mb_h {
         let row0 = mb_y * mb_w;
         let row1 = row0 + mb_w;
@@ -1800,7 +1862,7 @@ checkfree fn h264_deblock_frame_impl(
         }
         h264_deblock_mb_row(
             y_plane, u_plane, v_plane, y_str, c_str, mb_y, mb_w,
-            mb_info[row0..row1], mb_info[top0..top1], mv_grid, mv_l1, use_l1,
+            mb_info[row0..row1], mb_info[top0..top1], mv_grid, mv_l1, use_l1, simd_on,
         );
     }
 }

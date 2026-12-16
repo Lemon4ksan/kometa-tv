@@ -4,6 +4,54 @@
 // AV1 intra edge preparation, directional/smooth/Paeth/filter prediction, CFL, and palette.
 namespace kometa_video;
 
+extern fn ktv_av1_intra_pred_u8(
+    dst:     u8[:],
+    dst_off: i64,
+    stride:  i64,
+    edge:    const u8[:],
+    w:       i64,
+    h:       i64,
+    mode:    i32,
+    dc_val:  i32,
+    sm_w:    const u8[:],
+) = "ktv_av1_intra_pred_u8";
+
+extern fn ktv_av1_intra_pred_u16(
+    dst:     u16[:],
+    dst_off: i64,
+    stride:  i64,
+    edge:    const u16[:],
+    w:       i64,
+    h:       i64,
+    mode:    i32,
+    dc_val:  i32,
+    sm_w:    const u8[:],
+    max_px:  i32,
+) = "ktv_av1_intra_pred_u16";
+
+extern fn ktv_av1_cfl_pred_u8(
+    dst:     u8[:],
+    dst_off: i64,
+    stride:  i64,
+    ac:      const i16[:],
+    w:       i64,
+    h:       i64,
+    dc:      i32,
+    alpha:   i32,
+) = "ktv_av1_cfl_pred_u8";
+
+extern fn ktv_av1_cfl_pred_u16(
+    dst:     u16[:],
+    dst_off: i64,
+    stride:  i64,
+    ac:      const i16[:],
+    w:       i64,
+    h:       i64,
+    dc:      i32,
+    alpha:   i32,
+    max_px:  i32,
+) = "ktv_av1_cfl_pred_u16";
+
 const AV1_IMPL_DC:       i32 = 0;
 const AV1_IMPL_VERT:     i32 = 1;
 const AV1_IMPL_HOR:      i32 = 2;
@@ -46,9 +94,9 @@ fn av1_dc_scale_rect(s: i32, w: i64, h: i64, bd: i32) -> i32 {
 
 fn av1_paeth_px(left: i32, top: i32, tl: i32) -> i32 {
     let base = left + top - tl;
-    let ld = iabs(left - base);
-    let td = iabs(top - base);
-    let tld = iabs(tl - base);
+    let ld = av1_iabs(left - base);
+    let td = av1_iabs(top - base);
+    let tld = av1_iabs(tl - base);
     if ld <= td && ld <= tld { return left; }
     if td <= tld { return top; }
     return tl;
@@ -115,7 +163,7 @@ fn av1_cfl_ac_finish(ac: i16[:], active_h: i64, cw: i64, ch: i64) {
 
 fn av1_cfl_delta(alpha: i32, ac_val: i32) -> i32 {
     let diff = alpha * ac_val;
-    let mag = (iabs(diff) + 32) >> 6;
+    let mag = (av1_iabs(diff) + 32) >> 6;
     return if diff < 0 { -mag } else { mag };
 }
 
@@ -510,30 +558,30 @@ fn av1_filter_edge(
 ) {
     let kbase: i64 = (str - 1) * 5;
     let l0, l1 = av1_filter_edge_bounds(lim0, lim1, sz);
-    for i in l0 { out[out_off + i] = inp[in_base + iclip(i as! i32, from, to - 1)]; }
+    for i in l0 { out[out_off + i] = inp[in_base + av1_iclip(i as! i32, from, to - 1)]; }
     for i in l0..l1 {
         var s: i32 = 0;
         for j in 5 {
-            let idx = iclip((i - 2 + j) as! i32, from, to - 1);
+            let idx = av1_iclip((i - 2 + j) as! i32, from, to - 1);
             s += (inp[in_base + idx] as! i32) * AV1_EDGE_FLT_K[kbase + j];
         }
         out[out_off + i] = ((s + 8) >> 4) as! u8;
     }
-    for i in l1..sz { out[out_off + i] = inp[in_base + iclip(i as! i32, from, to - 1)]; }
+    for i in l1..sz { out[out_off + i] = inp[in_base + av1_iclip(i as! i32, from, to - 1)]; }
 }
 
 fn av1_upsample_edge(out: u8[:], out_off: i64, hsz: i64, inp: const u8[:], in_base: i64, from: i32, to: i32) {
     for i in hsz - 1 {
-        out[out_off + i * 2] = inp[in_base + iclip(i as! i32, from, to - 1)];
+        out[out_off + i * 2] = inp[in_base + av1_iclip(i as! i32, from, to - 1)];
         var s: i32 = 0;
         for j in 4 {
-            let idx = iclip((i + j - 1) as! i32, from, to - 1);
+            let idx = av1_iclip((i + j - 1) as! i32, from, to - 1);
             s += (inp[in_base + idx] as! i32) * AV1_EDGE_UP_K[j];
         }
         out[out_off + i * 2 + 1] = clamp_u8((s + 8) >> 4);
     }
     let last = hsz - 1;
-    out[out_off + last * 2] = inp[in_base + iclip(last as! i32, from, to - 1)];
+    out[out_off + last * 2] = inp[in_base + av1_iclip(last as! i32, from, to - 1)];
 }
 
 fn av1_z1_prep(
@@ -844,13 +892,7 @@ fn av1_cfl_pred(
     alpha:   i32,
 ) {
     let dc = av1_dc_gen(edge, w, h, dc_mode);
-    for y in h {
-        let roff = dst_off + y * stride;
-        let aoff = y * w;
-        for x in w {
-            dst[roff + x] = clamp_u8(dc + av1_cfl_delta(alpha, ac[aoff + x]));
-        }
-    }
+    ktv_av1_cfl_pred_u8(dst, dst_off, stride, ac, w, h, dc, alpha);
 }
 
 fn av1_pal_pred(dst: u8[:], dst_off: i64, stride: i64, pal: const u8[:], idx: const u8[:], w: i64, h: i64) {
@@ -883,19 +925,9 @@ fn av1_intra_pred(
     flt_en:  bool,
 ) {
     if mode == AV1_IMPL_DC || mode == AV1_IMPL_TOP_DC || mode == AV1_IMPL_LEFT_DC || mode == AV1_IMPL_DC_128 {
-        av1_ipred_splat(dst, dst_off, stride, w, h, av1_dc_gen(edge, w, h, mode) as! u8);
-    } else if mode == AV1_IMPL_VERT {
-        av1_ipred_vert(dst, dst_off, stride, edge, w, h);
-    } else if mode == AV1_IMPL_HOR {
-        av1_ipred_hor(dst, dst_off, stride, edge, w, h);
-    } else if mode == AV1_IMPL_PAETH {
-        av1_ipred_paeth(dst, dst_off, stride, edge, w, h);
-    } else if mode == AV1_IMPL_SMOOTH {
-        av1_ipred_smooth(dst, dst_off, stride, edge, w, h);
-    } else if mode == AV1_IMPL_SMOOTH_V {
-        av1_ipred_smooth_v(dst, dst_off, stride, edge, w, h);
-    } else if mode == AV1_IMPL_SMOOTH_H {
-        av1_ipred_smooth_h(dst, dst_off, stride, edge, w, h);
+        ktv_av1_intra_pred_u8(dst, dst_off, stride, edge, w, h, mode, av1_dc_gen(edge, w, h, mode), AV1_SM_WEIGHTS[..]);
+    } else if mode == AV1_IMPL_VERT || mode == AV1_IMPL_HOR || mode == AV1_IMPL_PAETH || mode == AV1_IMPL_SMOOTH || mode == AV1_IMPL_SMOOTH_V || mode == AV1_IMPL_SMOOTH_H {
+        ktv_av1_intra_pred_u8(dst, dst_off, stride, edge, w, h, mode, 0, AV1_SM_WEIGHTS[..]);
     } else if mode == AV1_IMPL_FILTER {
         av1_ipred_filter(dst, dst_off, stride, edge, w, h, ang);
     } else if mode == AV1_IMPL_Z1 {
@@ -1101,7 +1133,7 @@ checkfree fn av1_ipred_paeth_u16(dst: u16[:], dst_off: i64, stride: i64, edge: c
         let left: i32 = edge[li];
         for x in w {
             let top: i32 = top_sub[x];
-            row[x] = iclip(av1_paeth_px(left, top, tl), 0, max_px) as! u16;
+            row[x] = av1_iclip(av1_paeth_px(left, top, tl), 0, max_px) as! u16;
         }
         roff += stride;
     }
@@ -1125,7 +1157,7 @@ checkfree fn av1_ipred_smooth_u16(dst: u16[:], dst_off: i64, stride: i64, edge: 
         for x in w {
             let wx:  i32 = sm_x[x];
             let top: i32 = top_sub[x];
-            row[x] = iclip(av1_smooth_px(top, bot, left, right, wy, wx), 0, max_px) as! u16;
+            row[x] = av1_iclip(av1_smooth_px(top, bot, left, right, wy, wx), 0, max_px) as! u16;
         }
         roff += stride;
     }
@@ -1144,7 +1176,7 @@ checkfree fn av1_ipred_smooth_v_u16(dst: u16[:], dst_off: i64, stride: i64, edge
         let wy: i32 = AV1_SM_WEIGHTS[h + y];
         for x in w {
             let top: i32 = top_sub[x];
-            row[x] = iclip(av1_smooth_1d_px(top, bot, wy), 0, max_px) as! u16;
+            row[x] = av1_iclip(av1_smooth_1d_px(top, bot, wy), 0, max_px) as! u16;
         }
         roff += stride;
     }
@@ -1164,7 +1196,7 @@ checkfree fn av1_ipred_smooth_h_u16(dst: u16[:], dst_off: i64, stride: i64, edge
         let left: i32 = edge[li];
         for x in w {
             let wx: i32 = sm_x[x];
-            row[x] = iclip(av1_smooth_1d_px(left, right, wx), 0, max_px) as! u16;
+            row[x] = av1_iclip(av1_smooth_1d_px(left, right, wx), 0, max_px) as! u16;
         }
         roff += stride;
     }
@@ -1176,16 +1208,16 @@ fn av1_filter_edge_u16(
 ) {
     let kbase: i64 = (str - 1) * 5;
     let l0, l1 = av1_filter_edge_bounds(lim0, lim1, sz);
-    for i in l0 { out[out_off + i] = inp[in_base + iclip(i as! i32, from, to - 1)]; }
+    for i in l0 { out[out_off + i] = inp[in_base + av1_iclip(i as! i32, from, to - 1)]; }
     for i in l0..l1 {
         var s: i32 = 0;
         for j in 5 {
-            let idx = iclip((i - 2 + j) as! i32, from, to - 1);
+            let idx = av1_iclip((i - 2 + j) as! i32, from, to - 1);
             s += (inp[in_base + idx] as! i32) * AV1_EDGE_FLT_K[kbase + j];
         }
-        out[out_off + i] = iclip((s + 8) >> 4, 0, max_px) as! u16;
+        out[out_off + i] = av1_iclip((s + 8) >> 4, 0, max_px) as! u16;
     }
-    for i in l1..sz { out[out_off + i] = inp[in_base + iclip(i as! i32, from, to - 1)]; }
+    for i in l1..sz { out[out_off + i] = inp[in_base + av1_iclip(i as! i32, from, to - 1)]; }
 }
 
 fn av1_upsample_edge_u16(
@@ -1193,16 +1225,16 @@ fn av1_upsample_edge_u16(
     in_base: i64, from: i32, to: i32, max_px: i32,
 ) {
     for i in hsz - 1 {
-        out[out_off + i * 2] = inp[in_base + iclip(i as! i32, from, to - 1)];
+        out[out_off + i * 2] = inp[in_base + av1_iclip(i as! i32, from, to - 1)];
         var s: i32 = 0;
         for j in 4 {
-            let idx = iclip((i + j - 1) as! i32, from, to - 1);
+            let idx = av1_iclip((i + j - 1) as! i32, from, to - 1);
             s += (inp[in_base + idx] as! i32) * AV1_EDGE_UP_K[j];
         }
-        out[out_off + i * 2 + 1] = iclip((s + 8) >> 4, 0, max_px) as! u16;
+        out[out_off + i * 2 + 1] = av1_iclip((s + 8) >> 4, 0, max_px) as! u16;
     }
     let last = hsz - 1;
-    out[out_off + last * 2] = inp[in_base + iclip(last as! i32, from, to - 1)];
+    out[out_off + last * 2] = inp[in_base + av1_iclip(last as! i32, from, to - 1)];
 }
 
 fn av1_z1_prep_u16(
@@ -1244,7 +1276,7 @@ fn av1_ipred_z1_u16(
             }
             let p0: i32 = top_out[base];
             let p1: i32 = top_out[base + 1];
-            dst[roff + x] = iclip(av1_interp_64(p0, p1, frac), 0, max_px) as! u16;
+            dst[roff + x] = av1_iclip(av1_interp_64(p0, p1, frac), 0, max_px) as! u16;
             base += binc;
         }
         xpos += dx;
@@ -1291,13 +1323,13 @@ fn av1_z2_px_u16(edge2: const u16[:], left_base: i64, base_x: i64, frac_x: i32, 
     if base_x >= 0 {
         let p0: i32 = edge2[64 + base_x];
         let p1: i32 = edge2[65 + base_x];
-        return iclip(av1_interp_64(p0, p1, frac_x), 0, max_px) as! u16;
+        return av1_iclip(av1_interp_64(p0, p1, frac_x), 0, max_px) as! u16;
     }
     let by: i64 = ypos >> 6;
     let fy: i32 = ypos & 0x3e;
     let p0: i32 = edge2[left_base - by];
     let p1: i32 = edge2[left_base - by - 1];
-    return iclip(av1_interp_64(p0, p1, fy), 0, max_px) as! u16;
+    return av1_iclip(av1_interp_64(p0, p1, fy), 0, max_px) as! u16;
 }
 
 fn av1_ipred_z2_u16(
@@ -1364,7 +1396,7 @@ fn av1_ipred_z3_u16(
             }
             let p0: i32 = left_buf[max_base - base];
             let p1: i32 = left_buf[max_base - base - 1];
-            dst[dst_off + y * stride + x] = iclip(av1_interp_64(p0, p1, frac), 0, max_px) as! u16;
+            dst[dst_off + y * stride + x] = av1_iclip(av1_interp_64(p0, p1, frac), 0, max_px) as! u16;
             base += binc;
         }
         ypos += dy;
@@ -1379,7 +1411,7 @@ fn av1_filter_intra_4x2_u16(
     for yy in 2 {
         let roff = dst_off + yy * stride;
         for xx in 4 {
-            dst[roff + xx] = iclip(av1_filter_intra_tap(fbase + yy * 4 + xx, p0, p1, p2, p3, p4, p5, p6), 0, max_px) as! u16;
+            dst[roff + xx] = av1_iclip(av1_filter_intra_tap(fbase + yy * 4 + xx, p0, p1, p2, p3, p4, p5, p6), 0, max_px) as! u16;
         }
     }
 }
@@ -1458,13 +1490,7 @@ fn av1_cfl_pred_u16(
 ) {
     let max_px: i32 = (1 << bd) - 1;
     let dc = av1_dc_gen_u16(edge, w, h, dc_mode, bd);
-    for y in h {
-        let roff = dst_off + y * stride;
-        let aoff = y * w;
-        for x in w {
-            dst[roff + x] = iclip(dc + av1_cfl_delta(alpha, ac[aoff + x]), 0, max_px) as! u16;
-        }
-    }
+    ktv_av1_cfl_pred_u16(dst, dst_off, stride, ac, w, h, dc, alpha, max_px);
 }
 
 fn av1_pal_pred_u16(dst: u16[:], dst_off: i64, stride: i64, pal: const u16[:], idx: const u8[:], w: i64, h: i64) {
@@ -1488,19 +1514,9 @@ fn av1_intra_pred_u16(
 ) {
     let max_px: i32 = (1 << bd) - 1;
     if mode == AV1_IMPL_DC || mode == AV1_IMPL_TOP_DC || mode == AV1_IMPL_LEFT_DC || mode == AV1_IMPL_DC_128 {
-        av1_ipred_splat_u16(dst, dst_off, stride, w, h, iclip(av1_dc_gen_u16(edge, w, h, mode, bd), 0, max_px) as! u16);
-    } else if mode == AV1_IMPL_VERT {
-        av1_ipred_vert_u16(dst, dst_off, stride, edge, w, h);
-    } else if mode == AV1_IMPL_HOR {
-        av1_ipred_hor_u16(dst, dst_off, stride, edge, w, h);
-    } else if mode == AV1_IMPL_PAETH {
-        av1_ipred_paeth_u16(dst, dst_off, stride, edge, w, h, max_px);
-    } else if mode == AV1_IMPL_SMOOTH {
-        av1_ipred_smooth_u16(dst, dst_off, stride, edge, w, h, max_px);
-    } else if mode == AV1_IMPL_SMOOTH_V {
-        av1_ipred_smooth_v_u16(dst, dst_off, stride, edge, w, h, max_px);
-    } else if mode == AV1_IMPL_SMOOTH_H {
-        av1_ipred_smooth_h_u16(dst, dst_off, stride, edge, w, h, max_px);
+        ktv_av1_intra_pred_u16(dst, dst_off, stride, edge, w, h, mode, av1_dc_gen_u16(edge, w, h, mode, bd), AV1_SM_WEIGHTS[..], max_px);
+    } else if mode == AV1_IMPL_VERT || mode == AV1_IMPL_HOR || mode == AV1_IMPL_PAETH || mode == AV1_IMPL_SMOOTH || mode == AV1_IMPL_SMOOTH_V || mode == AV1_IMPL_SMOOTH_H {
+        ktv_av1_intra_pred_u16(dst, dst_off, stride, edge, w, h, mode, 0, AV1_SM_WEIGHTS[..], max_px);
     } else if mode == AV1_IMPL_FILTER {
         av1_ipred_filter_u16(dst, dst_off, stride, edge, w, h, ang, max_px);
     } else if mode == AV1_IMPL_Z1 {

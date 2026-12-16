@@ -30,7 +30,7 @@ checkfree fn refill_val(
         }
         return val, bc, p, ov;
     }
-    if bc >= 1 && bc <= 8 && p <= src.len - 6 {
+    if bc >= 0 && bc <= 8 && p <= src.len - 6 {
         let s = src[p..p + 6];
         let w: u64 = ((s[0] as! u64) << 40)
             | ((s[1] as! u64) << 32)
@@ -183,6 +183,25 @@ checkfree inline fn read_bit(d: Vp8BoolDecoder&, src: const u8[:]) -> i32 {
     return d.read_bool(src, 128);
 }
 
+// Decodes an `n`-bit unsigned literal MSB-first with register-cached decoder state (`0 <= n <= 32`).
+checkfree inline fn read_lit_local(
+    rng: u32&,
+    val: u64&,
+    bc:  i32&,
+    pos: i64&,
+    ov:  i64&,
+    src: const u8[:],
+    n:   i32,
+) -> u32 {
+    guard n > 0 && n <= 32 else { return 0; }
+    var out: u32 = 0;
+    for _ in n {
+        let b = read_bool_local(rng, val, bc, pos, ov, src, 128) as! u32;
+        out = (out << 1) | b;
+    }
+    return out;
+}
+
 // Decodes an `n`-bit unsigned literal MSB-first with `prob = 128` (`0 <= n <= 32`).
 checkfree fn read_lit(d: Vp8BoolDecoder&, src: const u8[:], n: i32) -> u32 {
     guard n > 0 && n <= 32 else { return 0; }
@@ -191,11 +210,7 @@ checkfree fn read_lit(d: Vp8BoolDecoder&, src: const u8[:], n: i32) -> u32 {
     var bc = d.bit_count;
     var pos = d.pos;
     var ov = d.overread_bytes;
-    var out: u32 = 0;
-    for _ in n {
-        let b = read_bool_local(rng, val, bc, pos, ov, src, 128) as! u32;
-        out = (out << 1) | b;
-    }
+    let out = read_lit_local(rng, val, bc, pos, ov, src, n);
     d.range = rng;
     d.value = val;
     d.bit_count = bc;

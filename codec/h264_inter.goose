@@ -131,6 +131,26 @@ extern fn ktv_h264_mc_chroma(
     h:         i64,
 ) = "ktv_h264_mc_chroma";
 
+extern fn ktv_h264_mc_yuv_batch(
+    dst_y:         u8[:],
+    dst_u:         u8[:],
+    dst_v:         u8[:],
+    y_str:         i64,
+    c_str:         i64,
+    pool_y:        const u8[:],
+    pool_u:        const u8[:],
+    pool_v:        const u8[:],
+    num_slots:     i64,
+    y_plane_bytes: i64,
+    c_plane_bytes: i64,
+    ref_w:         i64,
+    ref_h:         i64,
+    ref_y_str:     i64,
+    ref_c_str:     i64,
+    parts:         const i32[:],
+    n_parts:       i64,
+) = "ktv_h264_mc_yuv_batch";
+
 // Partition geometry tags for directional MV prediction (Section 8.4.1.3.1).
 const H264_PART_OTHER:    i32 = 0;
 const H264_PART_16X8_TOP: i32 = 1;
@@ -218,9 +238,9 @@ checkfree fn h264_mc_copy_plane_inbounds(
 checkfree fn h264_load_luma_ref_row(srow: const u8[:], drow: u8[:], ref_w: i64, ix: i64, pw: i64) {
     guard ref_w >= 1 && pw >= 1 && srow.len >= ref_w && drow.len >= pw else { return; }
     for pc in pw {
-        var sx = ix + pc - 2;
-        if sx < 0 { sx = 0; }
-        if sx >= ref_w { sx = ref_w - 1; }
+        let raw_x = ix + pc - 2;
+        let sx = if raw_x < 0 { 0 } else if raw_x >= ref_w { ref_w - 1 } else { raw_x };
+        guard sx >= 0 && sx < srow.len else { return; }
         drow[pc] = srow[sx];
     }
 }
@@ -237,9 +257,7 @@ checkfree fn h264_load_luma_ref_patch_row(
     dro:       i64,
     patch:     u8[:],
 ) {
-    var sy = sy_raw;
-    if sy < 0 { sy = 0; }
-    if sy >= ref_h { sy = ref_h - 1; }
+    let sy = if sy_raw < 0 { 0 } else if sy_raw >= ref_h { ref_h - 1 } else { sy_raw };
     let sro = sy * ref_str;
     let sre = sro + ref_w;
     let dre = dro + pw;
@@ -366,7 +384,9 @@ checkfree fn h264_mc_luma_h(
         guard doff >= 0 && doff <= de && de <= dst.len && soff >= 0 && soff <= se && se <= src.len else { return; }
         let drow = dst[doff..de];
         let srow = src[soff..se];
-        guard drow.len >= w && srow.len >= w + 5 && int_end <= srow.len else { return; }
+        guard drow.len >= w && srow.len >= w + 5 && int_off >= 0 && int_off <= int_end && int_end <= srow.len else {
+            return;
+        }
         if dx == 2 {
             h264_luma_h_tap_row(drow, srow, w);
         } else {

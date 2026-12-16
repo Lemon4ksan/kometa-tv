@@ -235,6 +235,101 @@ fn av1_write_eob_2d(
     return rc_eob;
 }
 
+checkfree inline fn av1_ac_2d_ctx(
+    lv:         const u8[:],
+    stride:     i64,
+    xi:         i64,
+    yi:         i64,
+    lo_sub:     const u8[:],
+    hi_mag_out: i32&,
+) -> i64 {
+    guard lv.len >= 65 && stride >= 4 && stride <= 32 && lo_sub.len >= 25 else {
+        hi_mag_out = 0;
+        return 0;
+    }
+    var mag: i32 = (lv[1] as! i32) + lv[stride] + lv[stride + 1];
+    hi_mag_out = mag;
+    mag += (lv[2] as! i32) + lv[2 * stride];
+    let cx:     i64 = av1_iclip64(xi, 0, 4);
+    let cy:     i64 = av1_iclip64(yi, 0, 4);
+    let hi_lvl: i64 = (mag + 64) >> 7;
+    let hi_c:   i64 = av1_iclip64(hi_lvl, 0, 4);
+    let lo_idx: i64 = cy * 5 + cx;
+    guard lo_idx >= 0 && lo_idx < 25 else { return 0; }
+    return lo_sub[lo_idx] + hi_c;
+}
+
+inline fn av1_ac_decode_nonzero(
+    ts:        Av1TileState&,
+    src:       const u8[:],
+    lv:        u8[:],
+    t_in:      i32,
+    dif:       u64&,
+    rng:       u32&,
+    cnt:       i32&,
+    pos:       i64&,
+    tx_ctx_lo: i64,
+    chroma:    i64,
+    y_flag:    bool,
+    hi_mag:    i32,
+) -> i32 {
+    var t = t_in;
+    if t == 3 {
+        ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt; ts.msac.pos = pos;
+        t = av1_decode_ac_hi_br(ts, src, tx_ctx_lo, chroma, y_flag, hi_mag & 63);
+        dif = ts.msac.dif; rng = ts.msac.rng; cnt = ts.msac.cnt; pos = ts.msac.pos;
+        if lv.len > 0 { lv[0] = (t + (3 << 6)) as! u8; }
+        return t;
+    }
+    if lv.len > 0 { lv[0] = (t * 0x41) as! u8; }
+    return t;
+}
+
+fn av1_decode_ac_2d_loop(
+    ts:        Av1TileState&,
+    src:       const u8[:],
+    levels:    u8[:],
+    cf:        i32[:],
+    sc:        const u16[:],
+    lo_sub:    const u8[:],
+    cdf_sub:   u16[:],
+    eob64:     i64,
+    tx_ctx_lo: i64,
+    chroma:    i64,
+    stride:    i64,
+    shift:     u32,
+    mask:      i64,
+    rc_start:  i64,
+) -> i64 {
+    var rc_cur = rc_start;
+    var dif = ts.msac.dif;
+    var rng = ts.msac.rng;
+    var cnt = ts.msac.cnt;
+    var pos = ts.msac.pos;
+    let upd = ts.msac.allow_update_cdf;
+    for k in 0..(eob64 - 1) {
+        let i = eob64 - 1 - k;
+        let rc_i: i64 = sc[i];
+        if rc_i < 0 || rc_i >= 1024 || rc_i >= levels.len { break; }
+        let lv = levels[rc_i..];
+        let xi = rc_i >> shift;
+        let yi = rc_i & mask;
+        var hi_mag: i32 = 0;
+        let lctx = av1_ac_2d_ctx(lv, stride, xi, yi, lo_sub, hi_mag);
+        var t = av1_msac_decode_sym3_reg(dif, rng, cnt, pos, src, cdf_sub, lctx * 4, upd);
+        if t == 0 {
+            if lv.len > 0 { lv[0] = 0; }
+            cf[rc_i] = 0;
+            continue;
+        }
+        t = av1_ac_decode_nonzero(ts, src, lv, t, dif, rng, cnt, pos, tx_ctx_lo, chroma, (xi | yi) > 1, hi_mag);
+        cf[rc_i] = (t << 11) | (rc_cur as! i32);
+        rc_cur = rc_i;
+    }
+    ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt; ts.msac.pos = pos;
+    return rc_cur;
+}
+
 fn av1_decode_ac_tokens_2d(
     w:         Av1TileWork&,
     ts:        Av1TileState&,
@@ -254,48 +349,18 @@ fn av1_decode_ac_tokens_2d(
     let scan = av1_scan_table(tx);
     let eob64: i64 = eob;
     guard eob64 > 0 && eob64 < scan.len else { return 0; }
-    var rc_cur = av1_write_eob_2d(w, ts, src, scan, eob, tx_ctx, tx_ctx_lo, chroma, slw, slh, shift, mask);
+    let rc_cur = av1_write_eob_2d(w, ts, src, scan, eob, tx_ctx, tx_ctx_lo, chroma, slw, slh, shift, mask);
     let levels = w.levels[..];
     let cf = w.cf[..];
     let cdf2d = ts.cdf.coef_base_tok_2d[..];
     let lo_tbl = AV1_LO_CTX_OFFSETS[..];
     let cdf_base = tx_ctx * 104;
-    guard levels.len >= 1280 && cf.len >= 1024 && stride >= 4 && stride <= 32 && lo_off >= 0 && lo_off + 25 <= lo_tbl.len && cdf_base >= 0 && cdf_base + 104 <= cdf2d.len else { return rc_cur; }
-    var dif = ts.msac.dif;
-    var rng = ts.msac.rng;
-    var cnt = ts.msac.cnt;
-    let upd = ts.msac.allow_update_cdf;
-    var i: i64 = eob64 - 1;
-    while i > 0 {
-        let rc_i: i64 = scan[i];
-        if rc_i < 0 || rc_i >= 1024 { break; }
-        let xi = rc_i >> shift;
-        let yi = rc_i & mask;
-        var mag: i32 = (levels[rc_i + 1] as! i32) + levels[rc_i + stride] + levels[rc_i + stride + 1];
-        let hi_mag = mag;
-        mag += (levels[rc_i + 2] as! i32) + levels[rc_i + 2 * stride];
-        let cx:   i64 = imin(xi as! i32, 4);
-        let cy:   i64 = imin(yi as! i32, 4);
-        let lctx: i64 = lo_tbl[lo_off + cy * 5 + cx] + imin((mag + 64) >> 7, 4);
-        var t = av1_msac_decode_sym3_reg(dif, rng, cnt, ts.msac, src, cdf2d, cdf_base + lctx * 4, upd);
-        if t == 3 {
-            ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt;
-            t = av1_decode_ac_hi_br(ts, src, tx_ctx_lo, chroma, (xi | yi) > 1, hi_mag & 63);
-            dif = ts.msac.dif; rng = ts.msac.rng; cnt = ts.msac.cnt;
-            levels[rc_i] = (t + (3 << 6)) as! u8;
-        } else {
-            levels[rc_i] = (t * 0x41) as! u8;
-        }
-        if t != 0 {
-            cf[rc_i] = (t << 11) | (rc_cur as! i32);
-            rc_cur = rc_i;
-        } else {
-            cf[rc_i] = 0;
-        }
-        i -= 1;
-    }
-    ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt;
-    return rc_cur;
+    guard levels.len >= 1280 && cf.len >= 1024 && stride >= 4 && stride <= 32 && lo_off >= 0 && lo_off <= lo_tbl.len && cdf_base >= 0 && cdf_base <= cdf2d.len else { return rc_cur; }
+    let lo_sub = lo_tbl[lo_off..];
+    let cdf_sub = cdf2d[cdf_base..];
+    let sc = scan[0..eob64];
+    guard lo_sub.len >= 25 && cdf_sub.len >= 104 else { return rc_cur; }
+    return av1_decode_ac_2d_loop(ts, src, levels, cf, sc, lo_sub, cdf_sub, eob64, tx_ctx_lo, chroma, stride, shift, mask, rc_cur);
 }
 
 fn av1_write_eob_1d(
@@ -324,14 +389,59 @@ fn av1_write_eob_1d(
     return rc_eob;
 }
 
-checkfree inline fn av1_ac_1d_lctx(levels: const u8[:], loff: i64, stride: i64, yi: i64, hi_mag: i32&) -> i64 {
-    guard loff >= 0 && loff <= levels.len && stride >= 4 else { return 0; }
-    let lv = levels[loff..];
-    guard stride < lv.len && 4 < lv.len else { return 0; }
-    var mag: i32 = (lv[1] as! i32) + lv[stride] + lv[2];
-    hi_mag = mag;
-    mag += (lv[3] as! i32) + lv[4];
-    return imin(yi as! i32, 2) * 5 + imin((mag + 64) >> 7, 4);
+checkfree inline fn av1_ac_1d_ctx(lv: const u8[:], yi: i64, hi_mag_out: i32&) -> i64 {
+    guard lv.len >= 17 else {
+        hi_mag_out = 0;
+        return 0;
+    }
+    let hi_mag: i32 = (lv[1] as! i32) + lv[16] + lv[2];
+    hi_mag_out = hi_mag;
+    let mag:    i32 = hi_mag + lv[3] + lv[4];
+    let cy:     i64 = if yi < 2 { yi } else { 2 };
+    let hi_lvl: i64 = (mag + 64) >> 7;
+    return cy * 5 + av1_iclip64(hi_lvl, 0, 4);
+}
+
+fn av1_decode_ac_1d_h_loop(
+    ts:        Av1TileState&,
+    src:       const u8[:],
+    levels:    u8[:],
+    cf:        i32[:],
+    cdf_sub:   u16[:],
+    eob64:     i64,
+    tx_ctx_lo: i64,
+    chroma:    i64,
+    shift:     u32,
+    mask:      i64,
+    rc_start:  i64,
+) -> i64 {
+    var dif = ts.msac.dif;
+    var rng = ts.msac.rng;
+    var cnt = ts.msac.cnt;
+    var pos = ts.msac.pos;
+    let upd = ts.msac.allow_update_cdf;
+    var rc_cur = rc_start;
+    for k in 0..(eob64 - 1) {
+        let i = eob64 - 1 - k;
+        let xi = i & mask;
+        let yi = i >> shift;
+        let loff = xi * 16 + yi;
+        if loff < 0 || loff >= levels.len { break; }
+        let lv = levels[loff..];
+        var hi_mag: i32 = 0;
+        let lctx = av1_ac_1d_ctx(lv, yi, hi_mag);
+        var t = av1_msac_decode_sym3_reg(dif, rng, cnt, pos, src, cdf_sub, lctx * 4, upd);
+        if t == 0 {
+            if lv.len > 0 { lv[0] = 0; }
+            cf[i] = 0;
+            continue;
+        }
+        t = av1_ac_decode_nonzero(ts, src, lv, t, dif, rng, cnt, pos, tx_ctx_lo, chroma, yi != 0, hi_mag);
+        cf[i] = (t << 11) | (rc_cur as! i32);
+        rc_cur = i;
+    }
+    ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt; ts.msac.pos = pos;
+    return rc_cur;
 }
 
 fn av1_decode_ac_tokens_1d_h(
@@ -351,40 +461,11 @@ fn av1_decode_ac_tokens_1d_h(
     let cf = w.cf[..];
     let cdf1d = ts.cdf.coef_base_tok_1d[..];
     let cdf_base = tx_ctx * 60;
-    guard levels.len >= 1280 && cf.len >= 1024 && stride == 16 else { return rc_start; }
-    var dif = ts.msac.dif;
-    var rng = ts.msac.rng;
-    var cnt = ts.msac.cnt;
-    let upd = ts.msac.allow_update_cdf;
-    var rc_cur = rc_start;
-    var i: i64 = (eob as! i64) - 1;
-    while i > 0 {
-        let xi = i & mask;
-        let yi = i >> shift;
-        let loff = xi * 16 + yi;
-        if loff < 0 || loff + 16 >= levels.len || i < 0 || i >= cf.len { break; }
-        var hi_mag: i32 = (levels[loff + 1] as! i32) + levels[loff + 16] + levels[loff + 2];
-        let mag:  i32 = hi_mag + levels[loff + 3] + levels[loff + 4];
-        let lctx: i64 = (imin(yi as! i32, 2) as! i64) * 5 + imin((mag + 64) >> 7, 4);
-        var t = av1_msac_decode_sym3_reg(dif, rng, cnt, ts.msac, src, cdf1d, cdf_base + lctx * 4, upd);
-        if t == 3 {
-            ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt;
-            t = av1_decode_ac_hi_br(ts, src, tx_ctx_lo, chroma, yi != 0, hi_mag & 63);
-            dif = ts.msac.dif; rng = ts.msac.rng; cnt = ts.msac.cnt;
-            levels[loff] = (t + (3 << 6)) as! u8;
-        } else {
-            levels[loff] = (t * 0x41) as! u8;
-        }
-        if t != 0 {
-            cf[i] = (t << 11) | (rc_cur as! i32);
-            rc_cur = i;
-        } else {
-            cf[i] = 0;
-        }
-        i -= 1;
-    }
-    ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt;
-    return rc_cur;
+    let eob64: i64 = eob;
+    guard eob64 > 0 && levels.len >= 1280 && cf.len >= 1024 && eob64 <= cf.len && stride == 16 && cdf_base >= 0 && cdf_base <= cdf1d.len else { return rc_start; }
+    let cdf_sub = cdf1d[cdf_base..];
+    guard cdf_sub.len >= 60 else { return rc_start; }
+    return av1_decode_ac_1d_h_loop(ts, src, levels, cf, cdf_sub, eob64, tx_ctx_lo, chroma, shift, mask, rc_start);
 }
 
 fn av1_decode_ac_tokens_1d_v(
@@ -406,40 +487,37 @@ fn av1_decode_ac_tokens_1d_v(
     let cf = w.cf[..];
     let cdf1d = ts.cdf.coef_base_tok_1d[..];
     let cdf_base = tx_ctx * 60;
-    guard levels.len >= 1280 && cf.len >= 1024 && stride == 16 else { return rc_start; }
+    let eob64: i64 = eob;
+    guard eob64 > 0 && levels.len >= 1280 && cf.len >= 1024 && stride == 16 && cdf_base >= 0 && cdf_base <= cdf1d.len else { return rc_start; }
+    let cdf_sub = cdf1d[cdf_base..];
+    guard cdf_sub.len >= 60 else { return rc_start; }
     var dif = ts.msac.dif;
     var rng = ts.msac.rng;
     var cnt = ts.msac.cnt;
+    var pos = ts.msac.pos;
     let upd = ts.msac.allow_update_cdf;
     var rc_cur = rc_start;
-    var i: i64 = (eob as! i64) - 1;
-    while i > 0 {
+    for k in 0..(eob64 - 1) {
+        let i = eob64 - 1 - k;
         let xi = i & mask;
         let yi = i >> shift;
         let rc_i = (xi << shift2) | yi;
         let loff = xi * 16 + yi;
-        if loff < 0 || loff + 16 >= levels.len || rc_i < 0 || rc_i >= cf.len { break; }
-        var hi_mag: i32 = (levels[loff + 1] as! i32) + levels[loff + 16] + levels[loff + 2];
-        let mag:  i32 = hi_mag + levels[loff + 3] + levels[loff + 4];
-        let lctx: i64 = (imin(yi as! i32, 2) as! i64) * 5 + imin((mag + 64) >> 7, 4);
-        var t = av1_msac_decode_sym3_reg(dif, rng, cnt, ts.msac, src, cdf1d, cdf_base + lctx * 4, upd);
-        if t == 3 {
-            ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt;
-            t = av1_decode_ac_hi_br(ts, src, tx_ctx_lo, chroma, yi != 0, hi_mag & 63);
-            dif = ts.msac.dif; rng = ts.msac.rng; cnt = ts.msac.cnt;
-            levels[loff] = (t + (3 << 6)) as! u8;
-        } else {
-            levels[loff] = (t * 0x41) as! u8;
-        }
-        if t != 0 {
-            cf[rc_i] = (t << 11) | (rc_cur as! i32);
-            rc_cur = rc_i;
-        } else {
+        if loff < 0 || loff >= levels.len || rc_i < 0 || rc_i >= cf.len { break; }
+        let lv = levels[loff..];
+        var hi_mag: i32 = 0;
+        let lctx = av1_ac_1d_ctx(lv, yi, hi_mag);
+        var t = av1_msac_decode_sym3_reg(dif, rng, cnt, pos, src, cdf_sub, lctx * 4, upd);
+        if t == 0 {
+            if lv.len > 0 { lv[0] = 0; }
             cf[rc_i] = 0;
+            continue;
         }
-        i -= 1;
+        t = av1_ac_decode_nonzero(ts, src, lv, t, dif, rng, cnt, pos, tx_ctx_lo, chroma, yi != 0, hi_mag);
+        cf[rc_i] = (t << 11) | (rc_cur as! i32);
+        rc_cur = rc_i;
     }
-    ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt;
+    ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt; ts.msac.pos = pos;
     return rc_cur;
 }
 
@@ -516,7 +594,7 @@ fn av1_dequant_golomb(
     tok_out = tok;
     let coef_mx: i32 = (1 << (7 + bd)) - 1;
     var dq: i32 = ((((base as! i64) * tok) & 0xffffff) >> dq_shift) as! i32;
-    dq = imin(dq, coef_mx + sign);
+    dq = av1_imin(dq, coef_mx + sign);
     return if sign != 0 { -dq } else { dq };
 }
 
@@ -534,17 +612,18 @@ fn av1_dequant_ac_list_noqm(
     var dif = ts.msac.dif;
     var rng = ts.msac.rng;
     var cnt = ts.msac.cnt;
+    var pos = ts.msac.pos;
     var rc = rc_start;
     var cul = cul_in;
     while rc > 0 {
         if rc >= 1024 { break; }
-        let sign = av1_msac_decode_bool_equi_reg(dif, rng, cnt, ts.msac, src);
+        let sign = av1_msac_decode_bool_equi_reg(dif, rng, cnt, pos, src);
         let rc_tok = cf[rc];
         var tok: i32 = rc_tok >> 11;
         if tok == 15 {
-            ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt;
+            ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt; ts.msac.pos = pos;
             cf[rc] = av1_dequant_golomb(ts, src, ac_dq, dq_shift, sign, w.bd, tok);
-            dif = ts.msac.dif; rng = ts.msac.rng; cnt = ts.msac.cnt;
+            dif = ts.msac.dif; rng = ts.msac.rng; cnt = ts.msac.cnt; pos = ts.msac.pos;
         } else {
             let dq = (ac_dq * tok) >> dq_shift;
             let neg = -dq;
@@ -553,7 +632,7 @@ fn av1_dequant_ac_list_noqm(
         cul += tok;
         rc = rc_tok & 0x3ff;
     }
-    ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt;
+    ts.msac.dif = dif; ts.msac.rng = rng; ts.msac.cnt = cnt; ts.msac.pos = pos;
     return cul;
 }
 
@@ -621,8 +700,8 @@ fn av1_resolve_txtp(
 fn av1_prepare_levels_grid(w: Av1TileWork&, tx: i32, tx_class: i32, stride_out: i64&, lo_off_out: i64&) {
     let lw = AV1_TXFM_DIMS[tx * 8 + 2] as! i32;
     let lh = AV1_TXFM_DIMS[tx * 8 + 3] as! i32;
-    let slw = imin(lw, 3);
-    let slh = imin(lh, 3);
+    let slw = av1_imin(lw, 3);
+    let slh = av1_imin(lh, 3);
     let nonsq: i64 = if tx >= AV1_RTX_4X8 { 1 } else { 0 };
     lo_off_out = (nonsq + (tx & nonsq)) * 25;
     let stride: i64 = if tx_class == AV1_TX_CLASS_2D { 4 << (slh as! u32) } else { 16 };
@@ -687,7 +766,7 @@ fn av1_dequant_coefs(
     let use_qm = hdr.quant.qm && !hdr.seg.lossless[seg_id] && txtp < AV1_IDTX && qm_lvl < 15;
     let dq_tbl = if ts.use_frame_dq { w.dq_frame[..] } else { ts.dq_sb[..] };
     let dq_base = (seg_id as! i64) * 6 + (pl as! i64) * 2;
-    let dq_shift: u32 = imax(0, (tctx as! i32) - 2) as! u32;
+    let dq_shift: u32 = av1_imax(0, (tctx as! i32) - 2) as! u32;
     var dc_sign_lvl: i32 = 0x40;
     var cul:         i32 = 0;
     if dc_tok != 0 {
@@ -696,7 +775,7 @@ fn av1_dequant_coefs(
     if rc > 0 {
         cul = av1_dequant_ac_list(w, ts, src, rc, dq_tbl[dq_base + 1], dq_shift, tx, qm_lvl, cflag as! i32, use_qm, cul);
     }
-    return (imin(cul, 63) | dc_sign_lvl) as! u8;
+    return (av1_imin(cul, 63) | dc_sign_lvl) as! u8;
 }
 
 fn av1_decode_coefs(
@@ -729,8 +808,8 @@ fn av1_decode_coefs(
     }
     txtp = av1_resolve_txtp(hdr, ts, src, tx, b, intra, chroma, txtp);
     let tx_class: i32 = AV1_TX_TYPE_CLASS[txtp];
-    let slw = imin(AV1_TXFM_DIMS[tx * 8 + 2], 3);
-    let slh = imin(AV1_TXFM_DIMS[tx * 8 + 3], 3);
+    let slw = av1_imin(AV1_TXFM_DIMS[tx * 8 + 2], 3);
+    let slh = av1_imin(AV1_TXFM_DIMS[tx * 8 + 3], 3);
     let eob = av1_decode_eob(ts, src, tx_ctx, slw + slh, cflag, if tx_class != 0 { 1 } else { 0 });
     var stride: i64 = 0;
     var lo_off: i64 = 0;
@@ -815,7 +894,7 @@ fn av1_pal_parse_new(
         let step_min: i32 = if pl == 0 { 1 } else { 0 };
         while i < pal_sz {
             let delta = av1_msac_decode_bools(ts.msac, src, bits);
-            prev = imin(prev + delta + step_min, 255);
+            prev = av1_imin(prev + delta + step_min, 255);
             w.pal[poff + i] = prev as! u8;
             i += 1;
             if prev + step_min >= 255 {
@@ -823,7 +902,7 @@ fn av1_pal_parse_new(
                 break;
             }
             let rem = 255 - prev - step_min;
-            bits = imin(bits, 1 + (floor_log2_u64(rem as! u64) as! i32));
+            bits = av1_imin(bits, 1 + (floor_log2_u64(rem as! u64) as! i32));
         }
     }
     av1_pal_merge_used(w.pal[..], poff, pal_sz, n_used, used);
@@ -894,7 +973,7 @@ fn av1_pal_parse_new_u16(
         let step_min: i32 = if pl == 0 { 1 } else { 0 };
         while i < pal_sz {
             let delta = av1_msac_decode_bools(ts.msac, src, bits);
-            prev = imin(prev + delta + step_min, max_val);
+            prev = av1_imin(prev + delta + step_min, max_val);
             w.pal16[poff + i] = prev as! u16;
             i += 1;
             if prev + step_min >= max_val {
@@ -902,7 +981,7 @@ fn av1_pal_parse_new_u16(
                 break;
             }
             let rem = max_val - prev - step_min;
-            bits = imin(bits, 1 + (floor_log2_u64(rem as! u64) as! i32));
+            bits = av1_imin(bits, 1 + (floor_log2_u64(rem as! u64) as! i32));
         }
     }
     av1_pal_merge_used_u16(w.pal16[..], poff, pal_sz, n_used, used);
@@ -1036,15 +1115,15 @@ fn av1_pal_bin_pixel(w: Av1TileWork&, ts: Av1TileState&, src: const u8[:], pl: i
 }
 
 fn av1_pal_multi_diag(w: Av1TileWork&, ts: Av1TileState&, src: const u8[:], cdf_off: i64, pal_sz: i32, i: i32, pw: i32, ph: i32, stride: i64) {
-    var j = imin(i, pw - 1);
-    let last = imax(0, i - ph + 1);
+    var j = av1_imin(i, pw - 1);
+    let last = av1_imax(0, i - ph + 1);
     if i == j {
         let pos = (i - j) * stride + j;
         let l = w.pal_tmp[pos - 1] as! i64;
         w.pal_tmp[pos] = av1_pal_decode_sym(ts, src, ts.cdf.m_color_map[cdf_off..], pal_sz, av1_pal_order(l, l, l));
         j -= 1;
     }
-    let end_j = imax(last, 1);
+    let end_j = av1_imax(last, 1);
     while j >= end_j {
         let pos = (i - j) * stride + j;
         let l = w.pal_tmp[pos - 1] as! i64;
@@ -1071,8 +1150,8 @@ fn av1_read_pal_indices(w: Av1TileWork&, ts: Av1TileState&, src: const u8[:], ds
     let n_diag = pw + ph - 1;
     if pal_sz == 2 {
         for i in 1..n_diag {
-            let first = imin(i, pw - 1);
-            let last = imax(0, i - ph + 1);
+            let first = av1_imin(i, pw - 1);
+            let last = av1_imax(0, i - ph + 1);
             var j = first;
             while j >= last {
                 av1_pal_bin_pixel(w, ts, src, pl, (i - j) * stride + j, i - j, j, stride);
@@ -1173,8 +1252,8 @@ fn av1_recon_intra_y_tx(
     var txtp:   i32 = 0;
     var cf_ctx: u8  = 0x40;
     let eob = av1_decode_coefs(w, ts, hdr, src, a_ctx.lcoef[..], bx4 + x, w.l_ctx.lcoef[..], by4 + y, b.tx, b, true, 0, txtp, cf_ctx);
-    av1_fill_u8(a_ctx.lcoef[..], bx4 + x, imin(tw, w.bw - w.bx), cf_ctx);
-    av1_fill_u8(w.l_ctx.lcoef[..], by4 + y, imin(th, w.bh - w.by), cf_ctx);
+    av1_fill_u8(a_ctx.lcoef[..], bx4 + x, av1_imin(tw, w.bw - w.bx), cf_ctx);
+    av1_fill_u8(w.l_ctx.lcoef[..], by4 + y, av1_imin(th, w.bh - w.by), cf_ctx);
     if eob >= 0 { av1_inv_txfm_add_y(w, dst_off, eob, b.tx, txtp); }
 }
 
@@ -1211,8 +1290,8 @@ fn av1_recon_intra_y_quad(
     let am = a_ctx.mode[bx4] as! i32;
     let lm = w.l_ctx.mode[by4] as! i32;
     let is_sm = (am >= 9 && am <= 11) || (lm >= 9 && lm <= 11);
-    let sub_w4 = imin(w4, init_x + 16);
-    let sub_h4 = imin(h4, init_y + 16);
+    let sub_w4 = av1_imin(w4, init_x + 16);
+    let sub_h4 = av1_imin(h4, init_y + 16);
     let sb_has_tr = init_x + 16 < w4 || (init_y == 0 && (intra_ef & AV1_EDGE_I444_TR) != 0);
     let sb_has_bl = init_x == 0 && (init_y + 16 < h4 || (intra_ef & AV1_EDGE_I444_BL) != 0);
     let save_bx = w.bx;
@@ -1389,8 +1468,8 @@ fn av1_recon_intra_uv_tx(
     var txtp:   i32 = 0;
     var cf_ctx: u8  = 0x40;
     let eob = av1_decode_coefs(w, ts, hdr, src, a_ctx.ccoef[..], pl * 32 + cbx4 + x, w.l_ctx.ccoef[..], pl * 32 + cby4 + y, b.uvtx, b, true, 1 + (pl as! i32), txtp, cf_ctx);
-    let ctw = imin(utw, (w.bw - w.bx + w.ss_hor) >> w.ss_hor);
-    let cth = imin(uth, (w.bh - w.by + w.ss_ver) >> w.ss_ver);
+    let ctw = av1_imin(utw, (w.bw - w.bx + w.ss_hor) >> w.ss_hor);
+    let cth = av1_imin(uth, (w.bh - w.by + w.ss_ver) >> w.ss_ver);
     av1_fill_u8(a_ctx.ccoef[..], pl * 32 + cbx4 + x, ctw, cf_ctx);
     av1_fill_u8(w.l_ctx.ccoef[..], pl * 32 + cby4 + y, cth, cf_ctx);
     if eob >= 0 { av1_inv_txfm_add_uv(w, pl, dst_off, eob, b.uvtx, txtp); }
@@ -1509,7 +1588,7 @@ fn av1_recon_intra_uv_quad(
     av1_recon_intra_uv_loop(
         w, ts, seq, hdr, src, b, a_ctx, cbx4, cby4,
         init_x >> w.ss_hor, init_y >> w.ss_ver,
-        imin(cw4, (init_x + 16) >> w.ss_hor), imin(ch4, (init_y + 16) >> w.ss_ver),
+        av1_imin(cw4, (init_x + 16) >> w.ss_hor), av1_imin(ch4, (init_y + 16) >> w.ss_ver),
         uv_has_tr, uv_has_bl,
     );
 }
@@ -1531,8 +1610,8 @@ fn av1_recon_b_intra(
     let cby4 = by4 >> w.ss_ver;
     let bw4 = AV1_BLOCK_DIMS[bs * 4] as! i32;
     let bh4 = AV1_BLOCK_DIMS[bs * 4 + 1] as! i32;
-    let w4 = imin(bw4, w.bw - w.bx);
-    let h4 = imin(bh4, w.bh - w.by);
+    let w4 = av1_imin(bw4, w.bw - w.bx);
+    let h4 = av1_imin(bh4, w.bh - w.by);
     let cw4 = (w4 + w.ss_hor) >> w.ss_hor;
     let ch4 = (h4 + w.ss_ver) >> w.ss_ver;
     let cbw4 = (bw4 + w.ss_hor) >> w.ss_hor;
@@ -1564,6 +1643,39 @@ fn av1_ref_plane_u16(w: const Av1TileWork&, slot: i64, pl: i32) -> const u16[:],
     return w.pool_v16[..], slot * w.slot_cap_uv, w.uv_stride;
 }
 
+fn av1_mc_unscaled_mt_bilin_u16(
+    w:        Av1TileWork&,
+    dst16_px: u16[:],
+    dst16:    i16[:],
+    dst_off:  i64,
+    ds:       i64,
+    bw:       i64,
+    bh:       i64,
+    dx:       i64,
+    dy:       i64,
+    pw:       i32,
+    ph:       i32,
+    pre:      i64,
+    post:     i64,
+    hmx:      i64,
+    hmy:      i64,
+    amx:      i32,
+    amy:      i32,
+    flt_h:    i32,
+    flt_v:    i32,
+    pl:       i32,
+    ref_slot: i64,
+    is_prep:  bool,
+) {
+    ktv_av1_mt_emu_edge_u16(w.mt_ctx_id, ref_slot, pl, bw + hmx * (pre + post), bh + hmy * (pre + post), pw, ph, dx - hmx * pre, dy - hmy * pre, w.emu16[..], 192, w.bd);
+    let emu_off = 192 * hmy * pre + hmx * pre;
+    if is_prep {
+        av1_mc_prep_u16(dst16, w.emu16[..], emu_off, 192, bw, bh, amx, amy, flt_h, flt_v, w.mc_mid[..], w.bd);
+        return;
+    }
+    av1_mc_put_u16(dst16_px, dst_off, ds, w.emu16[..], emu_off, 192, bw, bh, amx, amy, flt_h, flt_v, w.mc_mid[..], w.bd);
+}
+
 fn av1_mc_unscaled_mt_u16(
     w:        Av1TileWork&,
     dst16_px: u16[:],
@@ -1588,25 +1700,19 @@ fn av1_mc_unscaled_mt_u16(
     ref_slot: i64,
     is_prep:  bool,
 ) {
-    if flt_h != AV1_FILTER_BILINEAR {
-        let fh_off = av1_subpel_tap_off(flt_h, amx, bw);
-        let fv_off = av1_subpel_tap_off(flt_v, amy, bh);
-        if is_prep {
-            let bias: i32 = if w.bd > 8 { 8192 } else { 0 };
-            ktv_av1_mt_mc_prep_u16(w.mt_ctx_id, ref_slot, pl, dst16, pw, ph, dx, dy, pre, post, hmx, hmy, bw, bh, fh_off, fv_off, w.mc_mid[..], w.emu16[..], w.bd, bias);
-            return;
-        }
-        let max_px: i32 = (1 << (w.bd as! u32)) - 1;
-        ktv_av1_mt_mc_put_u16(w.mt_ctx_id, ref_slot, pl, dst16_px, dst_off, ds, pw, ph, dx, dy, pre, post, hmx, hmy, bw, bh, fh_off, fv_off, w.mc_mid[..], w.emu16[..], w.bd, max_px);
+    if flt_h == AV1_FILTER_BILINEAR && (amx != 0 || amy != 0) {
+        av1_mc_unscaled_mt_bilin_u16(w, dst16_px, dst16, dst_off, ds, bw, bh, dx, dy, pw, ph, pre, post, hmx, hmy, amx, amy, flt_h, flt_v, pl, ref_slot, is_prep);
         return;
     }
-    ktv_av1_mt_emu_edge_u16(w.mt_ctx_id, ref_slot, pl, bw + hmx * (pre + post), bh + hmy * (pre + post), pw, ph, dx - hmx * pre, dy - hmy * pre, w.emu16[..], 192, w.bd);
-    let emu_off = 192 * hmy * pre + hmx * pre;
+    let fh_off: i64 = if flt_h == AV1_FILTER_BILINEAR { -1 } else { av1_subpel_tap_off(flt_h, amx, bw) };
+    let fv_off: i64 = if flt_h == AV1_FILTER_BILINEAR { -1 } else { av1_subpel_tap_off(flt_v, amy, bh) };
     if is_prep {
-        av1_mc_prep_u16(dst16, w.emu16[..], emu_off, 192, bw, bh, amx, amy, flt_h, flt_v, w.mc_mid[..], w.bd);
+        let bias: i32 = if w.bd > 8 { 8192 } else { 0 };
+        ktv_av1_mt_mc_prep_u16(w.mt_ctx_id, ref_slot, pl, dst16, pw, ph, dx, dy, pre, post, hmx, hmy, bw, bh, fh_off, fv_off, w.mc_mid[..], w.emu16[..], w.bd, bias);
         return;
     }
-    av1_mc_put_u16(dst16_px, dst_off, ds, w.emu16[..], emu_off, 192, bw, bh, amx, amy, flt_h, flt_v, w.mc_mid[..], w.bd);
+    let max_px: i32 = (1 << (w.bd as! u32)) - 1;
+    ktv_av1_mt_mc_put_u16(w.mt_ctx_id, ref_slot, pl, dst16_px, dst_off, ds, pw, ph, dx, dy, pre, post, hmx, hmy, bw, bh, fh_off, fv_off, w.mc_mid[..], w.emu16[..], w.bd, max_px);
 }
 
 fn av1_mc_unscaled_u16(
@@ -1681,9 +1787,9 @@ fn av1_mc_unscaled_mt_8(
     ref_slot: i64,
     is_prep:  bool,
 ) {
-    if flt_h != AV1_FILTER_BILINEAR {
-        let fh_off = av1_subpel_tap_off(flt_h, amx, bw);
-        let fv_off = av1_subpel_tap_off(flt_v, amy, bh);
+    if flt_h != AV1_FILTER_BILINEAR || (amx == 0 && amy == 0) {
+        let fh_off: i64 = if flt_h == AV1_FILTER_BILINEAR { -1 } else { av1_subpel_tap_off(flt_h, amx, bw) };
+        let fv_off: i64 = if flt_h == AV1_FILTER_BILINEAR { -1 } else { av1_subpel_tap_off(flt_v, amy, bh) };
         if is_prep {
             ktv_av1_mt_mc_prep_u8(w.mt_ctx_id, ref_slot, pl, dst16, pw, ph, dx, dy, pre, post, hmx, hmy, bw, bh, fh_off, fv_off, w.mc_mid[..], w.emu[..]);
             return;
@@ -2091,18 +2197,18 @@ fn av1_obmc_top(
     let h_mul = 4 >> (ss_hor as! u32);
     let v_mul = 4 >> (ss_ver as! u32);
     if w.by <= ts.row_start || (pl != 0 && (bw4 * h_mul) * (bh4 * v_mul) < 64) { return; }
-    let lim = imin(bw4 >> 1, 4);
+    let lim = av1_imin(bw4 >> 1, 4);
     var i: i32 = 0;
     var x: i32 = 0;
     while x < w4 && i < lim {
         let cx = x | 1;
         let ar = rf.r[w.rt.r_off[(w.by & 31) + 4] + w.bx + cx];
         let aw4 = AV1_BLOCK_DIMS[(ar.bs as! i32) * 4] as! i32;
-        let step4 = iclip(aw4, 2, 16);
+        let step4 = av1_iclip(aw4, 2, 16);
         if ar.ref0 > 0 {
             let ri = (ar.ref0 as! i32) - 1;
-            let ow4 = imin(step4, bw4);
-            let oh4 = imin(bh4, 16) >> 1;
+            let ow4 = av1_imin(step4, bw4);
+            let oh4 = av1_imin(bh4, 16) >> 1;
             let flt = AV1_FILTER_2D[(a_ctx.filter[32 + bx4 + cx] as! i64) * 4 + a_ctx.filter[bx4 + cx]] as! i32;
             av1_obmc_mc_blend(w, refs, dst, dst16, dst_off + x * h_mul, ds, w.bx + x, w.by, pl, ri, ar.mv0, flt, ow4, (oh4 * 3 + 3) >> 2, ow4 * h_mul, h_mul * ow4, v_mul * oh4, false);
             i += 1;
@@ -2132,18 +2238,18 @@ fn av1_obmc_left(
     let h_mul = 4 >> (ss_hor as! u32);
     let v_mul = 4 >> (ss_ver as! u32);
     if w.bx <= ts.col_start || (pl != 0 && (bw4 * h_mul < 4 || bh4 * v_mul < 4)) { return; }
-    let lim = imin(bh4 >> 1, 4);
+    let lim = av1_imin(bh4 >> 1, 4);
     var i: i32 = 0;
     var y: i32 = 0;
     while y < h4 && i < lim {
         let ry = y | 1;
         let lr = rf.r[w.rt.r_off[(w.by & 31) + 5 + ry] + w.bx - 1];
         let lh4 = AV1_BLOCK_DIMS[(lr.bs as! i32) * 4 + 1] as! i32;
-        let step4 = iclip(lh4, 2, 16);
+        let step4 = av1_iclip(lh4, 2, 16);
         if lr.ref0 > 0 {
             let ri = (lr.ref0 as! i32) - 1;
-            let ow4 = imin(bw4, 16) >> 1;
-            let oh4 = imin(step4, bh4);
+            let ow4 = av1_imin(bw4, 16) >> 1;
+            let oh4 = av1_imin(step4, bh4);
             let flt = AV1_FILTER_2D[(w.l_ctx.filter[32 + by4 + ry] as! i64) * 4 + w.l_ctx.filter[by4 + ry]] as! i32;
             av1_obmc_mc_blend(w, refs, dst, dst16, dst_off + (y * v_mul) * ds, ds, w.bx, w.by + y, pl, ri, lr.mv0, flt, ow4, oh4, h_mul * ow4, h_mul * ow4, v_mul * oh4, true);
             i += 1;
@@ -2203,8 +2309,8 @@ fn av1_read_coef_leaf(
             w.txtp_map[mrow + ((w.bx + c) & 31)] = txtp as! u8;
         }
     }
-    av1_fill_u8(a_ctx.lcoef[..], bx4 + x4, imin(tw, w.bw - w.bx), cf_ctx);
-    av1_fill_u8(w.l_ctx.lcoef[..], by4 + y4, imin(th, w.bh - w.by), cf_ctx);
+    av1_fill_u8(a_ctx.lcoef[..], bx4 + x4, av1_imin(tw, w.bw - w.bx), cf_ctx);
+    av1_fill_u8(w.l_ctx.lcoef[..], by4 + y4, av1_imin(th, w.bh - w.by), cf_ctx);
     if eob >= 0 {
         let doff = w.cur_slot * w.slot_cap_y + ((w.by as! i64) * 4) * ds + ((w.bx as! i64) * 4);
         if w.bd > 8 {
@@ -2718,8 +2824,8 @@ fn av1_recon_inter_uv_tx(
     var txtp:   i32 = w.txtp_map[(w.by & 31) * 32 + (w.bx & 31)];
     var cf_ctx: u8  = 0x40;
     let eob = av1_decode_coefs(w, ts, hdr, src, a_ctx.ccoef[..], pl * 32 + cbx4 + x, w.l_ctx.ccoef[..], pl * 32 + cby4 + y, b.uvtx, b, false, 1 + (pl as! i32), txtp, cf_ctx);
-    av1_fill_u8(a_ctx.ccoef[..], pl * 32 + cbx4 + x, imin(utw, cw4 - x), cf_ctx);
-    av1_fill_u8(w.l_ctx.ccoef[..], pl * 32 + cby4 + y, imin(uth, ch4 - y), cf_ctx);
+    av1_fill_u8(a_ctx.ccoef[..], pl * 32 + cbx4 + x, av1_imin(utw, cw4 - x), cf_ctx);
+    av1_fill_u8(w.l_ctx.ccoef[..], pl * 32 + cby4 + y, av1_imin(uth, ch4 - y), cf_ctx);
     if eob >= 0 {
         let xpos = (w.bx >> w.ss_hor) as! i64;
         let ypos = (w.by >> w.ss_ver) as! i64;
@@ -2846,8 +2952,8 @@ fn av1_recon_b_inter(
     let by4 = w.by & 31;
     let bw4 = AV1_BLOCK_DIMS[bs * 4] as! i32;
     let bh4 = AV1_BLOCK_DIMS[bs * 4 + 1] as! i32;
-    let w4 = imin(bw4, w.bw - w.bx);
-    let h4 = imin(bh4, w.bh - w.by);
+    let w4 = av1_imin(bw4, w.bw - w.bx);
+    let h4 = av1_imin(bh4, w.bh - w.by);
     let y_off = w.cur_slot * w.slot_cap_y + ((w.by as! i64) * 4) * w.y_stride + ((w.bx as! i64) * 4);
     let y16 = if w.bd > 8 { w.pool_y16[..] } else { w.lap16[..] };
     av1_recon_inter_plane(w, ts, rf, wm, hdr, refs, a_ctx, b, w.pool_y[..], y16, y_off, w.y_stride, bs, 0, bx4, by4, bw4, bh4, w4, h4);

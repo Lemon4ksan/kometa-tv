@@ -146,6 +146,7 @@ fn vp9_model_to_full_probs(model: const u8[:], model_off: i64, full: u8[:]) {
     full[2] = model[model_off + 2];
     let p_idx: i64 = model[model_off + 2];
     let po:    i64 = if p_idx > 0 { (p_idx - 1) * 8 } else { 0 };
+    guard po >= 0 && po + 8 <= VP9_PARETO8_FULL.len else { return; }
     for k in 8 { full[3 + k] = VP9_PARETO8_FULL[po + k]; }
 }
 
@@ -187,9 +188,16 @@ fn vp9_merge_probs(pre_prob: u8, c0: i32, c1: i32, count_sat: i32, max_update_fa
 fn vp9_mode_mv_merge_probs(pre_prob: u8, c0: i32, c1: i32) -> u8 {
     let den = c0 + c1;
     if den == 0 { return pre_prob; }
-    let count:  i64 = if den < VP9_MODE_MV_COUNT_SAT { den } else { VP9_MODE_MV_COUNT_SAT };
+    let count: i64 = if den < VP9_MODE_MV_COUNT_SAT { den } else { VP9_MODE_MV_COUNT_SAT };
+    guard count >= 0 && count < VP9_COUNT_TO_UPDATE_FACTOR.len else { return pre_prob; }
     let factor: i32 = VP9_COUNT_TO_UPDATE_FACTOR[count];
     return vp9_weighted_prob(pre_prob, vp9_get_prob(c0, den), factor);
+}
+
+inline fn vp9_tree_branch_cnt(counts: const i32[:], cnt_off: i64, sums: const i32[:], v: i32) -> i32 {
+    if v > 0 { return sums[(v >> 1) & 15]; }
+    let idx: i64 = cnt_off + (-v);
+    return if idx >= 0 && idx < counts.len { counts[idx] } else { 0 };
 }
 
 fn vp9_tree_merge_probs(
@@ -202,13 +210,13 @@ fn vp9_tree_merge_probs(
     out_off: i64,
 ) {
     let nodes = tree.len / 2;
+    guard nodes >= 0 && nodes <= 16 else { return; }
+    guard pre_off >= 0 && pre_off + nodes <= pre.len && out_off >= 0 && out_off + nodes <= out.len else { return; }
     var sums: i32[16] = [0; 16];
     for step in nodes {
         let idx = nodes - 1 - step;
-        let l: i32 = tree[idx * 2];
-        let r: i32 = tree[idx * 2 + 1];
-        let lc = if l <= 0 { counts[cnt_off + (-l)] } else { sums[l >> 1] };
-        let rc = if r <= 0 { counts[cnt_off + (-r)] } else { sums[r >> 1] };
+        let lc = vp9_tree_branch_cnt(counts, cnt_off, sums[..], tree[idx * 2]);
+        let rc = vp9_tree_branch_cnt(counts, cnt_off, sums[..], tree[idx * 2 + 1]);
         out[out_off + idx] = vp9_mode_mv_merge_probs(pre[pre_off + idx], lc, rc);
         sums[idx] = lc + rc;
     }

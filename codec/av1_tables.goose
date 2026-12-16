@@ -674,3 +674,31 @@ const AV1_PAL_IDX_LUT: u8[929] = [
     214, 31, 34, 214, 39, 162, 213, 47, 162, 209, 55, 162, 177, 71, 52, 214,
     0,
 ];
+
+checkfree inline fn av1_iclip(v: i32, lo: i32, hi: i32) -> i32 {
+    return clamp(v, lo, hi);
+}
+
+checkfree inline fn av1_iclip64(v: i64, lo: i64, hi: i64) -> i64 {
+    return clamp(v, lo, hi);
+}
+
+checkfree inline fn av1_iabs(v: i32) -> i32 {
+    return abs(v);
+}
+
+checkfree inline fn av1_imin(a: i32, b: i32) -> i32 {
+    return min(a, b);
+}
+
+checkfree inline fn av1_imax(a: i32, b: i32) -> i32 {
+    return max(a, b);
+}
+
+checkfree inline fn av1_imin64(a: i64, b: i64) -> i64 {
+    return min(a, b);
+}
+
+checkfree inline fn av1_imax64(a: i64, b: i64) -> i64 {
+    return max(a, b);
+}

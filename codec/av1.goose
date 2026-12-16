@@ -33,7 +33,7 @@ struct Av1Decoder {
 }
 
 fn av1_dec_align64(v: i64) -> i64 {
-    return imax64(64, align64(v));
+    return av1_imax64(64, align64(v));
 }
 
 fn av1_dec_pixel_format(mono: bool, ss_hor: i32, ss_ver: i32) -> PixelFormat, bool {
@@ -190,7 +190,7 @@ fn av1_dec_repack_uv(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64, old_
 }
 
 fn av1_dec_repack_seg(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64, new_cap: i64) {
-    let copy_len = imax64(0, imin64(old_cap, new_cap));
+    let copy_len = av1_imax64(0, av1_imin64(old_cap, new_cap));
     guard copy_len > 0 else { return; }
     for si in 0..AV1_POOL_SLOTS {
         let s = AV1_POOL_SLOTS - 1 - si;
@@ -298,8 +298,8 @@ fn av1_dec_grow_y_pool_16(dec: const Av1Decoder&, w: Av1TileWork&, old_cap: i64,
 }
 
 fn av1_dec_ensure_y_pool(dec: const Av1Decoder&, w: Av1TileWork&, max_w: i64, h: i64) {
-    let new_ys = imax64(w.y_stride, av1_dec_align64(max_w));
-    let new_cap_y = imax64(w.slot_cap_y, new_ys * av1_dec_align64(h));
+    let new_ys = av1_imax64(w.y_stride, av1_dec_align64(max_w));
+    let new_cap_y = av1_imax64(w.slot_cap_y, new_ys * av1_dec_align64(h));
     if new_cap_y > w.slot_cap_y || new_ys > w.y_stride {
         let old_cap_y = w.slot_cap_y;
         let old_ys = w.y_stride;
@@ -334,8 +334,8 @@ fn av1_dec_ensure_uv_pool(dec: const Av1Decoder&, w: Av1TileWork&, max_w: i64, h
     if !w.has_chroma { return; }
     let cw = (max_w + w.ss_hor) >> (w.ss_hor as! u32);
     let ch = (h + w.ss_ver) >> (w.ss_ver as! u32);
-    let new_uvs = imax64(w.uv_stride, av1_dec_align64(cw));
-    let new_cap_uv = imax64(w.slot_cap_uv, new_uvs * av1_dec_align64(ch));
+    let new_uvs = av1_imax64(w.uv_stride, av1_dec_align64(cw));
+    let new_cap_uv = av1_imax64(w.slot_cap_uv, new_uvs * av1_dec_align64(ch));
     if new_cap_uv > w.slot_cap_uv || new_uvs > w.uv_stride {
         let old_cap_uv = w.slot_cap_uv;
         let old_uvs = w.uv_stride;
@@ -357,7 +357,7 @@ fn av1_dec_ensure_uv_pool(dec: const Av1Decoder&, w: Av1TileWork&, max_w: i64, h
 }
 
 fn av1_dec_ensure_pool(dec: const Av1Decoder&, w: Av1TileWork&, hdr: const Av1FrameHeader&) {
-    let max_w = imax(hdr.width[0], hdr.width[1]) as! i64;
+    let max_w = av1_imax(hdr.width[0], hdr.width[1]) as! i64;
     let h = hdr.height as! i64;
     av1_dec_ensure_y_pool(dec, w, max_w, h);
     av1_dec_ensure_uv_pool(dec, w, max_w, h);
@@ -413,8 +413,8 @@ fn av1_dec_init_ref_geom(dec: const Av1Decoder&, w: Av1TileWork&, seq: const Av1
 }
 
 fn av1_dec_jnt_weight_pair(bits: i32, cur_poc: i32, p0: i32, p1: i32) -> i32 {
-    let d1 = imin(iabs(av1_get_poc_diff(bits, p0, cur_poc)), 31);
-    let d0 = imin(iabs(av1_get_poc_diff(bits, p1, cur_poc)), 31);
+    let d1 = av1_imin(av1_iabs(av1_get_poc_diff(bits, p0, cur_poc)), 31);
+    let d0 = av1_imin(av1_iabs(av1_get_poc_diff(bits, p1, cur_poc)), 31);
     let order: i64    = if d0 <= d1 { 1 } else { 0 };
     let qdw:   i32[6] = [2, 3, 2, 5, 2, 7];
     let qdl:   i32[8] = [9, 7, 11, 5, 12, 4, 13, 3];
@@ -676,7 +676,7 @@ fn av1_dec_fix_tile_col_edges(w: Av1TileWork&, hdr: const Av1FrameHeader&, lf_uv
         let bx4 = col_bx4 & 31;
         let cbx4 = bx4 >> (w.ss_hor as! u32);
         for sby128 in 0..w.sb128h {
-            let y_e = imin(32, w.bh - sby128 * 32);
+            let y_e = av1_imin(32, w.bh - sby128 * 32);
             let off_y = align_h * (tc - 1) + sby128 * 32;
             let off_uv = (align_h >> (w.ss_ver as! u32)) * (tc - 1) + ((sby128 * 32) >> (w.ss_ver as! u32));
             av1_fix_tile_col_edge(w.lf_masks[sby128 * (w.sb128w as! i64) + sb128_x], bx4, cbx4, 0, y_e, w.tx_lpf_re_y[..], w.tx_lpf_re_uv[..], off_y, off_uv, w.ss_ver, lf_uv);
@@ -692,7 +692,7 @@ fn av1_dec_fix_tile_row_edges(w: Av1TileWork&, hdr: const Av1FrameHeader&, lf_uv
         let by4 = row_by4 & 31;
         let cby4 = by4 >> (w.ss_ver as! u32);
         for sbx128 in 0..w.sb128w {
-            let w4 = imin(32, w.bw - sbx128 * 32);
+            let w4 = av1_imin(32, w.bw - sbx128 * 32);
             let a_off = (tr - 1) * w.sb128w + sbx128;
             av1_fix_tile_row_edge(w.lf_masks[sb128_y * w.sb128w + sbx128], by4, cby4, w4, w.a_ctx[a_off].tx_lpf_y[..], w.a_ctx[a_off].tx_lpf_uv[..], 0, 0, w.ss_hor, lf_uv);
         }
@@ -1535,11 +1535,11 @@ fn av1_telem_cell_qp(dec: const Av1Decoder&, w: const Av1TileWork&, bx4: i32, by
         if idx >= 0 && idx < w.cur_seg.len {
             let sid: i64 = w.cur_seg[idx];
             if sid >= 0 && sid < 8 {
-                q = iclip(q + dec.hdr.seg.seg_data.d[sid].delta_q, 0, 255);
+                q = av1_iclip(q + dec.hdr.seg.seg_data.d[sid].delta_q, 0, 255);
             }
         }
     }
-    return iclip(q, 0, 255) as! u8;
+    return av1_iclip(q, 0, 255) as! u8;
 }
 
 fn av1_telem_cell_noskip(w: const Av1TileWork&, bx4: i32, by4: i32) -> bool {
@@ -1600,9 +1600,9 @@ fn av1_telem_capture_tile_sbrow(
     let is_key_or_intra = dec.hdr.frame_type == AV1_FRAME_KEY || dec.hdr.frame_type == AV1_FRAME_INTRA;
     let use_rf = !is_key_or_intra || dec.hdr.allow_intrabc;
     let by_start = w.by >> 2;
-    let by_end = imin((imin(w.by + w.sb_step, w.bh) + 3) >> 2, telem.grid_rows);
+    let by_end = av1_imin((av1_imin(w.by + w.sb_step, w.bh) + 3) >> 2, telem.grid_rows);
     let bx_start = (ts.col_start + 3) >> 2;
-    let bx_end = imin((imin(ts.col_end, w.bw) + 3) >> 2, telem.grid_cols);
+    let bx_end = av1_imin((av1_imin(ts.col_end, w.bw) + 3) >> 2, telem.grid_cols);
     for by_cell in by_start..by_end {
         for bx_cell in bx_start..bx_end {
             av1_telem_capture_cell(dec, w, rf, bx_cell, by_cell, use_rf, telem);
@@ -1652,7 +1652,7 @@ fn av1_dec_decode_tiles_telem(
     telemetry_reset_frame(telem, dec.hdr.width[0], dec.hdr.height, 16, coded_bytes, av1_telem_frame_type(dec.hdr));
     for tr in 0..dec.hdr.tiling.rows {
         let r0 = dec.hdr.tiling.row_start_sb[tr];
-        let r1 = imin(dec.hdr.tiling.row_start_sb[tr + 1], w.sbh);
+        let r1 = av1_imin(dec.hdr.tiling.row_start_sb[tr + 1], w.sbh);
         for sby in r0..r1 {
             if av1_dec_sbrow_cols_telem(dec, w, rf, wm, pkt, tr, sby, telem) { return false; }
         }

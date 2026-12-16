@@ -513,7 +513,7 @@ fn h264_decode_mv_part(
     if br.overread { return false; }
 
     let ri: i64 = ref_i;
-    guard ri >= 0 && ri < dpb.l0_len else { return false; }
+    guard ri >= 0 && ri < dpb.l0_len && ri < 17 else { return false; }
     let slot: i64 = dpb.l0_list[ri];
     guard slot >= 0 && slot < dpb.slots.len else { return false; }
 

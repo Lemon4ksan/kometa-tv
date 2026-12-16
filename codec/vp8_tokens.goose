@@ -32,7 +32,7 @@ fn vp8_build_dequant(dq: Vp8DequantTable&, seg: const Vp8SegHdr&, qh: const Vp8Q
     }
 }
 
-checkfree fn vp8_read_large_token_val(
+checkfree fn vp8_read_cat_token_val(
     rng_in:      u32,
     val_in:      u64,
     bc_in:       i32,
@@ -42,23 +42,13 @@ checkfree fn vp8_read_large_token_val(
     coeff_probs: const u8[:],
     p_off:       i64,
 ) -> i32, u32, u64, i32, i64, i64 {
-    guard p_off >= 0 && p_off <= coeff_probs.len - 11 else { return 0, rng_in, val_in, bc_in, pos_in, ov_in; }
+    guard p_off >= 0 && p_off <= coeff_probs.len - 11 else { return 5, rng_in, val_in, bc_in, pos_in, ov_in; }
     var range = rng_in;
     var value = val_in;
     var bit_count = bc_in;
     var pos = pos_in;
     var overread = ov_in;
     let cp = coeff_probs[p_off..p_off + 11];
-    var res: i32 = 0;
-    if read_bool_local(range, value, bit_count, pos, overread, src, cp[3]) == 0 {
-        res = 4;
-        if read_bool_local(range, value, bit_count, pos, overread, src, cp[4]) == 0 {
-            res = 2;
-        } else if read_bool_local(range, value, bit_count, pos, overread, src, cp[5]) == 0 {
-            res = 3;
-        }
-        return res, range, value, bit_count, pos, overread;
-    }
     if read_bool_local(range, value, bit_count, pos, overread, src, cp[6]) == 0 {
         if read_bool_local(range, value, bit_count, pos, overread, src, cp[7]) == 0 {
             let v1 = VP8_CAT_BASE[0] + read_cat_bits_local(range, value, bit_count, pos, overread, src, VP8_CAT1_PROBS[..], VP8_CAT1_PROBS.len);
@@ -81,6 +71,32 @@ checkfree fn vp8_read_large_token_val(
     }
     let v6 = VP8_CAT_BASE[5] + read_cat_bits_local(range, value, bit_count, pos, overread, src, VP8_CAT6_PROBS[..], VP8_CAT6_PROBS.len);
     return v6, range, value, bit_count, pos, overread;
+}
+
+checkfree inline fn vp8_read_large_token_val(
+    range:       u32&,
+    value:       u64&,
+    bit_count:   i32&,
+    pos:         i64&,
+    overread:    i64&,
+    src:         const u8[:],
+    coeff_probs: const u8[:],
+    p_off:       i64,
+) -> i32 {
+    guard p_off >= 0 && p_off <= coeff_probs.len - 11 else { return 0; }
+    let cp = coeff_probs[p_off..p_off + 11];
+    if read_bool_local(range, value, bit_count, pos, overread, src, cp[3]) == 0 {
+        if read_bool_local(range, value, bit_count, pos, overread, src, cp[4]) == 0 { return 2; }
+        if read_bool_local(range, value, bit_count, pos, overread, src, cp[5]) == 0 { return 3; }
+        return 4;
+    }
+    let res, nr, nv, nbc, np, nov = vp8_read_cat_token_val(range, value, bit_count, pos, overread, src, coeff_probs, p_off);
+    range = nr;
+    value = nv;
+    bit_count = nbc;
+    pos = np;
+    overread = nov;
+    return res;
 }
 
 checkfree inline fn vp8_skip_zeros_local(
@@ -135,9 +151,7 @@ checkfree inline fn vp8_write_nonzero_coeff_local(
     var mag:      i32 = 1;
     var is_large: i64 = 0;
     if read_bool_local(range, value, bit_count, pos, overread, src, coeff_probs[p_off + 2]) != 0 {
-        let rm, nr, nv, nbc, np, nov = vp8_read_large_token_val(range, value, bit_count, pos, overread, src, coeff_probs, p_off);
-        mag = rm;
-        range = nr; value = nv; bit_count = nbc; pos = np; overread = nov;
+        mag = vp8_read_large_token_val(range, value, bit_count, pos, overread, src, coeff_probs, p_off);
         is_large = 1;
     }
     let q = if c == 0 { dc_q } else { ac_q };
@@ -167,9 +181,7 @@ checkfree inline fn vp8_decode_dc0_check_eob_local(
     var mag0:  i32 = 1;
     var is_l0: i64 = 0;
     if read_bool_local(range, value, bit_count, pos, overread, src, coeff_probs[p_off0 + 2]) != 0 {
-        let rm0, nr0, nv0, nbc0, np0, nov0 = vp8_read_large_token_val(range, value, bit_count, pos, overread, src, coeff_probs, p_off0);
-        mag0 = rm0;
-        range = nr0; value = nv0; bit_count = nbc0; pos = np0; overread = nov0;
+        mag0 = vp8_read_large_token_val(range, value, bit_count, pos, overread, src, coeff_probs, p_off0);
         is_l0 = 1;
     }
     let v0 = ((if read_bool_local(range, value, bit_count, pos, overread, src, 128) != 0 { -mag0 } else { mag0 }) * dc_q) as! i16;

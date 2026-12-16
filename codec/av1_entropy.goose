@@ -199,12 +199,12 @@ struct Av1MsacDecoder {
     allow_update_cdf: bool = true,
 }
 
-checkfree fn av1_msac_refill(d: Av1MsacDecoder&, src: const u8[:]) {
-    var c: i32 = 40 - d.cnt;
-    var dif = d.dif;
-    var pos = d.pos;
+checkfree fn av1_msac_refill_tail(dif_io: u64&, cnt_io: i32&, pos_io: i64&, src: const u8[:]) {
+    var c: i32 = 40 - cnt_io;
+    var dif = dif_io;
+    var pos = pos_io;
     let src_len = src.len;
-    if c >= 24 && c < 64 && pos >= 0 && pos <= src.len {
+    if c >= 24 && c < 64 && pos >= 0 && pos <= src_len {
         let chunk = src[pos..];
         if chunk.len >= 4 {
             let w: u64 = ((chunk[0] as! u64) << 24) |
@@ -231,9 +231,71 @@ checkfree fn av1_msac_refill(d: Av1MsacDecoder&, src: const u8[:]) {
         if c < 64 { dif |= b << (c as! u64); }
         c -= 8;
     }
-    d.pos = pos;
-    d.dif = dif;
-    d.cnt = 40 - c;
+    pos_io = pos;
+    dif_io = dif;
+    cnt_io = 40 - c;
+}
+
+checkfree inline fn av1_msac_refill_fast_tail(dif_io: u64&, c_io: i32&, pos_io: i64&, s: const u8[:]) {
+    guard s.len >= 7 else { return; }
+    var dif = dif_io;
+    var c = c_io;
+    var npos = pos_io;
+    if c >= 16 {
+        let w2: u64 = ((s[4] as! u64) << 8) | s[5];
+        dif |= (w2 ^ 0xffff) << ((c - 8) as! u64);
+        npos += 2;
+        c -= 16;
+        if c >= 0 {
+            dif |= ((s[6] as! u64) ^ 0xff) << (c as! u64);
+            npos += 1;
+            c -= 8;
+        }
+    } else if c >= 8 {
+        dif |= ((s[4] as! u64) ^ 0xff) << (c as! u64);
+        npos += 1;
+        c -= 8;
+        if c >= 0 {
+            dif |= ((s[5] as! u64) ^ 0xff) << (c as! u64);
+            npos += 1;
+            c -= 8;
+        }
+    } else if c >= 0 {
+        dif |= ((s[4] as! u64) ^ 0xff) << (c as! u64);
+        npos += 1;
+        c -= 8;
+    }
+    dif_io = dif;
+    c_io = c;
+    pos_io = npos;
+}
+
+checkfree inline fn av1_msac_refill_reg(dif_io: u64&, cnt_io: i32&, pos_io: i64&, src: const u8[:]) {
+    var c: i32 = 40 - cnt_io;
+    let pos = pos_io;
+    if c >= 24 && c < 56 && pos >= 0 && pos <= src.len {
+        let s = src[pos..];
+        if s.len >= 8 {
+            var dif = dif_io;
+            let w4: u64 = ((s[0] as! u64) << 24) |
+                          ((s[1] as! u64) << 16) |
+                          ((s[2] as! u64) << 8) |
+                          s[3];
+            dif |= (w4 ^ 0xffffffff) << ((c - 24) as! u64);
+            var npos = pos + 4;
+            c -= 32;
+            av1_msac_refill_fast_tail(dif, c, npos, s);
+            dif_io = dif;
+            pos_io = npos;
+            cnt_io = 40 - c;
+            return;
+        }
+    }
+    av1_msac_refill_tail(dif_io, cnt_io, pos_io, src);
+}
+
+checkfree fn av1_msac_refill(d: Av1MsacDecoder&, src: const u8[:]) {
+    av1_msac_refill_tail(d.dif, d.cnt, d.pos, src);
 }
 
 checkfree fn av1_msac_init(d: Av1MsacDecoder&, src: const u8[:], disable_cdf_update: bool) {
@@ -257,7 +319,7 @@ checkfree inline fn av1_msac_norm(d: Av1MsacDecoder&, src: const u8[:], dif: u64
     d.cnt = old_cnt - shift;
     // Match unsigned `(unsigned)old_cnt < (unsigned)shift` to skip refills at EOF.
     if old_cnt >= 0 && old_cnt < shift {
-        av1_msac_refill(d, src);
+        av1_msac_refill_reg(d.dif, d.cnt, d.pos, src);
     }
 }
 
@@ -325,7 +387,7 @@ checkfree inline fn av1_msac_norm_reg(
     dif_io: u64&,
     rng_io: u32&,
     cnt_io: i32&,
-    d:      Av1MsacDecoder&,
+    pos_io: i64&,
     src:    const u8[:],
     dif:    u64,
     rng:    u32,
@@ -339,26 +401,19 @@ checkfree inline fn av1_msac_norm_reg(
     let ndif = dif << (shift as! u64);
     let nrng = rng << (shift as! u32);
     let ncnt = old_cnt - shift;
-    if old_cnt >= 0 && old_cnt < shift {
-        d.dif = ndif;
-        d.rng = nrng;
-        d.cnt = ncnt;
-        av1_msac_refill(d, src);
-        dif_io = d.dif;
-        rng_io = d.rng;
-        cnt_io = d.cnt;
-        return;
-    }
     dif_io = ndif;
     rng_io = nrng;
     cnt_io = ncnt;
+    if old_cnt >= 0 && old_cnt < shift {
+        av1_msac_refill_reg(dif_io, cnt_io, pos_io, src);
+    }
 }
 
 checkfree inline fn av1_msac_decode_bool_equi_reg(
     dif_io: u64&,
     rng_io: u32&,
     cnt_io: i32&,
-    d:      Av1MsacDecoder&,
+    pos_io: i64&,
     src:    const u8[:],
 ) -> i32 {
     let r = rng_io;
@@ -370,7 +425,7 @@ checkfree inline fn av1_msac_decode_bool_equi_reg(
     let v_hi = r - v;
     dif = if ret != 0 { d_hi } else { dif };
     v = if ret != 0 { v_hi } else { v };
-    av1_msac_norm_reg(dif_io, rng_io, cnt_io, d, src, dif, v);
+    av1_msac_norm_reg(dif_io, rng_io, cnt_io, pos_io, src, dif, v);
     return (1 - ret) as! i32;
 }
 
@@ -378,7 +433,7 @@ checkfree inline fn av1_msac_decode_sym3_reg(
     dif_io: u64&,
     rng_io: u32&,
     cnt_io: i32&,
-    d:      Av1MsacDecoder&,
+    pos_io: i64&,
     src:    const u8[:],
     cdf:    u16[:],
     off:    i64,
@@ -404,7 +459,7 @@ checkfree inline fn av1_msac_decode_sym3_reg(
     if c < v0 { u = v0; v = v1; val = 1; }
     if c < v1 { u = v1; v = v2; val = 2; }
     if c < v2 { u = v2; v = 0;  val = 3; }
-    av1_msac_norm_reg(dif_io, rng_io, cnt_io, d, src, cur_dif - ((v as! u64) << 48), u - v);
+    av1_msac_norm_reg(dif_io, rng_io, cnt_io, pos_io, src, cur_dif - ((v as! u64) << 48), u - v);
     if upd {
         let rate: u32 = 5 + (count >> 4);
         let k:    i32 = 32768 >> rate;

@@ -132,6 +132,7 @@ struct Vp9LfMask {
 }
 
 fn vp9_uv_tx_size(bsize: i32, tx_y: i32, ss_x: i32, ss_y: i32) -> i32 {
+    guard bsize >= 0 && bsize < 13 && tx_y >= 0 && tx_y < 4 else { return 0; }
     if ss_x == 1 && ss_y == 1 { return VP9_UV_TXSIZE_420[bsize * 4 + tx_y]; }
     if ss_x == 0 && ss_y == 0 { return tx_y; }
     if ss_x == 1 { return VP9_UV_TXSIZE_422[bsize * 4 + tx_y]; }
@@ -184,10 +185,14 @@ fn vp9_lf_frame_init(lfi: Vp9LfInfo&, hdr: const Vp9FrameHeader&) {
 }
 
 fn vp9_get_lf_level(lfi: const Vp9LfInfo&, mi: const Vp9ModeInfo&) -> i32 {
-    return lfi.lvl[(mi.segment_id * 4 + mi.ref0) * 2 + VP9_MODE_LF_LUT[mi.mode]];
+    let seg:  i64 = mi.segment_id & 7;
+    let rf:   i64 = mi.ref0 & 3;
+    let mode: i64 = if mi.mode >= 0 && mi.mode < 14 { mi.mode } else { 0 };
+    return lfi.lvl[(seg * 4 + rf) * 2 + VP9_MODE_LF_LUT[mode]];
 }
 
 fn vp9_lf_mask_ok(buf: const u16[:], off: i64, step: i64, lim: i32, blim: i32) -> bool {
+    guard step > 0 && off >= 4 * step && off + 3 * step < buf.len else { return false; }
     let p3: i32 = buf[off - 4 * step];
     let p2: i32 = buf[off - 3 * step];
     let p1: i32 = buf[off - 2 * step];
@@ -202,12 +207,14 @@ fn vp9_lf_mask_ok(buf: const u16[:], off: i64, step: i64, lim: i32, blim: i32) -
 }
 
 fn vp9_lf_pair_diff_gt(buf: const u16[:], o1: i64, ref1: i32, o2: i64, ref2: i32, thresh: i32) -> bool {
+    guard o1 >= 0 && o1 < buf.len && o2 >= 0 && o2 < buf.len else { return false; }
     let a: i32 = buf[o1];
     let b: i32 = buf[o2];
     return iabs(a - ref1) > thresh || iabs(b - ref2) > thresh;
 }
 
 fn vp9_lf_flat4(buf: const u16[:], off: i64, step: i64, thresh: i32) -> bool {
+    guard step > 0 && off >= step && off < buf.len else { return false; }
     let p0: i32 = buf[off - step];
     let q0: i32 = buf[off];
     if vp9_lf_pair_diff_gt(buf, off - 2 * step, p0, off + step, q0, thresh) { return false; }
@@ -216,6 +223,7 @@ fn vp9_lf_flat4(buf: const u16[:], off: i64, step: i64, thresh: i32) -> bool {
 }
 
 fn vp9_lf_flat5(buf: const u16[:], off: i64, step: i64, thresh: i32) -> bool {
+    guard step > 0 && off >= step && off < buf.len else { return false; }
     let p0: i32 = buf[off - step];
     let q0: i32 = buf[off];
     if vp9_lf_pair_diff_gt(buf, off - 5 * step, p0, off + 4 * step, q0, thresh) { return false; }
@@ -225,6 +233,7 @@ fn vp9_lf_flat5(buf: const u16[:], off: i64, step: i64, thresh: i32) -> bool {
 }
 
 fn vp9_lf_filter4_tap(buf: u16[:], off: i64, step: i64, hev_thr: i32, bd: i32) {
+    guard step > 0 && off >= 2 * step && off + step < buf.len else { return; }
     let half:  i32 = 1 << (bd - 1);
     let s_min: i32 = -half;
     let s_max: i32 = half - 1;
@@ -251,6 +260,7 @@ fn vp9_lf_filter4_tap(buf: u16[:], off: i64, step: i64, hev_thr: i32, bd: i32) {
 }
 
 fn vp9_lf_filter8_wide(buf: u16[:], off: i64, step: i64, max_px: i32) {
+    guard step > 0 && off >= 4 * step && off + 3 * step < buf.len else { return; }
     let p3: i32 = buf[off - 4 * step];
     let p2: i32 = buf[off - 3 * step];
     let p1: i32 = buf[off - 2 * step];
@@ -268,6 +278,7 @@ fn vp9_lf_filter8_wide(buf: u16[:], off: i64, step: i64, max_px: i32) {
 }
 
 fn vp9_lf_filter16_wide(buf: u16[:], off: i64, step: i64, max_px: i32) {
+    guard step > 0 && off >= 8 * step && off + 7 * step < buf.len else { return; }
     var win: i32[16] = [0; 16];
     for i in 16 { win[i] = buf[off + (i - 8) * step]; }
     for o in 1..15 {
@@ -305,6 +316,7 @@ fn vp9_lf_edge_n(buf: u16[:], off: i64, step: i64, adv: i64, taps: i32, mblim: i
 }
 
 inline fn vp9_lf_mask_ok_u8(buf: const u8[:], off: i64, step: i64, lim: i32, blim: i32) -> bool {
+    guard step > 0 && off >= 4 * step && off + 3 * step < buf.len else { return false; }
     let p3: i32 = buf[off - 4 * step];
     let p2: i32 = buf[off - 3 * step];
     let p1: i32 = buf[off - 2 * step];
@@ -319,12 +331,14 @@ inline fn vp9_lf_mask_ok_u8(buf: const u8[:], off: i64, step: i64, lim: i32, bli
 }
 
 inline fn vp9_lf_pair_diff_gt_u8(buf: const u8[:], o1: i64, ref1: i32, o2: i64, ref2: i32) -> bool {
+    guard o1 >= 0 && o1 < buf.len && o2 >= 0 && o2 < buf.len else { return false; }
     let a: i32 = buf[o1];
     let b: i32 = buf[o2];
     return iabs(a - ref1) > 1 || iabs(b - ref2) > 1;
 }
 
 fn vp9_lf_flat4_u8(buf: const u8[:], off: i64, step: i64) -> bool {
+    guard step > 0 && off >= step && off < buf.len else { return false; }
     let p0: i32 = buf[off - step];
     let q0: i32 = buf[off];
     if vp9_lf_pair_diff_gt_u8(buf, off - 2 * step, p0, off + step, q0) { return false; }
@@ -333,6 +347,7 @@ fn vp9_lf_flat4_u8(buf: const u8[:], off: i64, step: i64) -> bool {
 }
 
 fn vp9_lf_flat5_u8(buf: const u8[:], off: i64, step: i64) -> bool {
+    guard step > 0 && off >= step && off < buf.len else { return false; }
     let p0: i32 = buf[off - step];
     let q0: i32 = buf[off];
     if vp9_lf_pair_diff_gt_u8(buf, off - 5 * step, p0, off + 4 * step, q0) { return false; }
@@ -342,6 +357,7 @@ fn vp9_lf_flat5_u8(buf: const u8[:], off: i64, step: i64) -> bool {
 }
 
 fn vp9_lf_filter4_tap_u8(buf: u8[:], off: i64, step: i64, hev_thr: i32) {
+    guard step > 0 && off >= 2 * step && off + step < buf.len else { return; }
     let op1: i32 = buf[off - 2 * step];
     let op0: i32 = buf[off - step];
     let oq0: i32 = buf[off];
@@ -365,6 +381,7 @@ fn vp9_lf_filter4_tap_u8(buf: u8[:], off: i64, step: i64, hev_thr: i32) {
 }
 
 fn vp9_lf_filter8_wide_u8(buf: u8[:], off: i64, step: i64) {
+    guard step > 0 && off >= 4 * step && off + 3 * step < buf.len else { return; }
     let p3: i32 = buf[off - 4 * step];
     let p2: i32 = buf[off - 3 * step];
     let p1: i32 = buf[off - 2 * step];
@@ -382,6 +399,7 @@ fn vp9_lf_filter8_wide_u8(buf: u8[:], off: i64, step: i64) {
 }
 
 fn vp9_lf_filter16_wide_u8(buf: u8[:], off: i64, step: i64) {
+    guard step > 0 && off >= 8 * step && off + 7 * step < buf.len else { return; }
     var win: i32[16] = [0; 16];
     for i in 16 { win[i] = buf[off + (i - 8) * step]; }
     for o in 1..15 {
@@ -417,6 +435,7 @@ fn vp9_lf_edge_n_u8(buf: u8[:], off: i64, step: i64, adv: i64, taps: i32, mblim:
 }
 
 fn vp9_lf_fill_lfl_y(lfm: Vp9LfMask&, shift_y: i64, bw: i64, bh: i64, lvl: u8) {
+    guard bw > 0 && bh > 0 && shift_y >= 0 && shift_y + (bh - 1) * 8 + bw <= 64 else { return; }
     for r in bh {
         let base = shift_y + r * 8;
         for c in bw { lfm.lfl_y[base + c] = lvl; }
@@ -426,6 +445,7 @@ fn vp9_lf_fill_lfl_y(lfm: Vp9LfMask&, shift_y: i64, bw: i64, bh: i64, lvl: u8) {
 fn vp9_lf_build_y_mask(lfi: const Vp9LfInfo&, mi: const Vp9ModeInfo&, sh_y: i64, lfm: Vp9LfMask&) {
     let bsize = mi.sb_type;
     let tx_y = mi.tx_size;
+    guard bsize >= 0 && bsize < 13 && tx_y >= 0 && tx_y < 4 else { return; }
     let lvl = vp9_get_lf_level(lfi, mi);
     if lvl == 0 { return; }
     vp9_lf_fill_lfl_y(lfm, sh_y, VP9_NUM_8X8_W[bsize], VP9_NUM_8X8_H[bsize], lvl as! u8);
@@ -441,7 +461,9 @@ fn vp9_lf_build_y_mask(lfi: const Vp9LfInfo&, mi: const Vp9ModeInfo&, sh_y: i64,
 fn vp9_lf_build_masks(lfi: const Vp9LfInfo&, mi: const Vp9ModeInfo&, sh_y: i64, sh_uv: i64, lfm: Vp9LfMask&) {
     let bsize = mi.sb_type;
     let tx_y = mi.tx_size;
+    guard bsize >= 0 && bsize < 13 && tx_y >= 0 && tx_y < 4 else { return; }
     let tx_uv = VP9_UV_TXSIZE_420[bsize * 4 + tx_y];
+    guard tx_uv >= 0 && tx_uv < 4 else { return; }
     let lvl = vp9_get_lf_level(lfi, mi);
     if lvl == 0 { return; }
     vp9_lf_build_y_mask(lfi, mi, sh_y, lfm);
@@ -462,7 +484,11 @@ fn vp9_lf_build_masks(lfi: const Vp9LfInfo&, mi: const Vp9ModeInfo&, sh_y: i64, 
 }
 
 fn vp9_lf_mi_at(mi_grid: const i32[:], mi_stride: i64, mi_pool: const Vp9ModeInfo[:], r: i64, c: i64) -> Vp9ModeInfo {
-    return mi_pool[mi_grid[r * mi_stride + c]];
+    let gidx = r * mi_stride + c;
+    guard gidx >= 0 && gidx < mi_grid.len else { return Vp9ModeInfo {}; }
+    let midx: i64 = mi_grid[gidx];
+    guard midx >= 0 && midx < mi_pool.len else { return Vp9ModeInfo {}; }
+    return mi_pool[midx];
 }
 
 fn vp9_setup_mask_16(
@@ -485,14 +511,14 @@ fn vp9_setup_mask_16(
     if m0.sb_type == VP9_BS_16X16 { return; }
     if m0.sb_type == VP9_BS_16X8 {
         if r0 + 1 < max_r {
-            let mb = mi_pool[mi_grid[(mi_row + r0 + 1) * mi_stride + mi_col + c0]];
+            let mb = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row + r0 + 1, mi_col + c0);
             vp9_lf_build_y_mask(lfi, mb, sh_y + 8, lfm);
         }
         return;
     }
     if m0.sb_type == VP9_BS_8X16 {
         if c0 + 1 < max_c {
-            let mr = mi_pool[mi_grid[(mi_row + r0) * mi_stride + mi_col + c0 + 1]];
+            let mr = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row + r0, mi_col + c0 + 1);
             vp9_lf_build_y_mask(lfi, mr, sh_y + 1, lfm);
         }
         return;
@@ -502,7 +528,7 @@ fn vp9_setup_mask_16(
         let rc = r0 + (k >> 1);
         let cc = c0 + (k & 1);
         if rc < max_r && cc < max_c {
-            let mk = mi_pool[mi_grid[(mi_row + rc) * mi_stride + mi_col + cc]];
+            let mk = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row + rc, mi_col + cc);
             vp9_lf_build_y_mask(lfi, mk, sh_y + DY[k], lfm);
         }
     }
@@ -527,10 +553,10 @@ fn vp9_setup_mask_32(
     if m0.sb_type >= VP9_BS_16X32 {
         vp9_lf_build_masks(lfi, m0, sh_y, sh_uv, lfm);
         if m0.sb_type == VP9_BS_32X16 && r0 + 2 < max_r {
-            let mb = mi_pool[mi_grid[(mi_row + r0 + 2) * mi_stride + mi_col + c0]];
+            let mb = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row + r0 + 2, mi_col + c0);
             vp9_lf_build_masks(lfi, mb, sh_y + 16, sh_uv + 4, lfm);
         } else if m0.sb_type == VP9_BS_16X32 && c0 + 2 < max_c {
-            let mr = mi_pool[mi_grid[(mi_row + r0) * mi_stride + mi_col + c0 + 2]];
+            let mr = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row + r0, mi_col + c0 + 2);
             vp9_lf_build_masks(lfi, mr, sh_y + 2, sh_uv + 1, lfm);
         }
         return;
@@ -565,10 +591,10 @@ fn vp9_setup_mask_sb(
     if m0.sb_type >= VP9_BS_32X64 {
         vp9_lf_build_masks(lfi, m0, 0, 0, lfm);
         if m0.sb_type == VP9_BS_64X32 && max_r > 4 {
-            let mb = mi_pool[mi_grid[(mi_row + 4) * mi_stride + mi_col]];
+            let mb = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row + 4, mi_col);
             vp9_lf_build_masks(lfi, mb, 32, 8, lfm);
         } else if m0.sb_type == VP9_BS_32X64 && max_c > 4 {
-            let mr = mi_pool[mi_grid[mi_row * mi_stride + mi_col + 4]];
+            let mr = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row, mi_col + 4);
             vp9_lf_build_masks(lfi, mr, 4, 2, lfm);
         }
         return;
@@ -676,10 +702,11 @@ fn vp9_lf_filter_unit(
     lvl:  i64,
     bd:   i32,
 ) {
+    let li = lvl & 63;
     let shift: i32 = bd - 8;
-    let mb = lfi.mblim[lvl] << shift;
-    let lm = lfi.lim[lvl] << shift;
-    let hv = lfi.hev_thr[lvl] << shift;
+    let mb = lfi.mblim[li] << shift;
+    let lm = lfi.lim[li] << shift;
+    let hv = lfi.hev_thr[li] << shift;
     if m16 != 0 {
         vp9_lf_edge_n(buf, off, step, adv, 16, mb, lm, hv, bd);
         return;
@@ -707,6 +734,7 @@ fn vp9_lf_filter_row(
     lfl_off: i64,
     bd:      i32,
 ) {
+    guard n_units >= 0 && lfl_off >= 0 && lfl_off + n_units <= lfl.len else { return; }
     var m16 = m16_in;
     var m8 = m8_in;
     var m4 = m4_in;
@@ -754,6 +782,7 @@ fn vp9_lf_plane_ss00(hdr: const Vp9FrameHeader&, lfi: const Vp9LfInfo&, lfm: con
 }
 
 fn vp9_lf_fill_lfl_uv(rows: i64, mi_row: i64, lfm: const Vp9LfMask&, lfl_uv: u8[:]) {
+    guard lfl_uv.len >= 16 else { return; }
     for ry in 4 {
         if mi_row + ry * 2 >= rows { return; }
         for c in 4 { lfl_uv[ry * 4 + c] = lfm.lfl_y[ry * 16 + c * 2]; }
@@ -836,6 +865,7 @@ fn vp9_lf_non420_large(
     m16_r:   u32[:],
     m8_r:    u32[:],
 ) {
+    guard r >= 0 && r < m16_r.len && r < m8_r.len else { return; }
     let mask_align: i64 = if tx_size == VP9_TX_32X32 { 3 } else { 1 };
     if !skip_c && (cx & mask_align) == 0 {
         if !sb_4_c { m16_c = m16_c | cu; } else { m8_c = m8_c | cu; }
@@ -861,6 +891,7 @@ fn vp9_lf_non420_small(
     m4_r:      u32[:],
     m4i_r:     u32[:],
 ) {
+    guard r >= 0 && r < m8_r.len && r < m4_r.len && r < m4i_r.len else { return; }
     if !skip_c {
         if tx_size == VP9_TX_8X8 || (cx & 3) == 0 { m8_c = m8_c | cu; } else { m4_c = m4_c | cu; }
     }
@@ -889,12 +920,14 @@ fn vp9_lf_non420_cell(
 ) {
     let ss_x: i64 = hdr.subsampling_x;
     let ss_y: i64 = hdr.subsampling_y;
+    guard r >= 0 && r < 8 && c >= 0 && c < 8 && lfl.len >= 64 else { return; }
     let cx = c >> ss_x;
     let ru = r >> ss_y;
     let lvl = vp9_get_lf_level(lfi, mi);
     lfl[(r << 3) + cx] = lvl as! u8;
     if lvl == 0 { return; }
     let bsize = mi.sb_type;
+    guard bsize >= 0 && bsize < 13 else { return; }
     let tx_size = vp9_uv_tx_size(bsize, mi.tx_size, hdr.subsampling_x, hdr.subsampling_y);
     let skip_this = mi.skip != 0 && vp9_is_inter_mi(mi);
     let skip_c = skip_this && VP9_NUM_8X8_W[bsize] > 1 && (c & (VP9_NUM_8X8_W[bsize] - 1)) != 0;
@@ -907,6 +940,32 @@ fn vp9_lf_non420_cell(
     } else {
         vp9_lf_non420_small(tx_size, cu, cx, ru, r, skip_this, skip_c, skip_r, sb_4_c, m8_c, m4_c, m8_r, m4_r, m4i_r);
     }
+}
+
+fn vp9_lf_non420_horiz_row(
+    hdr:    const Vp9FrameHeader&,
+    lfi:    const Vp9LfInfo&,
+    dst:    u16[:],
+    base:   i64,
+    stride: i64,
+    mi_row: i64,
+    r:      i64,
+    n_u:    i64,
+    m16_r:  const u32[:],
+    m8_r:   const u32[:],
+    m4_r:   const u32[:],
+    m4i_r:  const u32[:],
+    lfl:    const u8[:],
+) {
+    guard r >= 0 && r < 8 && r < m16_r.len && r < m8_r.len && r < m4_r.len && r < m4i_r.len else { return; }
+    let ro = base + (r >> hdr.subsampling_y) * 8 * stride;
+    let top_ok = mi_row + r > 0;
+    let skip_4r = hdr.subsampling_y != 0 && mi_row + r == hdr.mi_rows - 1;
+    let hm16 = if top_ok { m16_r[r] } else { 0 };
+    let hm8 = if top_ok { m8_r[r] } else { 0 };
+    let hm4 = if top_ok { m4_r[r] } else { 0 };
+    let hm4i = if skip_4r { 0 } else { m4i_r[r] };
+    vp9_lf_filter_row(dst, ro, stride, 1, n_u, hm16, hm8, hm4, hm4i, lfi, lfl, r << 3, hdr.bit_depth);
 }
 
 fn vp9_lf_non420_horiz(
@@ -922,21 +981,11 @@ fn vp9_lf_non420_horiz(
     m4i_r:  const u32[:],
     lfl:    const u8[:],
 ) {
-    let ss_x:   i64 = hdr.subsampling_x;
-    let ss_y:   i64 = hdr.subsampling_y;
-    let r_step: i64 = 1 << ss_y;
-    let rows:   i64 = hdr.mi_rows;
-    let n_u = 8 >> ss_x;
+    let r_step: i64 = 1 << hdr.subsampling_y;
+    let n_u = 8 >> hdr.subsampling_x;
     var r: i64 = 0;
-    while r < 8 && mi_row + r < rows {
-        let ro = base + (r >> ss_y) * 8 * stride;
-        let top_ok = mi_row + r > 0;
-        let skip_4r = ss_y != 0 && mi_row + r == rows - 1;
-        let hm16 = if top_ok { m16_r[r] } else { 0 };
-        let hm8 = if top_ok { m8_r[r] } else { 0 };
-        let hm4 = if top_ok { m4_r[r] } else { 0 };
-        let hm4i = if skip_4r { 0 } else { m4i_r[r] };
-        vp9_lf_filter_row(dst, ro, stride, 1, n_u, hm16, hm8, hm4, hm4i, lfi, lfl, r << 3, hdr.bit_depth);
+    while r < 8 && mi_row + r < hdr.mi_rows {
+        vp9_lf_non420_horiz_row(hdr, lfi, dst, base, stride, mi_row, r, n_u, m16_r, m8_r, m4_r, m4i_r, lfl);
         r += r_step;
     }
 }
@@ -973,12 +1022,12 @@ fn vp9_lf_plane_non420(
         var m4_c:  u32 = 0;
         var c:     i64 = 0;
         while c < 8 && mi_col + c < cols {
-            let mi = mi_pool[mi_grid[(mi_row + r) * mi_stride + mi_col + c]];
+            let mi = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row + r, mi_col + c);
             vp9_lf_non420_cell(hdr, lfi, mi, r, c, mi_row, mi_col, m16_c, m8_c, m4_c, m16_r[..], m8_r[..], m4_r[..], m4i_r[..], lfl[..]);
             c += c_step;
         }
         let ro = base + (r >> ss_y) * 8 * stride;
-        vp9_lf_filter_row(dst, ro, 1, stride, n_u, m16_c & border, m8_c & border, m4_c & border, m4i_r[r], lfi, lfl[..], r << 3, hdr.bit_depth);
+        vp9_lf_filter_row(dst, ro, 1, stride, n_u, m16_c & border, m8_c & border, m4_c & border, m4i_r[r & 7], lfi, lfl[..], r << 3, hdr.bit_depth);
         r += r_step;
     }
     vp9_lf_non420_horiz(hdr, lfi, dst, base, stride, mi_row, m16_r[..], m8_r[..], m4_r[..], m4i_r[..], lfl[..]);
@@ -986,6 +1035,7 @@ fn vp9_lf_plane_non420(
 
 fn vp9_lf_pack_u64_to_u16(dst: u16[:], idx: i64, v: u64) {
     let base = idx * 4;
+    guard base >= 0 && base + 4 <= dst.len else { return; }
     dst[base] = (v & 0xffff) as! u16;
     dst[base + 1] = ((v >> 16) & 0xffff) as! u16;
     dst[base + 2] = ((v >> 32) & 0xffff) as! u16;
@@ -1009,6 +1059,7 @@ fn vp9_pack_lf_mask_u16(dst: u16[:], base: i64, lfm: const Vp9LfMask&) {
     vp9_lf_pack_u64_to_u16(dst, base + 8, a0 | (a1 << 16) | (a2 << 32));
     vp9_lf_pack_u64_to_u16(dst, base + 9, i4uv);
     let lfl_off = (base + 10) * 4;
+    guard lfl_off >= 0 && lfl_off + 32 <= dst.len else { return; }
     for i in 32 {
         let lo = lfm.lfl_y[i * 2] as! u16;
         let hi = lfm.lfl_y[i * 2 + 1] as! u16;
@@ -1070,9 +1121,10 @@ fn vp9_lf_filter_unit_u8(
     lfi:  const Vp9LfInfo&,
     lvl:  i64,
 ) {
-    let mb = lfi.mblim[lvl];
-    let lm = lfi.lim[lvl];
-    let hv = lfi.hev_thr[lvl];
+    let li = lvl & 63;
+    let mb = lfi.mblim[li];
+    let lm = lfi.lim[li];
+    let hv = lfi.hev_thr[li];
     if m16 != 0 {
         vp9_lf_edge_n_u8(buf, off, step, adv, 16, mb, lm, hv);
         return;
@@ -1099,6 +1151,7 @@ fn vp9_lf_filter_row_u8(
     lfl:     const u8[:],
     lfl_off: i64,
 ) {
+    guard n_units >= 0 && lfl_off >= 0 && lfl_off + n_units <= lfl.len else { return; }
     var m16 = m16_in;
     var m8 = m8_in;
     var m4 = m4_in;
@@ -1204,6 +1257,32 @@ fn vp9_lf_plane_ss11_u8(hdr: const Vp9FrameHeader&, lfi: const Vp9LfInfo&, lfm: 
     vp9_lf_ss11_horiz_u8(rows, mi_row, lfi, lfm, lfl_uv[..], dst, base, stride);
 }
 
+fn vp9_lf_non420_horiz_row_u8(
+    hdr:    const Vp9FrameHeader&,
+    lfi:    const Vp9LfInfo&,
+    dst:    u8[:],
+    base:   i64,
+    stride: i64,
+    mi_row: i64,
+    rh:     i64,
+    n_u:    i64,
+    m16_r:  const u32[:],
+    m8_r:   const u32[:],
+    m4_r:   const u32[:],
+    m4i_r:  const u32[:],
+    lfl:    const u8[:],
+) {
+    guard rh >= 0 && rh < 8 && rh < m16_r.len && rh < m8_r.len && rh < m4_r.len && rh < m4i_r.len else { return; }
+    let ro = base + (rh >> hdr.subsampling_y) * 8 * stride;
+    let top_ok = mi_row + rh > 0;
+    let skip_4r = hdr.subsampling_y != 0 && mi_row + rh == hdr.mi_rows - 1;
+    let hm16 = if top_ok { m16_r[rh] } else { 0 };
+    let hm8 = if top_ok { m8_r[rh] } else { 0 };
+    let hm4 = if top_ok { m4_r[rh] } else { 0 };
+    let hm4i = if skip_4r { 0 } else { m4i_r[rh] };
+    vp9_lf_filter_row_u8(dst, ro, stride, 1, n_u, hm16, hm8, hm4, hm4i, lfi, lfl, rh << 3);
+}
+
 fn vp9_lf_non420_horiz_u8(
     hdr:    const Vp9FrameHeader&,
     lfi:    const Vp9LfInfo&,
@@ -1217,21 +1296,11 @@ fn vp9_lf_non420_horiz_u8(
     m4i_r:  const u32[:],
     lfl:    const u8[:],
 ) {
-    let ss_x:   i64 = hdr.subsampling_x;
-    let ss_y:   i64 = hdr.subsampling_y;
-    let r_step: i64 = 1 << ss_y;
-    let rows:   i64 = hdr.mi_rows;
-    let n_u = 8 >> ss_x;
+    let r_step: i64 = 1 << hdr.subsampling_y;
+    let n_u = 8 >> hdr.subsampling_x;
     var rh: i64 = 0;
-    while rh < 8 && mi_row + rh < rows {
-        let ro = base + (rh >> ss_y) * 8 * stride;
-        let top_ok = mi_row + rh > 0;
-        let skip_4r = ss_y != 0 && mi_row + rh == rows - 1;
-        let hm16 = if top_ok { m16_r[rh] } else { 0 };
-        let hm8 = if top_ok { m8_r[rh] } else { 0 };
-        let hm4 = if top_ok { m4_r[rh] } else { 0 };
-        let hm4i = if skip_4r { 0 } else { m4i_r[rh] };
-        vp9_lf_filter_row_u8(dst, ro, stride, 1, n_u, hm16, hm8, hm4, hm4i, lfi, lfl, rh << 3);
+    while rh < 8 && mi_row + rh < hdr.mi_rows {
+        vp9_lf_non420_horiz_row_u8(hdr, lfi, dst, base, stride, mi_row, rh, n_u, m16_r, m8_r, m4_r, m4i_r, lfl);
         rh += r_step;
     }
 }
@@ -1268,12 +1337,12 @@ fn vp9_lf_plane_non420_u8(
         var m4_c:  u32 = 0;
         var c:     i64 = 0;
         while c < 8 && mi_col + c < cols {
-            let mi = mi_pool[mi_grid[(mi_row + r) * mi_stride + mi_col + c]];
+            let mi = vp9_lf_mi_at(mi_grid, mi_stride, mi_pool, mi_row + r, mi_col + c);
             vp9_lf_non420_cell(hdr, lfi, mi, r, c, mi_row, mi_col, m16_c, m8_c, m4_c, m16_r[..], m8_r[..], m4_r[..], m4i_r[..], lfl[..]);
             c += c_step;
         }
         let ro = base + (r >> ss_y) * 8 * stride;
-        vp9_lf_filter_row_u8(dst, ro, 1, stride, n_u, m16_c & border, m8_c & border, m4_c & border, m4i_r[r], lfi, lfl[..], r << 3);
+        vp9_lf_filter_row_u8(dst, ro, 1, stride, n_u, m16_c & border, m8_c & border, m4_c & border, m4i_r[r & 7], lfi, lfl[..], r << 3);
         r += r_step;
     }
     vp9_lf_non420_horiz_u8(hdr, lfi, dst, base, stride, mi_row, m16_r[..], m8_r[..], m4_r[..], m4i_r[..], lfl[..]);
