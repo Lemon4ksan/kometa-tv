@@ -25,6 +25,29 @@ Pure-Goose video codecs, container demuxers, Sans-IO A/V playback engine, and de
 - `mt/`: multi-threaded AV1 tile+postfilter, VP9 fused tile+loopfilter, and H.264 non-reference B-frame workers (`mt/av1_mt.goose`, `mt/vp9_mt.goose`, `mt/h264_mt.goose`), wired into `app/main.goose` (up to 6 threads via `ktv_cpu_count`, automatic 1T fallback while `F2` signal/codec telemetry is enabled, keeping `av/` 100% Sans-IO).
 - `tests/`, `benches/`, `tools/`: LIT unit tests, `tests/shim_safety_test.c`, `benches/codec_bench.goose`, `tools/diff_oracle.py` (`ffmpeg` pixel-exactness oracle), `tools/bench_vs_ref.py`, `tools/setup_vendor.py`, `tools/gen_win32_assets.py`, `tools/stamp_win32_exe.py`, `tools/register_windows_assoc.ps1`, and `tools/package_dist.py`.
 
+## 1080p performance (v0.1.0)
+
+Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 Model 151 Stepping 5`, i5-12400F, 12 logical cores) comparing pre-optimization baseline (`465ee0f`) -> `v0.1.0` (`52c0f22`) against `ffmpeg 9.0.2`:
+
+| Case | Mode | T | Baseline (fps) | v0.1.0 (fps) | Speedup | Current (MPix/s) | FFmpeg (fps) | Kometa/FFmpeg |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `h264_1080p_1t` | `h264_decode` | 1 | 51.17 | 125.64 | 2.46x | 260.52 | 200.76 | 0.626x |
+| `h264_1080p_mt` | `h264_decode` | 6 | - | 155.63 | - | 322.71 | 967.39 | 0.161x |
+| `vp8_1080p_1t` | `vp8_decode` | 1 | 56.90 | 271.69 | 4.77x | 563.37 | 388.20 | 0.700x |
+| `vp9_8bit_1080p_1t` | `vp9_decode` | 1 | 20.76 | 122.22 | 5.89x | 253.44 | 196.69 | 0.621x |
+| `vp9_8bit_1080p_mt` | `vp9_decode` | 6 | 22.53 | 278.27 | 12.35x | 577.02 | 342.74 | 0.812x |
+| `vp9_10bit_1080p_1t` | `vp9_decode` | 1 | 22.56 | 122.24 | 5.42x | 253.48 | 169.42 | 0.722x |
+| `vp9_10bit_1080p_mt` | `vp9_decode` | 6 | 23.30 | 205.71 | 8.83x | 426.57 | 313.80 | 0.656x |
+| `av1_8bit_1080p_1t` | `av1_decode` | 1 | 16.87 | 102.55 | 6.08x | 212.65 | 206.92 | 0.496x |
+| `av1_8bit_1080p_mt` | `av1_decode` | 6 | 11.34 | 192.60 | 16.99x | 399.38 | 931.31 | 0.207x |
+| `av1_10bit_1080p_1t` | `av1_decode` | 1 | 23.72 | 89.18 | 3.76x | 184.92 | 178.65 | 0.499x |
+| `av1_10bit_1080p_mt` | `av1_decode` | 6 | 8.13 | 148.82 | 18.31x | 308.60 | 806.35 | 0.185x |
+| `yuv8_rgba_1080p` | `yuv8_rgba` | 1 | 609.88 | 1874.23 | 3.07x | 3886.40 | 337.97 | 5.546x |
+| `yuv10_rgba_1080p` | `yuv10_rgba` | 1 | 680.00 | 1507.04 | 2.22x | 3124.99 | 241.95 | 6.229x |
+| `hdr10_rgba_1080p` | `hdr10_rgba` | 1 | 30.11 | 199.84 | 6.64x | 414.38 | 70.35 | 2.841x |
+
+All 57 cases in `tools/diff_oracle.py` match `ffmpeg` bit-for-bit across both AVX2/SSSE3 and scalar `KOMETA_SIMD_DISABLE=1` execution; 6-thread scaling reaches `1.24x` on H.264 B-frames and `2.28x` on 8-bit VP9 (`0.812x` of FFmpeg), while 1080p YUV/HDR10-to-RGBA8 conversion runs `2.84x` to `6.23x` faster than FFmpeg.
+
 ## Supported formats
 
 - Video containers and elementary streams: `MP4` / `fMP4`, `MKV` / `WebM`, `IVF`, `H.264 Annex B`
@@ -122,27 +145,6 @@ fn decode_clip(raw: const u8[:]) {
 ```
 
 Setting `KOMETA_SIMD_DISABLE=1` in the environment (or calling `kometa_video::simd_set_enabled(false)`) forces pure scalar execution with bit-identical output across all codecs and color converters.
-
-## 1080p performance (v0.1.0)
-
-Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 Model 151 Stepping 5`, i5-12400F, 12 logical cores) comparing pre-optimization baseline (`465ee0f`) -> `v0.1.0` (`52c0f22`) against `ffmpeg 9.0.2`:
-
-| Case | Mode | T | Baseline (fps) | v0.1.0 (fps) | Speedup | Current (MPix/s) | FFmpeg (fps) | Kometa/FFmpeg |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `h264_1080p_1t` | `h264_decode` | 1 | 51.17 | 125.64 | 2.46x | 260.52 | 200.76 | 0.626x |
-| `h264_1080p_mt` | `h264_decode` | 6 | - | 155.63 | - | 322.71 | 967.39 | 0.161x |
-| `vp8_1080p_1t` | `vp8_decode` | 1 | 56.90 | 271.69 | 4.77x | 563.37 | 388.20 | 0.700x |
-| `vp9_8bit_1080p_1t` | `vp9_decode` | 1 | 20.76 | 122.22 | 5.89x | 253.44 | 196.69 | 0.621x |
-| `vp9_8bit_1080p_mt` | `vp9_decode` | 6 | 22.53 | 278.27 | 12.35x | 577.02 | 342.74 | 0.812x |
-| `vp9_10bit_1080p_1t` | `vp9_decode` | 1 | 22.56 | 122.24 | 5.42x | 253.48 | 169.42 | 0.722x |
-| `vp9_10bit_1080p_mt` | `vp9_decode` | 6 | 23.30 | 205.71 | 8.83x | 426.57 | 313.80 | 0.656x |
-| `av1_8bit_1080p_1t` | `av1_decode` | 1 | 16.87 | 102.55 | 6.08x | 212.65 | 206.92 | 0.496x |
-| `av1_8bit_1080p_mt` | `av1_decode` | 6 | 11.34 | 192.60 | 16.99x | 399.38 | 931.31 | 0.207x |
-| `av1_10bit_1080p_1t` | `av1_decode` | 1 | 23.72 | 89.18 | 3.76x | 184.92 | 178.65 | 0.499x |
-| `av1_10bit_1080p_mt` | `av1_decode` | 6 | 8.13 | 148.82 | 18.31x | 308.60 | 806.35 | 0.185x |
-| `yuv8_rgba_1080p` | `yuv8_rgba` | 1 | 609.88 | 1874.23 | 3.07x | 3886.40 | 337.97 | 5.546x |
-| `yuv10_rgba_1080p` | `yuv10_rgba` | 1 | 680.00 | 1507.04 | 2.22x | 3124.99 | 241.95 | 6.229x |
-| `hdr10_rgba_1080p` | `hdr10_rgba` | 1 | 30.11 | 199.84 | 6.64x | 414.38 | 70.35 | 2.841x |
 
 ## Build, Windows assets, and packaging
 
