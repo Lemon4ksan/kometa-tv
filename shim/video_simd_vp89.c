@@ -88,7 +88,7 @@ static inline void ktv_vp8_copy_rows_scalar(
     uint8_t *dst, int64_t dst_stride, const uint8_t *src, int64_t src_stride, int64_t w, int64_t h) {
     if (w == 16) {
         for (int64_t r = 0; r < h; r++) {
-            _mm_storeu_si128((__m128i *)(dst + r * dst_stride), _mm_loadu_si128((const __m128i *)(src + r * src_stride)));
+            memcpy(dst + r * dst_stride, src + r * src_stride, 16);
         }
         return;
     }
@@ -322,6 +322,7 @@ static void ktv_vp8_inter_pred_raw(
     const uint8_t *ref_base, int64_t ref_stride, int64_t ref_w, int64_t ref_h,
     int64_t bx, int64_t by, int32_t mv_x, int32_t mv_y,
     int64_t w, int64_t h, int32_t is_bilinear, int32_t use_avx2) {
+    (void)use_avx2;
     const int32_t full_x = ktv_vp8_mv_full(mv_x);
     const int32_t full_y = ktv_vp8_mv_full(mv_y);
     const int32_t mx = mv_x - full_x * 8;
@@ -463,9 +464,11 @@ static inline void ktv_vp8_dc_only_add_raw(uint8_t *recon, const uint8_t *pred, 
 #endif
 }
 
+#if KTV_X86
 static inline __m128i ktv_sse2_cvtepi16_epi32(__m128i v) {
     return _mm_unpacklo_epi16(v, _mm_srai_epi16(v, 15));
 }
+#endif
 
 static inline void ktv_vp8_idct_add_raw(uint8_t *recon, const uint8_t *pred, int64_t stride, const int16_t *c) {
     enum { C1 = 20091, C2 = 35468 };
@@ -1580,6 +1583,7 @@ static void ktv_vp9_predict_unscaled_raw(
     uint16_t *dst_ptr, int64_t dst_stride, int64_t px0, int64_t py0,
     int32_t flt, int32_t subpel_x, int32_t subpel_y, int64_t w, int64_t h, int32_t avg, int32_t bd,
     int32_t use_avx2) {
+    (void)use_avx2;
     const int32_t max_v = (1 << bd) - 1;
     uint16_t emul[72 * 72];
     const uint16_t *src_ptr = NULL;
@@ -1604,6 +1608,7 @@ static void ktv_vp9_predict_unscaled_raw(
     }
 
     const int32_t aligned_w = (w == 4 || w == 8 || w == 16 || w == 32 || w == 64);
+    (void)aligned_w;
 
     if (subpel_x == 0 && subpel_y == 0) {
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
@@ -2833,6 +2838,7 @@ void ktv_vp9_inv_txfm_add_u16(
 
     int32_t shift = SHIFT_BY_SIZE[tx_size];
     int32_t use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+    (void)use_avx2;
 
     if (tx_type == 0 && eob == 1) {
         int64_t c16 = KTV_VP9_COSPI[16];
@@ -3920,6 +3926,7 @@ static void ktv_vp9_predict_unscaled_u8_raw(
     const uint8_t *ref_ptr, int64_t ref_stride, int64_t ref_w, int64_t ref_h,
     uint8_t *dst_ptr, int64_t dst_stride, int64_t px0, int64_t py0,
     int32_t flt, int32_t subpel_x, int32_t subpel_y, int64_t w, int64_t h, int32_t avg, int32_t use_avx2) {
+    (void)use_avx2;
     uint8_t emul[72 * 72];
     const uint8_t *src_ptr = NULL;
     int64_t sstride = 0;
@@ -3943,6 +3950,7 @@ static void ktv_vp9_predict_unscaled_u8_raw(
     }
 
     const int32_t aligned_w = (w == 4 || w == 8 || w == 16 || w == 32 || w == 64);
+    (void)aligned_w;
 
     if (subpel_x == 0 && subpel_y == 0) {
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
@@ -4519,6 +4527,7 @@ void ktv_vp9_inv_txfm_add_u8(
 
     int32_t shift = SHIFT_BY_SIZE[tx_size];
     int32_t use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+    (void)use_avx2;
 
     if (tx_type == 0 && eob == 1) {
         int64_t c16 = KTV_VP9_COSPI[16];
@@ -5313,6 +5322,7 @@ static inline void ktv_vp9_lf_unit_ptr(
     uint16_t *buf, int64_t len, int64_t off, int64_t step, int64_t adv,
     uint32_t m16, uint32_t m8, uint32_t m4, uint32_t m4i,
     const ktv_vp9_mt_ctx *ctx, uint8_t lvl, int32_t bd, int32_t use_avx2) {
+    (void)use_avx2;
     if (off < 0 || step <= 0 || adv <= 0) return;
     int32_t shift = bd - 8;
     int32_t li = lvl & 63;
@@ -5647,6 +5657,7 @@ static inline void ktv_vp9_lf_unit_u8_ptr(
     uint8_t *buf, int64_t len, int64_t off, int64_t step, int64_t adv,
     uint32_t m16, uint32_t m8, uint32_t m4, uint32_t m4i,
     const ktv_vp9_mt_ctx *ctx, uint8_t lvl, int32_t use_avx2) {
+    (void)use_avx2;
     if (off < 0 || step <= 0 || adv <= 0) return;
     int32_t li = lvl & 63;
     int32_t mb = ctx->lf_mblim[li];
@@ -5777,6 +5788,7 @@ static void ktv_vp9_lf_row_u8_ptr(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2
 static inline void ktv_vp8_tr_16x8_to_8x16(const __m128i rows[16], __m128i cols[8]) {
     __m128i t0 = _mm_unpacklo_epi8(rows[0], rows[1]);
@@ -5947,6 +5959,7 @@ static void ktv_vp9_lf_edge32_vert_u8_avx2(
         ktv_vp8_store_8x16_to_16x8(ptr + 16 * stride - 4, stride, cc1);
     }
 }
+#endif
 
 static void ktv_vp9_lf_sb_ss00_u8(
     const ktv_vp9_mt_ctx *ctx, const uint64_t *m, uint8_t *dst, int64_t dst_len,
