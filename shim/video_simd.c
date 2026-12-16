@@ -21,7 +21,7 @@
  * ========================================================================= */
 
 static int32_t ktv_detect_hw_caps(void) {
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#if KTV_X86
 #if defined(_MSC_VER)
     static volatile long cached = -1;
     long v = _InterlockedCompareExchange(&cached, -1, -1);

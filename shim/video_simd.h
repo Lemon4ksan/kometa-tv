@@ -8,9 +8,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(_MSC_VER)
+#ifndef KTV_X86
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#define KTV_X86 1
+#else
+#define KTV_X86 0
+#endif
+#endif
+
+#if KTV_X86 && defined(_MSC_VER)
 #include <intrin.h>
-#elif defined(__x86_64__) || defined(__i386__)
+#elif KTV_X86
 #include <cpuid.h>
 #include <immintrin.h>
 #endif
@@ -93,7 +101,7 @@ _Static_assert(offsetof(ktv_u32_ro, len) == sizeof(void *), "ktv_u32_ro len offs
 _Static_assert(sizeof(ktv_u32_rw) == sizeof(void *) + sizeof(int64_t), "ktv_u32_rw ABI mismatch");
 _Static_assert(offsetof(ktv_u32_rw, len) == sizeof(void *), "ktv_u32_rw len offset mismatch");
 
-#if defined(__GNUC__) || defined(__clang__)
+#if KTV_X86 && (defined(__GNUC__) || defined(__clang__))
 #define KTV_TARGET_AVX2  __attribute__((target("avx2,fma")))
 #define KTV_TARGET_SSSE3 __attribute__((target("ssse3")))
 #else

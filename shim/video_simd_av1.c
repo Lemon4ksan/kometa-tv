@@ -12,7 +12,7 @@
 #include <windows.h>
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
+#if KTV_X86 && (defined(__GNUC__) || defined(__clang__))
 #define KTV_TARGET_SSE2 __attribute__((target("sse2")))
 #else
 #define KTV_TARGET_SSE2
@@ -908,6 +908,7 @@ static inline int32_t tap8_u16_scalar(const uint16_t *p, int64_t s, const int8_t
            f[4] * (int32_t)p[s] + f[5] * (int32_t)p[2 * s] + f[6] * (int32_t)p[3 * s] + f[7] * (int32_t)p[4 * s];
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void mc_horiz_u8_to_i16_avx2(
     int16_t *dst, int64_t dst_stride, const uint8_t *src, int64_t src_stride,
     int64_t w, int64_t h, const int8_t *f) {
@@ -1476,6 +1477,7 @@ KTV_TARGET_AVX2 static void mc_1d_u8_to_u8_avx2(
         }
     }
 }
+#endif
 
 void ktv_av1_mc_put_u8(
     ktv_bytes_rw dst, int64_t dst_off, int64_t dst_stride,
@@ -1484,17 +1486,22 @@ void ktv_av1_mc_put_u8(
     if (!dst.data || !src.data) return;
     if (!ktv_plane_bounds_ok(dst.len, dst_off, dst_stride, w, h)) return;
     if (!av1_mc_src_bounds_ok(src.len, src_off, src_stride, w, h, fh_off, fv_off)) return;
+#if KTV_X86
     const int32_t use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+#endif
     uint8_t *d = dst.data + dst_off;
     const uint8_t *s = src.data + src_off;
     if (fh_off >= 0 && fv_off >= 0) {
         if (!mid.data || (h + 7) * 128 > mid.len || w > 128) return;
         const int8_t *fh = AV1_MC_SUBPEL_FILTERS_C + fh_off;
         const int8_t *fv = AV1_MC_SUBPEL_FILTERS_C + fv_off;
+#if KTV_X86
         if (use_avx2 && w >= 4) {
             mc_horiz_u8_to_i16_avx2(mid.data, 128, s - 3 * src_stride, src_stride, w, h + 7, fh);
             mc_vert_i16_to_u8_avx2(d, dst_stride, mid.data + 3 * 128, 128, w, h, fv);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h + 7; y++) {
                 const uint8_t *sr = s + (y - 3) * src_stride;
                 int16_t *mr = mid.data + y * 128;
@@ -1510,9 +1517,12 @@ void ktv_av1_mc_put_u8(
         const int8_t *f = AV1_MC_SUBPEL_FILTERS_C + (fh_off >= 0 ? fh_off : fv_off);
         int64_t tap_s = (fh_off >= 0) ? 1 : src_stride;
         int32_t rnd = (fh_off >= 0) ? 34 : 32;
+#if KTV_X86
         if (use_avx2 && w >= 4) {
             mc_1d_u8_to_u8_avx2(d, dst_stride, s, src_stride, w, h, f, tap_s, rnd);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h; y++) {
                 const uint8_t *sr = s + y * src_stride;
                 uint8_t *dr = d + y * dst_stride;
@@ -1546,16 +1556,21 @@ void ktv_av1_mc_prep_u8(
     if (!tmp.data || !src.data) return;
     if (!av1_mc_src_bounds_ok(src.len, src_off, src_stride, w, h, fh_off, fv_off)) return;
     if (!ktv_plane_bounds_ok(tmp.len, 0, w, w, h)) return;
+#if KTV_X86
     const int32_t use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+#endif
     const uint8_t *s = src.data + src_off;
     if (fh_off >= 0 && fv_off >= 0) {
         if (!mid.data || (h + 7) * 128 > mid.len || w > 128) return;
         const int8_t *fh = AV1_MC_SUBPEL_FILTERS_C + fh_off;
         const int8_t *fv = AV1_MC_SUBPEL_FILTERS_C + fv_off;
+#if KTV_X86
         if (use_avx2 && w >= 4) {
             mc_horiz_u8_to_i16_avx2(mid.data, 128, s - 3 * src_stride, src_stride, w, h + 7, fh);
             mc_vert_i16_to_i16_avx2(tmp.data, w, mid.data + 3 * 128, 128, w, h, fv);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h + 7; y++) {
                 const uint8_t *sr = s + (y - 3) * src_stride;
                 int16_t *mr = mid.data + y * 128;
@@ -1569,9 +1584,12 @@ void ktv_av1_mc_prep_u8(
         }
     } else if (fh_off >= 0) {
         const int8_t *fh = AV1_MC_SUBPEL_FILTERS_C + fh_off;
+#if KTV_X86
         if (use_avx2 && w >= 4) {
             mc_horiz_u8_to_i16_avx2(tmp.data, w, s, src_stride, w, h, fh);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h; y++) {
                 const uint8_t *sr = s + y * src_stride;
                 int16_t *tr = tmp.data + y * w;
@@ -1580,9 +1598,12 @@ void ktv_av1_mc_prep_u8(
         }
     } else if (fv_off >= 0) {
         const int8_t *fv = AV1_MC_SUBPEL_FILTERS_C + fv_off;
+#if KTV_X86
         if (use_avx2 && w >= 4) {
             mc_vert_u8_to_i16_avx2(tmp.data, w, s, src_stride, w, h, fv);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h; y++) {
                 const uint8_t *sr = s + y * src_stride;
                 int16_t *tr = tmp.data + y * w;
@@ -1590,9 +1611,12 @@ void ktv_av1_mc_prep_u8(
             }
         }
     } else {
+#if KTV_X86
         if (use_avx2 && w >= 4) {
             mc_shl4_u8_to_i16_avx2(tmp.data, w, s, src_stride, w, h);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h; y++) {
                 const uint8_t *sr = s + y * src_stride;
                 int16_t *tr = tmp.data + y * w;
@@ -1602,6 +1626,7 @@ void ktv_av1_mc_prep_u8(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void mc_1d_u16_to_u16_avx2(
     uint16_t *dst, int64_t dst_stride, const uint16_t *src, int64_t src_stride,
     int64_t w, int64_t h, const int8_t *f, int64_t tap_s, int32_t rnd_val, int32_t max_px) {
@@ -1915,6 +1940,7 @@ KTV_TARGET_AVX2 static void mc_shl4_bias_u16_to_i16_avx2(
         for (; x < w; x++) tr[x] = (int16_t)(((int32_t)sr[x] << 4) - bias);
     }
 }
+#endif
 
 void ktv_av1_mc_put_u16(
     ktv_u16_rw dst, int64_t dst_off, int64_t dst_stride,
@@ -1923,17 +1949,22 @@ void ktv_av1_mc_put_u16(
     if (!dst.data || !src.data || max_px < 0) return;
     if (!ktv_plane_bounds_ok(dst.len, dst_off, dst_stride, w, h)) return;
     if (!av1_mc_src_bounds_ok(src.len, src_off, src_stride, w, h, fh_off, fv_off)) return;
+#if KTV_X86
     const int32_t use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+#endif
     uint16_t *d = dst.data + dst_off;
     const uint16_t *s = src.data + src_off;
     if (fh_off >= 0 && fv_off >= 0) {
         if (!mid.data || (h + 7) * 128 > mid.len || w > 128) return;
         const int8_t *fh = AV1_MC_SUBPEL_FILTERS_C + fh_off;
         const int8_t *fv = AV1_MC_SUBPEL_FILTERS_C + fv_off;
+#if KTV_X86
         if (use_avx2 && w >= 4 && max_px <= 4095) {
             mc_16_to_i16_avx2(mid.data, 128, (const int16_t *)(s - 3 * src_stride), src_stride, w, h + 7, fh, 1, 2, 2, 0);
             mc_vert_i16_to_u16_avx2(d, dst_stride, mid.data + 3 * 128, 128, w, h, fv, max_px);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h + 7; y++) {
                 const uint16_t *sr = s + (y - 3) * src_stride;
                 int16_t *mr = mid.data + y * 128;
@@ -1949,9 +1980,12 @@ void ktv_av1_mc_put_u16(
         const int8_t *f = AV1_MC_SUBPEL_FILTERS_C + (fh_off >= 0 ? fh_off : fv_off);
         int64_t tap_s = (fh_off >= 0) ? 1 : src_stride;
         int32_t rnd = (fh_off >= 0) ? 34 : 32;
+#if KTV_X86
         if (use_avx2 && w >= 4) {
             mc_1d_u16_to_u16_avx2(d, dst_stride, s, src_stride, w, h, f, tap_s, rnd, max_px);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h; y++) {
                 const uint16_t *sr = s + y * src_stride;
                 uint16_t *dr = d + y * dst_stride;
@@ -1959,9 +1993,12 @@ void ktv_av1_mc_put_u16(
             }
         }
     } else {
+#if KTV_X86
         if (use_avx2 && w >= 4) {
             mc_copy_clip_u16_avx2(d, dst_stride, s, src_stride, w, h, max_px);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h; y++) {
                 const uint16_t *sr = s + y * src_stride;
                 uint16_t *dr = d + y * dst_stride;
@@ -1977,16 +2014,21 @@ void ktv_av1_mc_prep_u16(
     if (!tmp.data || !src.data) return;
     if (!av1_mc_src_bounds_ok(src.len, src_off, src_stride, w, h, fh_off, fv_off)) return;
     if (!ktv_plane_bounds_ok(tmp.len, 0, w, w, h)) return;
+#if KTV_X86
     const int32_t use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+#endif
     const uint16_t *s = src.data + src_off;
     if (fh_off >= 0 && fv_off >= 0) {
         if (!mid.data || (h + 7) * 128 > mid.len || w > 128) return;
         const int8_t *fh = AV1_MC_SUBPEL_FILTERS_C + fh_off;
         const int8_t *fv = AV1_MC_SUBPEL_FILTERS_C + fv_off;
+#if KTV_X86
         if (use_avx2 && w >= 4 && bias >= 0 && bias <= 32768) {
             mc_16_to_i16_avx2(mid.data, 128, (const int16_t *)(s - 3 * src_stride), src_stride, w, h + 7, fh, 1, 2, 2, 0);
             mc_16_to_i16_avx2(tmp.data, w, mid.data + 3 * 128, 128, w, h, fv, 128, 32, 6, bias);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h + 7; y++) {
                 const uint16_t *sr = s + (y - 3) * src_stride;
                 int16_t *mr = mid.data + y * 128;
@@ -2001,9 +2043,12 @@ void ktv_av1_mc_prep_u16(
     } else if (fh_off >= 0 || fv_off >= 0) {
         const int8_t *f = AV1_MC_SUBPEL_FILTERS_C + (fh_off >= 0 ? fh_off : fv_off);
         int64_t tap_s = (fh_off >= 0) ? 1 : src_stride;
+#if KTV_X86
         if (use_avx2 && w >= 4 && bias >= 0 && bias <= 32768) {
             mc_16_to_i16_avx2(tmp.data, w, (const int16_t *)s, src_stride, w, h, f, tap_s, 2, 2, bias);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h; y++) {
                 const uint16_t *sr = s + y * src_stride;
                 int16_t *tr = tmp.data + y * w;
@@ -2011,9 +2056,12 @@ void ktv_av1_mc_prep_u16(
             }
         }
     } else {
+#if KTV_X86
         if (use_avx2 && w >= 4) {
             mc_shl4_bias_u16_to_i16_avx2(tmp.data, w, s, src_stride, w, h, bias);
-        } else {
+        } else
+#endif
+        {
             for (int64_t y = 0; y < h; y++) {
                 const uint16_t *sr = s + y * src_stride;
                 int16_t *tr = tmp.data + y * w;
@@ -2452,6 +2500,7 @@ static void apply_1d_tx(int32_t *c, int64_t off, int64_t s, int32_t lsz, int32_t
     }
 }
 
+#if KTV_X86
 #define AV1_CLIP_V8(v, mn, mx) _mm256_min_epi32(_mm256_max_epi32((v), (mn)), (mx))
 #define AV1_MAC2_S12(a, ca, b, cb, r2048) \
     _mm256_srai_epi32(_mm256_add_epi32(_mm256_add_epi32(_mm256_mullo_epi32((a), (ca)), _mm256_mullo_epi32((b), (cb))), (r2048)), 12)
@@ -2948,6 +2997,7 @@ KTV_TARGET_AVX2 static void inv_txfm_2d_add_u16_avx2(
         }
     }
 }
+#endif
 
 static void inv_txfm_2d_core_c(
     int32_t *coeff, int32_t *tmp, int64_t w, int64_t h, int32_t lw, int32_t lh,
@@ -2976,10 +3026,12 @@ void ktv_av1_inv_txfm_add_u8(
     if (lw < 0 || lw > 3 || lh < 0 || lh > 3 || ((int64_t)4 << lw) != w || ((int64_t)4 << lh) != h) return;
     if (r1d < 0 || r1d > 3 || c1d < 0 || c1d > 3 || shift < 0 || shift > 16 || lcol < 0 || lcol >= h) return;
     if (w * h > coeff.len || w * h > tmp.len || !ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         inv_txfm_2d_add_u8_avx2(dst.data + dst_off, stride, coeff.data, tmp.data, w, h, lw, lh, r1d, c1d, shift, rect2, lcol);
         return;
     }
+#endif
     inv_txfm_2d_core_c(coeff.data, tmp.data, w, h, lw, lh, r1d, c1d, shift, rect2, lcol, -32768, 32767, -32768, 32767);
     for (int64_t y = 0; y < h; y++) {
         uint8_t *d = dst.data + dst_off + y * stride;
@@ -2999,10 +3051,12 @@ void ktv_av1_inv_txfm_add_u16(
     int32_t rlim = (1 << (bd + 7)) - 1;
     int32_t clim = (1 << av1_imax(15, bd + 5)) - 1;
     int32_t max_px = (1 << bd) - 1;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         inv_txfm_2d_add_u16_avx2(dst.data + dst_off, stride, coeff.data, tmp.data, w, h, lw, lh, r1d, c1d, shift, rect2, lcol, rlim, clim, max_px);
         return;
     }
+#endif
     inv_txfm_2d_core_c(coeff.data, tmp.data, w, h, lw, lh, r1d, c1d, shift, rect2, lcol, -rlim - 1, rlim, -clim - 1, clim);
     for (int64_t y = 0; y < h; y++) {
         uint16_t *d = dst.data + dst_off + y * stride;
@@ -3021,6 +3075,7 @@ static inline int32_t av1_dc_only_val(int32_t *coeff, int32_t shift, int32_t rec
     return (dc * 181 + 128 + 2048) >> 12;
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void dc_add_u8_avx2(uint8_t *dst, int64_t stride, int64_t w, int64_t h, int32_t res) {
     if (res == 0) return;
     if (res > 0) {
@@ -3118,6 +3173,7 @@ KTV_TARGET_AVX2 static void dc_add_u16_avx2(uint16_t *dst, int64_t stride, int64
         }
     }
 }
+#endif
 
 void ktv_av1_dc_add_u8(
     ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_i32_rw coeff,
@@ -3125,10 +3181,12 @@ void ktv_av1_dc_add_u8(
     if (!dst.data || !coeff.data || coeff.len < 1 || w <= 0 || h <= 0 || shift < 0 || shift > 16) return;
     if (!ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
     int32_t res = av1_dc_only_val(coeff.data, shift, rect2);
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2) && (w == 4 || w == 8 || w == 16 || w == 32 || w == 64)) {
         dc_add_u8_avx2(dst.data + dst_off, stride, w, h, res);
         return;
     }
+#endif
     for (int64_t y = 0; y < h; y++) {
         uint8_t *r = dst.data + dst_off + y * stride;
         for (int64_t x = 0; x < w; x++) r[x] = av1_clamp_u8((int32_t)r[x] + res);
@@ -3142,10 +3200,12 @@ void ktv_av1_dc_add_u16(
     if (!ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
     int32_t max_px = (int32_t)((1u << (uint32_t)av1_iclip(bd, 1, 16)) - 1u);
     int32_t res = av1_dc_only_val(coeff.data, shift, rect2);
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2) && (w == 4 || w == 8 || w == 16 || w == 32 || w == 64)) {
         dc_add_u16_avx2(dst.data + dst_off, stride, w, h, res, max_px);
         return;
     }
+#endif
     for (int64_t y = 0; y < h; y++) {
         uint16_t *r = dst.data + dst_off + y * stride;
         for (int64_t x = 0; x < w; x++) r[x] = (uint16_t)av1_iclip((int32_t)r[x] + res, 0, max_px);
@@ -3170,6 +3230,7 @@ static inline int32_t cdef_constrain(int32_t diff, int32_t thr, int32_t sh) {
     return (diff < 0) ? -av1_imin(ad, v) : av1_imin(ad, v);
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static inline int32_t cdef_hsum4_epi32(__m128i v) {
     __m128i s = _mm_add_epi32(v, _mm_srli_si128(v, 8));
     s = _mm_add_epi32(s, _mm_srli_si128(s, 4));
@@ -3300,12 +3361,17 @@ KTV_TARGET_AVX2 static int32_t cdef_find_dir_u16_avx2(
     }
     return cdef_find_dir_rows_avx2(r, out_var);
 }
+#endif
 
 static int32_t av1_cdef_find_dir_u8_fast(
     const uint8_t *src, int64_t stride, int32_t *ov, int32_t simd_avx2) {
+#if KTV_X86
     if (simd_avx2) {
         return cdef_find_dir_u8_avx2(src, stride, ov);
     }
+#else
+    (void)simd_avx2;
+#endif
     int32_t hv[16] = {0}, dg[30] = {0}, alt[44] = {0};
     for (int y = 0; y < 8; y++) {
         const uint8_t *r = src + y * stride;
@@ -3357,6 +3423,7 @@ int32_t ktv_av1_cdef_find_dir_u8(ktv_bytes_ro src, int64_t off, int64_t stride, 
     return av1_cdef_find_dir_u8_fast(src.data + off, stride, ov, simd_avx2);
 }
 
+#if KTV_X86
 #define CDEF_TMP_LOAD2(tr, off) \
     _mm256_set_m128i(_mm_loadu_si128((const __m128i *)((tr) + 12 + (off))), _mm_loadu_si128((const __m128i *)((tr) + (off))))
 
@@ -3535,6 +3602,7 @@ KTV_TARGET_AVX2 static void cdef_filter_8x8_u8_avx2(
         }
     }
 }
+#endif
 
 static void cdef_filter_8x8_u8_scalar(
     uint8_t *dst, const uint8_t *pre, int64_t stride, const int16_t *tmp,
@@ -3589,6 +3657,7 @@ static void av1_cdef_filter_block_u8_fast(
     if (pri > 0) { int l2 = 31 - __builtin_clz((uint32_t)pri); psh = av1_imax(0, damping - l2); }
     if (sec > 0) { int l2 = 31 - __builtin_clz((uint32_t)sec); ssh = av1_imax(0, damping - l2); }
     int32_t ptap = 4 - (pri & 1);
+#if KTV_X86
     if (simd_avx2 && (max_w == 8 || max_w == 4) &&
         x0 >= 2 && x0 + 10 <= pw && y0 >= 2 && y0 + max_h + 2 <= ph) {
         cdef_filter_8x8_u8_interior_avx2(
@@ -3596,6 +3665,7 @@ static void av1_cdef_filter_block_u8_fast(
             stride, max_w, max_h, pri, sec, dir, psh, ssh, ptap);
         return;
     }
+#endif
     int16_t tmp[144];
     for (int32_t r = -2; r < bh + 2; r++) {
         int32_t sy = y0 + r;
@@ -3610,10 +3680,15 @@ static void av1_cdef_filter_block_u8_fast(
             }
         }
     }
+#if KTV_X86
     if (simd_avx2) {
         cdef_filter_8x8_u8_avx2(dst_base + (int64_t)y0 * stride + x0, stride, tmp,
                                 max_w, max_h, pri, sec, dir, psh, ssh, ptap);
-    } else {
+    } else
+#else
+    (void)simd_avx2;
+#endif
+    {
         cdef_filter_8x8_u8_scalar(dst_base + (int64_t)y0 * stride + x0, pre_base + (int64_t)y0 * stride + x0,
                                   stride, tmp, max_w, max_h, pri, sec, dir, psh, ssh, ptap);
     }
@@ -3633,9 +3708,13 @@ void ktv_av1_cdef_filter_block_u8(
 
 static int32_t av1_cdef_find_dir_u16_fast(
     const uint16_t *src, int64_t stride, int32_t bd_min8, int32_t *ov, int32_t simd_avx2) {
+#if KTV_X86
     if (simd_avx2) {
         return cdef_find_dir_u16_avx2(src, stride, bd_min8, ov);
     }
+#else
+    (void)simd_avx2;
+#endif
     int32_t hv[16] = {0}, dg[30] = {0}, alt[44] = {0};
     const uint32_t sh = (uint32_t)bd_min8;
     for (int y = 0; y < 8; y++) {
@@ -3688,6 +3767,7 @@ int32_t ktv_av1_cdef_find_dir_u16(ktv_u16_ro src, int64_t off, int64_t stride, k
     return av1_cdef_find_dir_u16_fast(src.data + off, stride, bd_min8, ov, simd_avx2);
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void cdef_filter_8x8_u16_interior_avx2(
     uint16_t *dst, const uint16_t *pre, int64_t stride,
     int32_t max_w, int32_t max_h, int32_t pri, int32_t sec, int32_t dir,
@@ -3799,6 +3879,7 @@ KTV_TARGET_AVX2 static void cdef_filter_8x8_u16_avx2(
         }
     }
 }
+#endif
 
 static void cdef_filter_8x8_u16_scalar(
     uint16_t *dst, const uint16_t *pre, int64_t stride, const int16_t *tmp,
@@ -3853,6 +3934,7 @@ static void av1_cdef_filter_block_u16_fast(
     if (pri > 0) { int l2 = 31 - __builtin_clz((uint32_t)pri); psh = av1_imax(0, damping - l2); }
     if (sec > 0) { int l2 = 31 - __builtin_clz((uint32_t)sec); ssh = av1_imax(0, damping - l2); }
     int32_t ptap = 4 - ((pri >> (uint32_t)bd_min8) & 1);
+#if KTV_X86
     const int use_avx2 = simd_avx2 && max_px <= 1023 && pri <= 32767 && sec <= 32767;
     if (use_avx2 && (max_w == 8 || max_w == 4) &&
         x0 >= 2 && x0 + 10 <= pw && y0 >= 2 && y0 + max_h + 2 <= ph) {
@@ -3861,6 +3943,7 @@ static void av1_cdef_filter_block_u16_fast(
             stride, max_w, max_h, pri, sec, dir, psh, ssh, ptap, max_px);
         return;
     }
+#endif
     int16_t tmp[144];
     for (int32_t r = -2; r < bh + 2; r++) {
         int32_t sy = y0 + r;
@@ -3875,10 +3958,15 @@ static void av1_cdef_filter_block_u16_fast(
             }
         }
     }
+#if KTV_X86
     if (use_avx2) {
         cdef_filter_8x8_u16_avx2(dst_base + (int64_t)y0 * stride + x0, stride, tmp,
                                  max_w, max_h, pri, sec, dir, psh, ssh, ptap, max_px);
-    } else {
+    } else
+#else
+    (void)simd_avx2;
+#endif
+    {
         cdef_filter_8x8_u16_scalar(dst_base + (int64_t)y0 * stride + x0, pre_base + (int64_t)y0 * stride + x0,
                                    stride, tmp, max_w, max_h, pri, sec, dir, psh, ssh, ptap, max_px);
     }
@@ -4076,6 +4164,7 @@ static void lf_edge_u16_scalar(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void lf_edge_u16_avx2_core(
     uint16_t *buf, int64_t off, int64_t sa, int64_t sb,
     int32_t e, int32_t i, int32_t h, int32_t wd, int32_t f_scale, int32_t max_px) {
@@ -4353,6 +4442,7 @@ KTV_TARGET_AVX2 static void lf_edge_u16_avx2_core(
         }
     }
 }
+#endif
 
 void ktv_av1_loop_filter_edge_u16(
     ktv_u16_rw buf, int64_t off, int64_t sa, int64_t sb,
@@ -4363,10 +4453,13 @@ void ktv_av1_loop_filter_edge_u16(
     if (!ktv_mul_i64_ok(max_reach, sb, &back) || off < back) return;
     if (!ktv_mul_i64_ok(3, sa, &fwd_a) || !ktv_mul_i64_ok(max_reach - 1, sb, &fwd_b) ||
         !ktv_add_i64_ok(fwd_a, fwd_b, &fwd) || !ktv_add_i64_ok(off, fwd, &end) || end >= buf.len) return;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2) &&
         (sa == 1 || sb == 1) && max_px <= 1023 && f_scale <= 4 && e >= 0 && e <= 1023 && i >= 0 && i <= 1023 && h >= 0 && h <= 1023) {
         lf_edge_u16_avx2_core(buf.data, off, sa, sb, e, i, h, wd, f_scale, max_px);
-    } else {
+    } else
+#endif
+    {
         lf_edge_u16_scalar(buf.data, off, sa, sb, e, i, h, wd, f_scale, max_px);
     }
 }
@@ -4476,6 +4569,7 @@ void ktv_av1_lr_pad_u16(
     lr_pad_u16_raw(tmp.data, pre_lr.data, post_lf.data, stride, x0, y0, uw, sh, pw, ph, has_top, has_bot);
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void lr_wiener_u8_avx2(
     uint8_t *dst, int64_t stride, const uint8_t *tmp, uint16_t *hor,
     int32_t uw, int32_t sh, const int16_t *fh, const int16_t *fv) {
@@ -4559,6 +4653,7 @@ KTV_TARGET_AVX2 static void lr_wiener_u8_avx2(
         }
     }
 }
+#endif
 
 static void lr_wiener_u8_scalar(
     uint8_t *dst, int64_t stride, const uint8_t *tmp, uint16_t *hor,
@@ -4595,13 +4690,17 @@ void ktv_av1_lr_wiener_u8(
     if (!ktv_plane_bounds_ok(dst.len, doff, stride, uw, sh)) return;
     if (!ktv_plane_bounds_ok(tmp.len, 0, AV1_LR_STRIDE_C, uw + 6, sh + 6)) return;
     if (!ktv_plane_bounds_ok(hor.len, 0, AV1_LR_STRIDE_C, uw, sh + 6)) return;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2) && uw >= 16) {
         lr_wiener_u8_avx2(dst.data + doff, stride, tmp.data, hor.data, uw, sh, fh.data, fv.data);
-    } else {
+    } else
+#endif
+    {
         lr_wiener_u8_scalar(dst.data + doff, stride, tmp.data, hor.data, uw, sh, fh.data, fv.data);
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void lr_wiener_u16_avx2(
     uint16_t *dst, int64_t stride, const uint16_t *tmp, uint16_t *hor,
     int32_t uw, int32_t sh, const int16_t *fh, const int16_t *fv, int32_t bd) {
@@ -4688,6 +4787,7 @@ KTV_TARGET_AVX2 static void lr_wiener_u16_avx2(
         }
     }
 }
+#endif
 
 static void lr_wiener_u16_scalar(
     uint16_t *dst, int64_t stride, const uint16_t *tmp, uint16_t *hor,
@@ -4728,9 +4828,12 @@ void ktv_av1_lr_wiener_u16(
     if (!ktv_plane_bounds_ok(dst.len, doff, stride, uw, sh)) return;
     if (!ktv_plane_bounds_ok(tmp.len, 0, AV1_LR_STRIDE_C, uw + 6, sh + 6)) return;
     if (!ktv_plane_bounds_ok(hor.len, 0, AV1_LR_STRIDE_C, uw, sh + 6)) return;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2) && uw >= 16 && bd <= 10) {
         lr_wiener_u16_avx2(dst.data + doff, stride, tmp.data, hor.data, uw, sh, fh.data, fv.data, bd);
-    } else {
+    } else
+#endif
+    {
         lr_wiener_u16_scalar(dst.data + doff, stride, tmp.data, hor.data, uw, sh, fh.data, fv.data, bd);
     }
 }
@@ -4804,6 +4907,7 @@ static void lr_sgr_boxsum_scalar(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void lr_sgr_boxsum_avx2(
     const uint8_t *tmp8, const uint16_t *tmp16, int32_t *sum, int32_t *sumsq,
     int32_t w, int32_t h, int32_t is_16, int32_t rad) {
@@ -5112,6 +5216,7 @@ KTV_TARGET_AVX2 static void lr_sgr_selfguided_avx2(
         }
     }
 }
+#endif
 
 static void lr_sgr_selfguided_scalar(
     const uint8_t *tmp8, const uint16_t *tmp16, int32_t *sumsq, int32_t *sum, int32_t *dst,
@@ -5176,6 +5281,7 @@ static void lr_sgr_selfguided_scalar(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void lr_sgr_blend_u8_avx2(
     uint8_t *dst, int64_t stride, const int32_t *d0, const int32_t *d1,
     int32_t uw, int32_t sh, uint32_t s0, uint32_t s1, int32_t w0, int32_t w1) {
@@ -5231,17 +5337,22 @@ KTV_TARGET_AVX2 static void lr_sgr_blend_u16_avx2(
         }
     }
 }
+#endif
 
 static void lr_sgr_u8_raw(
     uint8_t *dst, int64_t stride, const uint8_t *tmp,
     int32_t *sumsq, int32_t *sum, int32_t *d0, int32_t *d1,
     int32_t uw, int32_t sh, uint32_t s0, uint32_t s1, int32_t w0, int32_t w1, int32_t use_avx2) {
+#if KTV_X86
     if (use_avx2 && uw >= 8) {
         if (s0) lr_sgr_selfguided_avx2(tmp, NULL, sumsq, sum, d0, uw, sh, 25, s0, 8, 0);
         if (s1) lr_sgr_selfguided_avx2(tmp, NULL, sumsq, sum, d1, uw, sh, 9, s1, 8, 0);
         lr_sgr_blend_u8_avx2(dst, stride, d0, d1, uw, sh, s0, s1, w0, w1);
         return;
     }
+#else
+    (void)use_avx2;
+#endif
     if (s0) lr_sgr_selfguided_scalar(tmp, NULL, sumsq, sum, d0, uw, sh, 25, s0, 8, 0);
     if (s1) lr_sgr_selfguided_scalar(tmp, NULL, sumsq, sum, d1, uw, sh, 9, s1, 8, 0);
     for (int32_t j = 0; j < sh; j++) {
@@ -5260,12 +5371,16 @@ static void lr_sgr_u16_raw(
     int32_t *sumsq, int32_t *sum, int32_t *d0, int32_t *d1,
     int32_t uw, int32_t sh, uint32_t s0, uint32_t s1, int32_t w0, int32_t w1, int32_t bd, int32_t use_avx2) {
     int32_t max_px = (1 << (uint32_t)bd) - 1;
+#if KTV_X86
     if (use_avx2 && uw >= 8 && bd <= 10) {
         if (s0) lr_sgr_selfguided_avx2(NULL, tmp16, sumsq, sum, d0, uw, sh, 25, s0, bd, 1);
         if (s1) lr_sgr_selfguided_avx2(NULL, tmp16, sumsq, sum, d1, uw, sh, 9, s1, bd, 1);
         lr_sgr_blend_u16_avx2(dst, stride, d0, d1, uw, sh, s0, s1, w0, w1, max_px);
         return;
     }
+#else
+    (void)use_avx2;
+#endif
     if (s0) lr_sgr_selfguided_scalar(NULL, tmp16, sumsq, sum, d0, uw, sh, 25, s0, bd, 1);
     if (s1) lr_sgr_selfguided_scalar(NULL, tmp16, sumsq, sum, d1, uw, sh, 9, s1, bd, 1);
     for (int32_t j = 0; j < sh; j++) {
@@ -6322,6 +6437,7 @@ void ktv_av1_mt_pf_worker_run(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void fill_lf_lvl_plane_avx2(
     uint8_t *base, int64_t step, int32_t w4, int32_t h4,
     uint16_t val16, int64_t slot) {
@@ -6348,6 +6464,7 @@ KTV_TARGET_AVX2 static void fill_lf_lvl_plane_avx2(
         }
     }
 }
+#endif
 
 void ktv_av1_fill_lf_lvl_plane(
     ktv_bytes_rw lvl, int64_t b4_stride, int32_t bx4, int32_t by4,
@@ -6366,10 +6483,12 @@ void ktv_av1_fill_lf_lvl_plane(
     int64_t chk_off = 0;
     if (!ktv_add_i64_ok(base_off, slot, &chk_off) || !ktv_plane_bounds_ok(lvl.len, chk_off, step, row_span, h4)) return;
     uint16_t val16 = (uint16_t)v0 | ((uint16_t)v1 << 8);
+#if KTV_X86
     if (w4 >= 4 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         fill_lf_lvl_plane_avx2(lvl.data + base_off, step, w4, h4, val16, slot);
         return;
     }
+#endif
     for (int32_t r = 0; r < h4; r++) {
         uint8_t *row = lvl.data + chk_off + (int64_t)r * step;
         for (int32_t dx = 0; dx < w4; dx++) {
@@ -6380,6 +6499,7 @@ void ktv_av1_fill_lf_lvl_plane(
 
 /* ---- Intra Prediction (u8 & u16) ---- */
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void intra_splat_u8_avx2(uint8_t *dst, int64_t stride, int64_t w, int64_t h, uint8_t dc) {
     if (w >= 32) {
         const __m256i v = _mm256_set1_epi8((char)dc);
@@ -6494,6 +6614,7 @@ KTV_TARGET_AVX2 static void intra_smooth_u8_avx2(
         }
     }
 }
+#endif
 
 void ktv_av1_intra_pred_u8(
     ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_bytes_ro edge,
@@ -6505,11 +6626,16 @@ void ktv_av1_intra_pred_u8(
     if (!dst.data || w <= 0 || h <= 0 || w > 64 || h > 64) return;
     if (!ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
     uint8_t *d = dst.data + dst_off;
+#if KTV_X86
     const int32_t use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+#endif
     if (mode == 0 || mode == 11 || mode == 12 || mode == 13) {
         uint8_t dc = (uint8_t)av1_iclip(dc_val, 0, 255);
+#if KTV_X86
         if (use_avx2 && w >= 16) intra_splat_u8_avx2(d, stride, w, h, dc);
-        else for (int64_t y = 0; y < h; y++) memset(d + y * stride, dc, (size_t)w);
+        else
+#endif
+        for (int64_t y = 0; y < h; y++) memset(d + y * stride, dc, (size_t)w);
         return;
     }
     if (!edge.data || edge.len < 129 + w) return;
@@ -6523,7 +6649,9 @@ void ktv_av1_intra_pred_u8(
         return;
     }
     if (mode == 9) {
+#if KTV_X86
         if (use_avx2 && w >= 8) { intra_paeth_u8_avx2(d, stride, edge.data, w, h); return; }
+#endif
         int32_t tl = edge.data[128];
         const uint8_t *top = edge.data + 129;
         for (int64_t y = 0; y < h; y++) {
@@ -6541,7 +6669,9 @@ void ktv_av1_intra_pred_u8(
         return;
     }
     if (!sm_w.data || sm_w.len < w + w || sm_w.len < h + h) return;
+#if KTV_X86
     if (use_avx2 && w >= 8) { intra_smooth_u8_avx2(d, stride, edge.data, sm_w.data, w, h, mode); return; }
+#endif
     const uint8_t *top = edge.data + 129;
     int32_t right = edge.data[128 + w];
     int32_t bot = edge.data[128 - h];
@@ -6562,6 +6692,7 @@ void ktv_av1_intra_pred_u8(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void intra_splat_u16_avx2(uint16_t *dst, int64_t stride, int64_t w, int64_t h, uint16_t dc) {
     if (w >= 16) {
         const __m256i v = _mm256_set1_epi16((int16_t)dc);
@@ -6704,6 +6835,7 @@ KTV_TARGET_AVX2 static void intra_smooth_u16_avx2(
         }
     }
 }
+#endif
 
 void ktv_av1_intra_pred_u16(
     ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_u16_ro edge,
@@ -6715,11 +6847,16 @@ void ktv_av1_intra_pred_u16(
     if (!dst.data || w <= 0 || h <= 0 || w > 64 || h > 64 || max_px < 0) return;
     if (!ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
     uint16_t *d = dst.data + dst_off;
+#if KTV_X86
     const int32_t use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+#endif
     if (mode == 0 || mode == 11 || mode == 12 || mode == 13) {
         uint16_t dc = (uint16_t)av1_iclip(dc_val, 0, max_px);
+#if KTV_X86
         if (use_avx2 && w >= 8) intra_splat_u16_avx2(d, stride, w, h, dc);
-        else {
+        else
+#endif
+        {
             for (int64_t y = 0; y < h; y++) {
                 uint16_t *row = d + y * stride;
                 for (int64_t x = 0; x < w; x++) row[x] = dc;
@@ -6737,16 +6874,21 @@ void ktv_av1_intra_pred_u16(
         for (int64_t y = 0; y < h; y++) {
             uint16_t px = edge.data[127 - y];
             uint16_t *row = d + y * stride;
+#if KTV_X86
             if (use_avx2 && w >= 16) {
                 intra_splat_u16_avx2(row, w, w, 1, px);
-            } else {
+            } else
+#endif
+            {
                 for (int64_t x = 0; x < w; x++) row[x] = px;
             }
         }
         return;
     }
     if (mode == 9) {
+#if KTV_X86
         if (use_avx2 && max_px <= 4095 && w >= 8) { intra_paeth_u16_avx2(d, stride, edge.data, w, h, max_px); return; }
+#endif
         int32_t tl = edge.data[128];
         const uint16_t *top = edge.data + 129;
         for (int64_t y = 0; y < h; y++) {
@@ -6765,7 +6907,9 @@ void ktv_av1_intra_pred_u16(
         return;
     }
     if (!sm_w.data || sm_w.len < w + w || sm_w.len < h + h) return;
+#if KTV_X86
     if (use_avx2 && max_px <= 4095) { intra_smooth_u16_avx2(d, stride, edge.data, sm_w.data, w, h, mode, max_px); return; }
+#endif
     const uint16_t *top = edge.data + 129;
     int32_t right = edge.data[128 + w];
     int32_t bot = edge.data[128 - h];
@@ -6786,6 +6930,7 @@ void ktv_av1_intra_pred_u16(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void cfl_pred_u8_avx2(
     uint8_t *dst, int64_t stride, const int16_t *ac, int64_t w, int64_t h, int32_t dc, int32_t alpha) {
     const __m256i valpha = _mm256_set1_epi32(alpha);
@@ -6820,6 +6965,7 @@ KTV_TARGET_AVX2 static void cfl_pred_u8_avx2(
         }
     }
 }
+#endif
 
 void ktv_av1_cfl_pred_u8(
     ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro ac,
@@ -6832,10 +6978,12 @@ void ktv_av1_cfl_pred_u8(
     if (!dst.data || !ac.data || w <= 0 || h <= 0 || !ktv_mul_i64_ok(w, h, &wh) || wh > ac.len) return;
     if (!ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
     uint8_t *d = dst.data + dst_off;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         cfl_pred_u8_avx2(d, stride, ac.data, w, h, dc, alpha);
         return;
     }
+#endif
     for (int64_t y = 0; y < h; y++) {
         uint8_t *row = d + y * stride;
         const int16_t *ar = ac.data + y * w;
@@ -6847,6 +6995,7 @@ void ktv_av1_cfl_pred_u8(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void cfl_pred_u16_avx2(
     uint16_t *dst, int64_t stride, const int16_t *ac, int64_t w, int64_t h,
     int32_t dc, int32_t alpha, int32_t max_px) {
@@ -6883,6 +7032,7 @@ KTV_TARGET_AVX2 static void cfl_pred_u16_avx2(
         }
     }
 }
+#endif
 
 void ktv_av1_cfl_pred_u16(
     ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro ac,
@@ -6895,10 +7045,12 @@ void ktv_av1_cfl_pred_u16(
     if (!dst.data || !ac.data || w <= 0 || h <= 0 || max_px < 0 || !ktv_mul_i64_ok(w, h, &wh) || wh > ac.len) return;
     if (!ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
     uint16_t *d = dst.data + dst_off;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         cfl_pred_u16_avx2(d, stride, ac.data, w, h, dc, alpha, max_px);
         return;
     }
+#endif
     for (int64_t y = 0; y < h; y++) {
         uint16_t *row = d + y * stride;
         const int16_t *ar = ac.data + y * w;
@@ -6912,6 +7064,7 @@ void ktv_av1_cfl_pred_u16(
 
 /* ---- Inter Compound & Blend (u8 & u16) ---- */
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void comp_avg_u8_avx2(
     uint8_t *dst, int64_t stride, const int16_t *t1, const int16_t *t2, int64_t w, int64_t h) {
     const __m256i v16 = _mm256_set1_epi16(16);
@@ -6938,6 +7091,7 @@ KTV_TARGET_AVX2 static void comp_avg_u8_avx2(
         for (; x < w; x++) dr[x] = av1_clamp_u8(((int32_t)r1[x] + (int32_t)r2[x] + 16) >> 5);
     }
 }
+#endif
 
 void ktv_av1_comp_avg_u8(ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2, int64_t w, int64_t h);
 
@@ -6946,10 +7100,12 @@ void ktv_av1_comp_avg_u8(ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_
     if (!dst.data || !t1.data || !t2.data || w <= 0 || h <= 0 || !ktv_mul_i64_ok(w, h, &wh) || wh > t1.len || wh > t2.len) return;
     if (!ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
     uint8_t *d = dst.data + dst_off;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         comp_avg_u8_avx2(d, stride, t1.data, t2.data, w, h);
         return;
     }
+#endif
     for (int64_t y = 0; y < h; y++) {
         uint8_t *dr = d + y * stride;
         const int16_t *r1 = t1.data + y * w;
@@ -6958,6 +7114,7 @@ void ktv_av1_comp_avg_u8(ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void comp_w_avg_u8_avx2(
     uint8_t *dst, int64_t stride, const int16_t *t1, const int16_t *t2, int64_t w, int64_t h, int32_t wt) {
     const __m256i vw1 = _mm256_set1_epi32(wt);
@@ -6978,6 +7135,7 @@ KTV_TARGET_AVX2 static void comp_w_avg_u8_avx2(
         for (; x < w; x++) dr[x] = av1_clamp_u8(((int32_t)r1[x] * wt + (int32_t)r2[x] * (16 - wt) + 128) >> 8);
     }
 }
+#endif
 
 void ktv_av1_comp_w_avg_u8(ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2, int64_t w, int64_t h, int32_t wt);
 
@@ -6986,10 +7144,12 @@ void ktv_av1_comp_w_avg_u8(ktv_bytes_rw dst, int64_t dst_off, int64_t stride, kt
     if (!dst.data || !t1.data || !t2.data || w <= 0 || h <= 0 || !ktv_mul_i64_ok(w, h, &wh) || wh > t1.len || wh > t2.len) return;
     if (!ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
     uint8_t *d = dst.data + dst_off;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         comp_w_avg_u8_avx2(d, stride, t1.data, t2.data, w, h, wt);
         return;
     }
+#endif
     int32_t w2 = 16 - wt;
     for (int64_t y = 0; y < h; y++) {
         uint8_t *dr = d + y * stride;
@@ -6999,6 +7159,7 @@ void ktv_av1_comp_w_avg_u8(ktv_bytes_rw dst, int64_t dst_off, int64_t stride, kt
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void comp_mask_u8_avx2(
     uint8_t *dst, int64_t stride, const int16_t *t1, const int16_t *t2,
     int64_t w, int64_t h, const uint8_t *mask) {
@@ -7025,6 +7186,7 @@ KTV_TARGET_AVX2 static void comp_mask_u8_avx2(
         }
     }
 }
+#endif
 
 void ktv_av1_comp_mask_u8(
     ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2,
@@ -7038,10 +7200,12 @@ void ktv_av1_comp_mask_u8(
     if (!ktv_mul_i64_ok(w, h, &wh) || wh > t1.len || wh > t2.len || !ktv_add_i64_ok(mask_off, wh, &mend) || mend > mask.len) return;
     if (!ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
     uint8_t *d = dst.data + dst_off;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         comp_mask_u8_avx2(d, stride, t1.data, t2.data, w, h, mask.data + mask_off);
         return;
     }
+#endif
     for (int64_t y = 0; y < h; y++) {
         uint8_t *dr = d + y * stride;
         const int16_t *r1 = t1.data + y * w;
@@ -7054,6 +7218,7 @@ void ktv_av1_comp_mask_u8(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void blend_u8_avx2(
     uint8_t *dst, int64_t stride, const uint8_t *tmp, int64_t w, int64_t h, const uint8_t *mask) {
     const __m256i v64 = _mm256_set1_epi16(64);
@@ -7089,6 +7254,7 @@ KTV_TARGET_AVX2 static void blend_u8_avx2(
         }
     }
 }
+#endif
 
 void ktv_av1_blend_u8(
     ktv_bytes_rw dst, int64_t dst_off, int64_t stride, ktv_bytes_ro tmp,
@@ -7102,10 +7268,12 @@ void ktv_av1_blend_u8(
     if (!ktv_mul_i64_ok(w, h, &wh) || wh > tmp.len || !ktv_add_i64_ok(mask_off, wh, &mend) || mend > mask.len) return;
     if (!ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
     uint8_t *d = dst.data + dst_off;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         blend_u8_avx2(d, stride, tmp.data, w, h, mask.data + mask_off);
         return;
     }
+#endif
     for (int64_t y = 0; y < h; y++) {
         uint8_t *dr = d + y * stride;
         const uint8_t *tr = tmp.data + y * w;
@@ -7117,6 +7285,7 @@ void ktv_av1_blend_u8(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void comp_avg_u16_avx2(
     uint16_t *dst, int64_t stride, const int16_t *t1, const int16_t *t2,
     int64_t w, int64_t h, int32_t rnd, int32_t max_px) {
@@ -7146,6 +7315,7 @@ KTV_TARGET_AVX2 static void comp_avg_u16_avx2(
         for (; x < w; x++) dr[x] = (uint16_t)av1_iclip(((int32_t)r1[x] + (int32_t)r2[x] + rnd) >> 5, 0, max_px);
     }
 }
+#endif
 
 void ktv_av1_comp_avg_u16(ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2, int64_t w, int64_t h, int32_t bd);
 
@@ -7157,10 +7327,12 @@ void ktv_av1_comp_avg_u16(ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_i
     int32_t max_px = (1 << bd) - 1;
     int32_t rnd = 16 + ((bd > 8) ? 16384 : 0);
     uint16_t *d = dst.data + dst_off;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         comp_avg_u16_avx2(d, stride, t1.data, t2.data, w, h, rnd, max_px);
         return;
     }
+#endif
     for (int64_t y = 0; y < h; y++) {
         uint16_t *dr = d + y * stride;
         const int16_t *r1 = t1.data + y * w;
@@ -7169,6 +7341,7 @@ void ktv_av1_comp_avg_u16(ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_i
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void comp_w_avg_u16_avx2(
     uint16_t *dst, int64_t stride, const int16_t *t1, const int16_t *t2,
     int64_t w, int64_t h, int32_t wt, int32_t rnd, int32_t max_px) {
@@ -7202,6 +7375,7 @@ KTV_TARGET_AVX2 static void comp_w_avg_u16_avx2(
         for (; x < w; x++) dr[x] = (uint16_t)av1_iclip(((int32_t)r1[x] * wt + (int32_t)r2[x] * (16 - wt) + rnd) >> 8, 0, max_px);
     }
 }
+#endif
 
 void ktv_av1_comp_w_avg_u16(ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2, int64_t w, int64_t h, int32_t wt, int32_t bd);
 
@@ -7213,10 +7387,12 @@ void ktv_av1_comp_w_avg_u16(ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv
     int32_t max_px = (1 << bd) - 1;
     int32_t rnd = 128 + ((bd > 8) ? 8192 * 16 : 0);
     uint16_t *d = dst.data + dst_off;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         comp_w_avg_u16_avx2(d, stride, t1.data, t2.data, w, h, wt, rnd, max_px);
         return;
     }
+#endif
     int32_t w2 = 16 - wt;
     for (int64_t y = 0; y < h; y++) {
         uint16_t *dr = d + y * stride;
@@ -7226,6 +7402,7 @@ void ktv_av1_comp_w_avg_u16(ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void comp_mask_u16_avx2(
     uint16_t *dst, int64_t stride, const int16_t *t1, const int16_t *t2,
     int64_t w, int64_t h, const uint8_t *mask, int32_t rnd, int32_t max_px) {
@@ -7267,6 +7444,7 @@ KTV_TARGET_AVX2 static void comp_mask_u16_avx2(
         }
     }
 }
+#endif
 
 void ktv_av1_comp_mask_u16(
     ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_i16_ro t1, ktv_i16_ro t2,
@@ -7282,10 +7460,12 @@ void ktv_av1_comp_mask_u16(
     int32_t max_px = (1 << bd) - 1;
     int32_t rnd = 512 + ((bd > 8) ? 8192 * 64 : 0);
     uint16_t *d = dst.data + dst_off;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         comp_mask_u16_avx2(d, stride, t1.data, t2.data, w, h, mask.data + mask_off, rnd, max_px);
         return;
     }
+#endif
     for (int64_t y = 0; y < h; y++) {
         uint16_t *dr = d + y * stride;
         const int16_t *r1 = t1.data + y * w;
@@ -7298,6 +7478,7 @@ void ktv_av1_comp_mask_u16(
     }
 }
 
+#if KTV_X86
 KTV_TARGET_AVX2 static void blend_u16_avx2(
     uint16_t *dst, int64_t stride, const uint16_t *tmp, int64_t w, int64_t h, const uint8_t *mask, int32_t max_px) {
     const __m256i v64 = _mm256_set1_epi32(64);
@@ -7337,6 +7518,7 @@ KTV_TARGET_AVX2 static void blend_u16_avx2(
         }
     }
 }
+#endif
 
 void ktv_av1_blend_u16(
     ktv_u16_rw dst, int64_t dst_off, int64_t stride, ktv_u16_ro tmp,
@@ -7351,10 +7533,12 @@ void ktv_av1_blend_u16(
     if (!ktv_plane_bounds_ok(dst.len, dst_off, stride, w, h)) return;
     int32_t max_px = (1 << bd) - 1;
     uint16_t *d = dst.data + dst_off;
+#if KTV_X86
     if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
         blend_u16_avx2(d, stride, tmp.data, w, h, mask.data + mask_off, max_px);
         return;
     }
+#endif
     for (int64_t y = 0; y < h; y++) {
         uint16_t *dr = d + y * stride;
         const uint16_t *tr = tmp.data + y * w;
