@@ -5368,6 +5368,7 @@ static inline void ktv_vp9_lf_unit_ptr(
     }
 }
 
+#if KTV_X86
 static inline int32_t ktv_vp9_unit_taps(uint32_t m16, uint32_t m8, uint32_t m4, int c) {
     uint32_t bit = 1u << c;
     if (m16 & bit) return 16;
@@ -5375,6 +5376,7 @@ static inline int32_t ktv_vp9_unit_taps(uint32_t m16, uint32_t m8, uint32_t m4, 
     if (m4 & bit) return 4;
     return 0;
 }
+#endif
 
 static void ktv_vp9_lf_row_ptr(
     uint16_t *buf, int64_t len, int64_t off, int64_t step, int64_t adv, int64_t n_units,
