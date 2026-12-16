@@ -22,6 +22,36 @@ static inline uint8_t h264_avg2_u8(uint8_t a, uint8_t b) {
     return (uint8_t)(((int32_t)a + (int32_t)b + 1) >> 1);
 }
 
+static inline void h264_store_u16(uint8_t *p, uint16_t v) {
+    memcpy(p, &v, 2);
+}
+
+static inline void h264_store_u32(uint8_t *p, uint32_t v) {
+    memcpy(p, &v, 4);
+}
+
+static inline void h264_store_u64(uint8_t *p, uint64_t v) {
+    memcpy(p, &v, 8);
+}
+
+static inline uint16_t h264_load_u16(const uint8_t *p) {
+    uint16_t v = 0;
+    memcpy(&v, p, 2);
+    return v;
+}
+
+static inline uint32_t h264_load_u32(const uint8_t *p) {
+    uint32_t v = 0;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static inline uint64_t h264_load_u64(const uint8_t *p) {
+    uint64_t v = 0;
+    memcpy(&v, p, 8);
+    return v;
+}
+
 static inline int64_t h264_clamp_coord_add(int64_t base, int64_t delta, int64_t limit) {
     if (delta >= 0 && base > limit - delta) return limit - 1;
     if (delta < 0 && base < -delta) return 0;
@@ -946,27 +976,139 @@ static inline void h264_deblock_strong_tap(
     *q2_u = nq2;
 }
 
+static const uint8_t k_h264_deblock_tc0[156] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0,
+    0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1,
+    0, 1, 1, 0, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 2, 1, 1, 2, 1, 1, 2, 1, 1, 2,
+    1, 2, 3, 1, 2, 3,
+    2, 2, 3,
+    2, 2, 4,
+    2, 3, 4, 2, 3, 4,
+    3, 3, 5,
+    3, 4, 6, 3, 4, 6,
+    4, 5, 7,
+    4, 5, 8,
+    4, 6, 9,
+    5, 7, 10,
+    6, 8, 11,
+    6, 8, 13,
+    7, 10, 14,
+    8, 11, 16,
+    9, 12, 18,
+    10, 13, 20,
+    11, 15, 23,
+    13, 17, 25,
+};
+
+static inline int32_t h264_deblock_tc0_lookup(int32_t idx_a, int32_t bsk) {
+    if (idx_a < 0 || idx_a >= 52 || bsk < 1 || bsk > 3) return 0;
+    return (int32_t)k_h264_deblock_tc0[idx_a * 3 + (bsk - 1)];
+}
+
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-H264_TARGET_AVX2 static void h264_deblock_h_luma_normal_16_avx2(
-    const uint8_t *rm3, uint8_t *rm2, uint8_t *rm1, uint8_t *r0, uint8_t *rp1, const uint8_t *rp2,
-    int32_t alpha, int32_t beta, int32_t tc0) {
-    __m256i p2 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)rm3));
-    __m256i p1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)rm2));
-    __m256i p0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)rm1));
-    __m256i q0 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)r0));
-    __m256i q1 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)rp1));
-    __m256i q2 = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)rp2));
+H264_TARGET_AVX2 static inline void h264_transpose_8x8_u8(
+    __m128i r0, __m128i r1, __m128i r2, __m128i r3,
+    __m128i r4, __m128i r5, __m128i r6, __m128i r7,
+    __m128i *c01, __m128i *c23, __m128i *c45, __m128i *c67) {
+    __m128i t0 = _mm_unpacklo_epi8(r0, r1);
+    __m128i t1 = _mm_unpacklo_epi8(r2, r3);
+    __m128i t2 = _mm_unpacklo_epi8(r4, r5);
+    __m128i t3 = _mm_unpacklo_epi8(r6, r7);
+    __m128i u0 = _mm_unpacklo_epi16(t0, t1);
+    __m128i u1 = _mm_unpackhi_epi16(t0, t1);
+    __m128i u2 = _mm_unpacklo_epi16(t2, t3);
+    __m128i u3 = _mm_unpackhi_epi16(t2, t3);
+    *c01 = _mm_unpacklo_epi32(u0, u2);
+    *c23 = _mm_unpackhi_epi32(u0, u2);
+    if (c45) *c45 = _mm_unpacklo_epi32(u1, u3);
+    if (c67) *c67 = _mm_unpackhi_epi32(u1, u3);
+}
+
+H264_TARGET_AVX2 static inline void h264_load_16x6_transposed_avx2(
+    const uint8_t *ro_ptr, int64_t str,
+    __m128i *p2, __m128i *p1, __m128i *p0, __m128i *q0, __m128i *q1, __m128i *q2) {
+    __m128i r[16];
+    for (int i = 0; i < 16; i++) {
+        const uint8_t *w = ro_ptr + i * str;
+        r[i] = _mm_insert_epi16(_mm_cvtsi32_si128((int32_t)h264_load_u32(w)), (int32_t)h264_load_u16(w + 4), 2);
+    }
+    __m128i t01, t23, t45, b01, b23, b45;
+    h264_transpose_8x8_u8(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], &t01, &t23, &t45, NULL);
+    h264_transpose_8x8_u8(r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15], &b01, &b23, &b45, NULL);
+    *p2 = _mm_unpacklo_epi64(t01, b01);
+    *p1 = _mm_unpackhi_epi64(t01, b01);
+    *p0 = _mm_unpacklo_epi64(t23, b23);
+    *q0 = _mm_unpackhi_epi64(t23, b23);
+    *q1 = _mm_unpacklo_epi64(t45, b45);
+    *q2 = _mm_unpackhi_epi64(t45, b45);
+}
+
+H264_TARGET_AVX2 static inline void h264_load_16x8_transposed_avx2(
+    const uint8_t *ro_ptr, int64_t str,
+    __m128i *p3, __m128i *p2, __m128i *p1, __m128i *p0,
+    __m128i *q0, __m128i *q1, __m128i *q2, __m128i *q3) {
+    __m128i r[16];
+    for (int i = 0; i < 16; i++) {
+        r[i] = _mm_loadl_epi64((const __m128i *)(ro_ptr + i * str));
+    }
+    __m128i t01, t23, t45, t67, b01, b23, b45, b67;
+    h264_transpose_8x8_u8(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], &t01, &t23, &t45, &t67);
+    h264_transpose_8x8_u8(r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15], &b01, &b23, &b45, &b67);
+    *p3 = _mm_unpacklo_epi64(t01, b01);
+    *p2 = _mm_unpackhi_epi64(t01, b01);
+    *p1 = _mm_unpacklo_epi64(t23, b23);
+    *p0 = _mm_unpackhi_epi64(t23, b23);
+    *q0 = _mm_unpacklo_epi64(t45, b45);
+    *q1 = _mm_unpackhi_epi64(t45, b45);
+    *q2 = _mm_unpacklo_epi64(t67, b67);
+    *q3 = _mm_unpackhi_epi64(t67, b67);
+}
+
+H264_TARGET_AVX2 static inline void h264_store_16x4_transposed_avx2(
+    uint8_t *dst_col1, int64_t str, __m128i np1, __m128i np0, __m128i nq0, __m128i nq1) {
+    __m128i a0 = _mm_unpacklo_epi8(np1, np0);
+    __m128i a1 = _mm_unpackhi_epi8(np1, np0);
+    __m128i b0 = _mm_unpacklo_epi8(nq0, nq1);
+    __m128i b1 = _mm_unpackhi_epi8(nq0, nq1);
+    __m128i w[4] = {
+        _mm_unpacklo_epi16(a0, b0),
+        _mm_unpackhi_epi16(a0, b0),
+        _mm_unpacklo_epi16(a1, b1),
+        _mm_unpackhi_epi16(a1, b1),
+    };
+    for (int g = 0; g < 4; g++) {
+        uint8_t *p = dst_col1 + (g * 4) * str;
+        h264_store_u32(p + 0 * str, (uint32_t)_mm_cvtsi128_si32(w[g]));
+        h264_store_u32(p + 1 * str, (uint32_t)_mm_extract_epi32(w[g], 1));
+        h264_store_u32(p + 2 * str, (uint32_t)_mm_extract_epi32(w[g], 2));
+        h264_store_u32(p + 3 * str, (uint32_t)_mm_extract_epi32(w[g], 3));
+    }
+}
+
+H264_TARGET_AVX2 static inline void h264_deblock_luma_normal_vec_avx2(
+    __m128i vp2, __m128i vp1, __m128i vp0, __m128i vq0, __m128i vq1, __m128i vq2,
+    int32_t alpha, int32_t beta, __m256i vtc0, __m256i vmask_bs,
+    __m128i *out_p1, __m128i *out_p0, __m128i *out_q0, __m128i *out_q1) {
+    __m256i p2 = _mm256_cvtepu8_epi16(vp2);
+    __m256i p1 = _mm256_cvtepu8_epi16(vp1);
+    __m256i p0 = _mm256_cvtepu8_epi16(vp0);
+    __m256i q0 = _mm256_cvtepu8_epi16(vq0);
+    __m256i q1 = _mm256_cvtepu8_epi16(vq1);
+    __m256i q2 = _mm256_cvtepu8_epi16(vq2);
 
     __m256i valpha = _mm256_set1_epi16((int16_t)alpha);
     __m256i vbeta = _mm256_set1_epi16((int16_t)beta);
-    __m256i vtc0 = _mm256_set1_epi16((int16_t)tc0);
-    __m256i vntc0 = _mm256_set1_epi16((int16_t)(-tc0));
+    __m256i vntc0 = _mm256_sub_epi16(_mm256_setzero_si256(), vtc0);
     __m256i vone = _mm256_set1_epi16(1);
 
     __m256i m_p0q0 = _mm256_cmpgt_epi16(valpha, _mm256_abs_epi16(_mm256_sub_epi16(p0, q0)));
     __m256i m_p1p0 = _mm256_cmpgt_epi16(vbeta, _mm256_abs_epi16(_mm256_sub_epi16(p1, p0)));
     __m256i m_q1q0 = _mm256_cmpgt_epi16(vbeta, _mm256_abs_epi16(_mm256_sub_epi16(q1, q0)));
-    __m256i mask = _mm256_and_si256(m_p0q0, _mm256_and_si256(m_p1p0, m_q1q0));
+    __m256i mask = _mm256_and_si256(vmask_bs, _mm256_and_si256(m_p0q0, _mm256_and_si256(m_p1p0, m_q1q0)));
 
     __m256i m_p2 = _mm256_and_si256(mask, _mm256_cmpgt_epi16(vbeta, _mm256_abs_epi16(_mm256_sub_epi16(p2, p0))));
     __m256i m_q2 = _mm256_and_si256(mask, _mm256_cmpgt_epi16(vbeta, _mm256_abs_epi16(_mm256_sub_epi16(q2, q0))));
@@ -990,10 +1132,412 @@ H264_TARGET_AVX2 static void h264_deblock_h_luma_normal_16_avx2(
     __m256i np0 = _mm256_blendv_epi8(p0, _mm256_add_epi16(p0, delta), mask);
     __m256i nq0 = _mm256_blendv_epi8(q0, _mm256_sub_epi16(q0, delta), mask);
 
-    _mm_storeu_si128((__m128i *)rm2, h264_pack_i16_to_u8_avx2(np1));
-    _mm_storeu_si128((__m128i *)rm1, h264_pack_i16_to_u8_avx2(np0));
-    _mm_storeu_si128((__m128i *)r0, h264_pack_i16_to_u8_avx2(nq0));
-    _mm_storeu_si128((__m128i *)rp1, h264_pack_i16_to_u8_avx2(nq1));
+    *out_p1 = h264_pack_i16_to_u8_avx2(np1);
+    *out_p0 = h264_pack_i16_to_u8_avx2(np0);
+    *out_q0 = h264_pack_i16_to_u8_avx2(nq0);
+    *out_q1 = h264_pack_i16_to_u8_avx2(nq1);
+}
+
+H264_TARGET_AVX2 static void h264_deblock_h_luma_normal_16_avx2(
+    const uint8_t *rm3, uint8_t *rm2, uint8_t *rm1, uint8_t *r0, uint8_t *rp1, const uint8_t *rp2,
+    int32_t alpha, int32_t beta, int32_t tc0) {
+    __m128i np1, np0, nq0, nq1;
+    h264_deblock_luma_normal_vec_avx2(
+        _mm_loadu_si128((const __m128i *)rm3),
+        _mm_loadu_si128((const __m128i *)rm2),
+        _mm_loadu_si128((const __m128i *)rm1),
+        _mm_loadu_si128((const __m128i *)r0),
+        _mm_loadu_si128((const __m128i *)rp1),
+        _mm_loadu_si128((const __m128i *)rp2),
+        alpha, beta, _mm256_set1_epi16((int16_t)tc0), _mm256_set1_epi16(-1),
+        &np1, &np0, &nq0, &nq1);
+    _mm_storeu_si128((__m128i *)rm2, np1);
+    _mm_storeu_si128((__m128i *)rm1, np0);
+    _mm_storeu_si128((__m128i *)r0, nq0);
+    _mm_storeu_si128((__m128i *)rp1, nq1);
+}
+
+H264_TARGET_AVX2 static inline void h264_deblock_strong_side_avx2(
+    __m256i v0, __m256i v1, __m256i v2, __m256i v3, __m256i o0, __m256i o1,
+    __m256i mask, __m256i sg_mask, __m256i vbeta,
+    __m128i *out0, __m128i *out1, __m128i *out2) {
+    __m256i cond = _mm256_and_si256(sg_mask, _mm256_cmpgt_epi16(vbeta, _mm256_abs_epi16(_mm256_sub_epi16(v2, v0))));
+    __m256i v01 = _mm256_add_epi16(v0, v1);
+    __m256i s_sum = _mm256_add_epi16(v01, _mm256_add_epi16(v2, o0));
+    __m256i c2 = _mm256_set1_epi16(2);
+    __m256i c4 = _mm256_set1_epi16(4);
+    __m256i n1_sg = _mm256_srai_epi16(_mm256_add_epi16(s_sum, c2), 2);
+    __m256i n0_sg = _mm256_srai_epi16(
+        _mm256_add_epi16(_mm256_add_epi16(s_sum, v01), _mm256_add_epi16(_mm256_add_epi16(o0, o1), c4)), 3);
+    __m256i n2_sg = _mm256_srai_epi16(
+        _mm256_add_epi16(_mm256_add_epi16(s_sum, _mm256_slli_epi16(_mm256_add_epi16(v3, v2), 1)), c4), 3);
+    __m256i n0_wk = _mm256_srai_epi16(
+        _mm256_add_epi16(_mm256_add_epi16(_mm256_slli_epi16(v1, 1), v0), _mm256_add_epi16(o1, c2)), 2);
+
+    __m256i res0 = _mm256_blendv_epi8(v0, _mm256_blendv_epi8(n0_wk, n0_sg, cond), mask);
+    __m256i res1 = _mm256_blendv_epi8(v1, n1_sg, cond);
+    __m256i res2 = _mm256_blendv_epi8(v2, n2_sg, cond);
+    *out0 = h264_pack_i16_to_u8_avx2(res0);
+    *out1 = h264_pack_i16_to_u8_avx2(res1);
+    *out2 = h264_pack_i16_to_u8_avx2(res2);
+}
+
+H264_TARGET_AVX2 static void h264_deblock_luma_strong_vec_avx2(
+    __m128i vp3, __m128i vp2, __m128i vp1, __m128i vp0,
+    __m128i vq0, __m128i vq1, __m128i vq2, __m128i vq3,
+    int32_t alpha, int32_t beta,
+    __m128i *out_p2, __m128i *out_p1, __m128i *out_p0,
+    __m128i *out_q0, __m128i *out_q1, __m128i *out_q2) {
+    __m256i p3 = _mm256_cvtepu8_epi16(vp3);
+    __m256i p2 = _mm256_cvtepu8_epi16(vp2);
+    __m256i p1 = _mm256_cvtepu8_epi16(vp1);
+    __m256i p0 = _mm256_cvtepu8_epi16(vp0);
+    __m256i q0 = _mm256_cvtepu8_epi16(vq0);
+    __m256i q1 = _mm256_cvtepu8_epi16(vq1);
+    __m256i q2 = _mm256_cvtepu8_epi16(vq2);
+    __m256i q3 = _mm256_cvtepu8_epi16(vq3);
+
+    __m256i valpha = _mm256_set1_epi16((int16_t)alpha);
+    __m256i vbeta = _mm256_set1_epi16((int16_t)beta);
+    __m256i vsg = _mm256_set1_epi16((int16_t)((alpha >> 2) + 2));
+
+    __m256i diff_p0q0 = _mm256_abs_epi16(_mm256_sub_epi16(p0, q0));
+    __m256i m_p0q0 = _mm256_cmpgt_epi16(valpha, diff_p0q0);
+    __m256i m_p1p0 = _mm256_cmpgt_epi16(vbeta, _mm256_abs_epi16(_mm256_sub_epi16(p1, p0)));
+    __m256i m_q1q0 = _mm256_cmpgt_epi16(vbeta, _mm256_abs_epi16(_mm256_sub_epi16(q1, q0)));
+    __m256i mask = _mm256_and_si256(m_p0q0, _mm256_and_si256(m_p1p0, m_q1q0));
+    __m256i sg_mask = _mm256_and_si256(mask, _mm256_cmpgt_epi16(vsg, diff_p0q0));
+
+    h264_deblock_strong_side_avx2(p0, p1, p2, p3, q0, q1, mask, sg_mask, vbeta, out_p0, out_p1, out_p2);
+    h264_deblock_strong_side_avx2(q0, q1, q2, q3, p0, p1, mask, sg_mask, vbeta, out_q0, out_q1, out_q2);
+}
+
+H264_TARGET_AVX2 static void h264_deblock_h_luma_strong_16_avx2(
+    const uint8_t *rm4, uint8_t *rm3, uint8_t *rm2, uint8_t *rm1,
+    uint8_t *r0, uint8_t *rp1, uint8_t *rp2, const uint8_t *rp3,
+    int32_t alpha, int32_t beta) {
+    __m128i np2, np1, np0, nq0, nq1, nq2;
+    h264_deblock_luma_strong_vec_avx2(
+        _mm_loadu_si128((const __m128i *)rm4),
+        _mm_loadu_si128((const __m128i *)rm3),
+        _mm_loadu_si128((const __m128i *)rm2),
+        _mm_loadu_si128((const __m128i *)rm1),
+        _mm_loadu_si128((const __m128i *)r0),
+        _mm_loadu_si128((const __m128i *)rp1),
+        _mm_loadu_si128((const __m128i *)rp2),
+        _mm_loadu_si128((const __m128i *)rp3),
+        alpha, beta, &np2, &np1, &np0, &nq0, &nq1, &nq2);
+    _mm_storeu_si128((__m128i *)rm3, np2);
+    _mm_storeu_si128((__m128i *)rm2, np1);
+    _mm_storeu_si128((__m128i *)rm1, np0);
+    _mm_storeu_si128((__m128i *)r0, nq0);
+    _mm_storeu_si128((__m128i *)rp1, nq1);
+    _mm_storeu_si128((__m128i *)rp2, nq2);
+}
+
+H264_TARGET_AVX2 static void h264_deblock_v_luma_strong_16_avx2(
+    uint8_t *plane_data, int64_t ro, int64_t str, int32_t alpha, int32_t beta) {
+    __m128i p3, p2, p1, p0, q0, q1, q2, q3, np2, np1, np0, nq0, nq1, nq2;
+    h264_load_16x8_transposed_avx2(plane_data + ro, str, &p3, &p2, &p1, &p0, &q0, &q1, &q2, &q3);
+    h264_deblock_luma_strong_vec_avx2(
+        p3, p2, p1, p0, q0, q1, q2, q3, alpha, beta, &np2, &np1, &np0, &nq0, &nq1, &nq2);
+    h264_store_16x4_transposed_avx2(plane_data + ro + 1, str, np2, np1, np0, nq0);
+    __m128i c0 = _mm_unpacklo_epi8(nq1, nq2);
+    __m128i c1 = _mm_unpackhi_epi8(nq1, nq2);
+    uint8_t *dst5 = plane_data + ro + 5;
+    h264_store_u16(dst5 + 0 * str, (uint16_t)_mm_cvtsi128_si32(c0));
+    h264_store_u16(dst5 + 1 * str, (uint16_t)_mm_extract_epi16(c0, 1));
+    h264_store_u16(dst5 + 2 * str, (uint16_t)_mm_extract_epi16(c0, 2));
+    h264_store_u16(dst5 + 3 * str, (uint16_t)_mm_extract_epi16(c0, 3));
+    h264_store_u16(dst5 + 4 * str, (uint16_t)_mm_extract_epi16(c0, 4));
+    h264_store_u16(dst5 + 5 * str, (uint16_t)_mm_extract_epi16(c0, 5));
+    h264_store_u16(dst5 + 6 * str, (uint16_t)_mm_extract_epi16(c0, 6));
+    h264_store_u16(dst5 + 7 * str, (uint16_t)_mm_extract_epi16(c0, 7));
+    h264_store_u16(dst5 + 8 * str, (uint16_t)_mm_cvtsi128_si32(c1));
+    h264_store_u16(dst5 + 9 * str, (uint16_t)_mm_extract_epi16(c1, 1));
+    h264_store_u16(dst5 + 10 * str, (uint16_t)_mm_extract_epi16(c1, 2));
+    h264_store_u16(dst5 + 11 * str, (uint16_t)_mm_extract_epi16(c1, 3));
+    h264_store_u16(dst5 + 12 * str, (uint16_t)_mm_extract_epi16(c1, 4));
+    h264_store_u16(dst5 + 13 * str, (uint16_t)_mm_extract_epi16(c1, 5));
+    h264_store_u16(dst5 + 14 * str, (uint16_t)_mm_extract_epi16(c1, 6));
+    h264_store_u16(dst5 + 15 * str, (uint16_t)_mm_extract_epi16(c1, 7));
+}
+
+H264_TARGET_AVX2 static inline void h264_deblock_chroma_vec_avx2(
+    __m128i vp1, __m128i vp0, __m128i vq0, __m128i vq1,
+    __m256i valpha, __m256i vbeta, __m256i vtc0, __m256i vmask_bs, __m256i vis_strong,
+    __m128i *out_p0, __m128i *out_q0) {
+    __m256i p1 = _mm256_cvtepu8_epi16(vp1);
+    __m256i p0 = _mm256_cvtepu8_epi16(vp0);
+    __m256i q0 = _mm256_cvtepu8_epi16(vq0);
+    __m256i q1 = _mm256_cvtepu8_epi16(vq1);
+
+    __m256i m_p0q0 = _mm256_cmpgt_epi16(valpha, _mm256_abs_epi16(_mm256_sub_epi16(p0, q0)));
+    __m256i m_p1p0 = _mm256_cmpgt_epi16(vbeta, _mm256_abs_epi16(_mm256_sub_epi16(p1, p0)));
+    __m256i m_q1q0 = _mm256_cmpgt_epi16(vbeta, _mm256_abs_epi16(_mm256_sub_epi16(q1, q0)));
+    __m256i mask = _mm256_and_si256(vmask_bs, _mm256_and_si256(m_p0q0, _mm256_and_si256(m_p1p0, m_q1q0)));
+
+    __m256i tc = _mm256_add_epi16(vtc0, _mm256_set1_epi16(1));
+    __m256i ntc = _mm256_sub_epi16(_mm256_setzero_si256(), tc);
+    __m256i d_raw = _mm256_add_epi16(_mm256_slli_epi16(_mm256_sub_epi16(q0, p0), 2),
+                                     _mm256_add_epi16(_mm256_sub_epi16(p1, q1), _mm256_set1_epi16(4)));
+    __m256i delta = _mm256_max_epi16(ntc, _mm256_min_epi16(tc, _mm256_srai_epi16(d_raw, 3)));
+    __m256i np0_n = _mm256_add_epi16(p0, delta);
+    __m256i nq0_n = _mm256_sub_epi16(q0, delta);
+
+    __m256i c2 = _mm256_set1_epi16(2);
+    __m256i np0_s = _mm256_srai_epi16(_mm256_add_epi16(_mm256_add_epi16(_mm256_slli_epi16(p1, 1), p0),
+                                                         _mm256_add_epi16(q1, c2)), 2);
+    __m256i nq0_s = _mm256_srai_epi16(_mm256_add_epi16(_mm256_add_epi16(_mm256_slli_epi16(q1, 1), q0),
+                                                         _mm256_add_epi16(p1, c2)), 2);
+
+    __m256i np0 = _mm256_blendv_epi8(p0, _mm256_blendv_epi8(np0_n, np0_s, vis_strong), mask);
+    __m256i nq0 = _mm256_blendv_epi8(q0, _mm256_blendv_epi8(nq0_n, nq0_s, vis_strong), mask);
+
+    *out_p0 = h264_pack_i16_to_u8_avx2(np0);
+    *out_q0 = h264_pack_i16_to_u8_avx2(nq0);
+}
+
+H264_TARGET_AVX2 static void h264_deblock_v_luma_normal_16_avx2(
+    uint8_t *plane_data, int64_t ro, int64_t str, int32_t alpha, int32_t beta, int32_t tc0) {
+    __m128i p2, p1, p0, q0, q1, q2, np1, np0, nq0, nq1;
+    h264_load_16x6_transposed_avx2(plane_data + ro, str, &p2, &p1, &p0, &q0, &q1, &q2);
+    h264_deblock_luma_normal_vec_avx2(
+        p2, p1, p0, q0, q1, q2, alpha, beta,
+        _mm256_set1_epi16((int16_t)tc0), _mm256_set1_epi16(-1),
+        &np1, &np0, &nq0, &nq1);
+    h264_store_16x4_transposed_avx2(plane_data + ro + 1, str, np1, np0, nq0, nq1);
+}
+
+H264_TARGET_AVX2 static void h264_deblock_v_luma_normal_bs_avx2(
+    uint8_t *plane_data, int64_t ro, int64_t str, int32_t alpha, int32_t beta, int32_t idx_a, const int32_t *bs) {
+    int16_t t0 = (int16_t)(bs[0] > 0 ? h264_deblock_tc0_lookup(idx_a, bs[0]) : 0);
+    int16_t t1 = (int16_t)(bs[1] > 0 ? h264_deblock_tc0_lookup(idx_a, bs[1]) : 0);
+    int16_t t2 = (int16_t)(bs[2] > 0 ? h264_deblock_tc0_lookup(idx_a, bs[2]) : 0);
+    int16_t t3 = (int16_t)(bs[3] > 0 ? h264_deblock_tc0_lookup(idx_a, bs[3]) : 0);
+    __m256i vtc0 = _mm256_setr_epi16(t0, t0, t0, t0, t1, t1, t1, t1, t2, t2, t2, t2, t3, t3, t3, t3);
+    int16_t m0 = (int16_t)(bs[0] > 0 ? -1 : 0);
+    int16_t m1 = (int16_t)(bs[1] > 0 ? -1 : 0);
+    int16_t m2 = (int16_t)(bs[2] > 0 ? -1 : 0);
+    int16_t m3 = (int16_t)(bs[3] > 0 ? -1 : 0);
+    __m256i vmask = _mm256_setr_epi16(m0, m0, m0, m0, m1, m1, m1, m1, m2, m2, m2, m2, m3, m3, m3, m3);
+    __m128i p2, p1, p0, q0, q1, q2, np1, np0, nq0, nq1;
+    h264_load_16x6_transposed_avx2(plane_data + ro, str, &p2, &p1, &p0, &q0, &q1, &q2);
+    h264_deblock_luma_normal_vec_avx2(p2, p1, p0, q0, q1, q2, alpha, beta, vtc0, vmask, &np1, &np0, &nq0, &nq1);
+    h264_store_16x4_transposed_avx2(plane_data + ro + 1, str, np1, np0, nq0, nq1);
+}
+
+H264_TARGET_AVX2 static void h264_deblock_h_luma_normal_bs_avx2(
+    uint8_t *plane_data, int64_t base, int64_t str, int32_t alpha, int32_t beta, int32_t idx_a, const int32_t *bs) {
+    int16_t t0 = (int16_t)(bs[0] > 0 ? h264_deblock_tc0_lookup(idx_a, bs[0]) : 0);
+    int16_t t1 = (int16_t)(bs[1] > 0 ? h264_deblock_tc0_lookup(idx_a, bs[1]) : 0);
+    int16_t t2 = (int16_t)(bs[2] > 0 ? h264_deblock_tc0_lookup(idx_a, bs[2]) : 0);
+    int16_t t3 = (int16_t)(bs[3] > 0 ? h264_deblock_tc0_lookup(idx_a, bs[3]) : 0);
+    __m256i vtc0 = _mm256_setr_epi16(t0, t0, t0, t0, t1, t1, t1, t1, t2, t2, t2, t2, t3, t3, t3, t3);
+    int16_t m0 = (int16_t)(bs[0] > 0 ? -1 : 0);
+    int16_t m1 = (int16_t)(bs[1] > 0 ? -1 : 0);
+    int16_t m2 = (int16_t)(bs[2] > 0 ? -1 : 0);
+    int16_t m3 = (int16_t)(bs[3] > 0 ? -1 : 0);
+    __m256i vmask = _mm256_setr_epi16(m0, m0, m0, m0, m1, m1, m1, m1, m2, m2, m2, m2, m3, m3, m3, m3);
+    const uint8_t *rm3 = plane_data + base - 3 * str;
+    uint8_t *rm2 = plane_data + base - 2 * str;
+    uint8_t *rm1 = plane_data + base - str;
+    uint8_t *r0 = plane_data + base;
+    uint8_t *rp1 = plane_data + base + str;
+    const uint8_t *rp2 = plane_data + base + 2 * str;
+    __m128i np1, np0, nq0, nq1;
+    h264_deblock_luma_normal_vec_avx2(
+        _mm_loadu_si128((const __m128i *)rm3),
+        _mm_loadu_si128((const __m128i *)rm2),
+        _mm_loadu_si128((const __m128i *)rm1),
+        _mm_loadu_si128((const __m128i *)r0),
+        _mm_loadu_si128((const __m128i *)rp1),
+        _mm_loadu_si128((const __m128i *)rp2),
+        alpha, beta, vtc0, vmask, &np1, &np0, &nq0, &nq1);
+    _mm_storeu_si128((__m128i *)rm2, np1);
+    _mm_storeu_si128((__m128i *)rm1, np0);
+    _mm_storeu_si128((__m128i *)r0, nq0);
+    _mm_storeu_si128((__m128i *)rp1, nq1);
+}
+
+H264_TARGET_AVX2 static void h264_deblock_luma_intra_internal_avx2(
+    uint8_t *plane_data, int64_t mb_base, int64_t str, int32_t is_vert,
+    int32_t alpha, int32_t beta, int32_t tc0, int32_t is_8x8) {
+    if (is_vert) {
+        if (!is_8x8) h264_deblock_v_luma_normal_16_avx2(plane_data, mb_base + 1, str, alpha, beta, tc0);
+        h264_deblock_v_luma_normal_16_avx2(plane_data, mb_base + 5, str, alpha, beta, tc0);
+        if (!is_8x8) h264_deblock_v_luma_normal_16_avx2(plane_data, mb_base + 9, str, alpha, beta, tc0);
+        return;
+    }
+    for (int e = 1; e <= 3; e++) {
+        if (is_8x8 && e != 2) continue;
+        uint8_t *b = plane_data + mb_base + (int64_t)(e * 4) * str;
+        h264_deblock_h_luma_normal_16_avx2(b - 3 * str, b - 2 * str, b - str, b, b + str, b + 2 * str, alpha, beta, tc0);
+    }
+}
+
+H264_TARGET_AVX2 static void h264_deblock_h_chroma_8_avx2(
+    const uint8_t *rm2, uint8_t *rm1, uint8_t *r0, const uint8_t *rp1,
+    int32_t alpha, int32_t beta, int32_t tc0, int32_t is_strong) {
+    __m128i np0, nq0;
+    h264_deblock_chroma_vec_avx2(
+        _mm_loadl_epi64((const __m128i *)rm2),
+        _mm_loadl_epi64((const __m128i *)rm1),
+        _mm_loadl_epi64((const __m128i *)r0),
+        _mm_loadl_epi64((const __m128i *)rp1),
+        _mm256_set1_epi16((int16_t)alpha), _mm256_set1_epi16((int16_t)beta),
+        _mm256_set1_epi16((int16_t)tc0), _mm256_set1_epi16(-1),
+        _mm256_set1_epi16(is_strong ? -1 : 0), &np0, &nq0);
+    _mm_storel_epi64((__m128i *)rm1, np0);
+    _mm_storel_epi64((__m128i *)r0, nq0);
+}
+
+H264_TARGET_AVX2 static void h264_deblock_v_chroma_8_avx2(
+    uint8_t *plane_data, int64_t ro, int64_t str,
+    int32_t alpha, int32_t beta, int32_t tc0, int32_t is_strong) {
+    const uint8_t *rp = plane_data + ro;
+    __m128i c01, c23;
+    h264_transpose_8x8_u8(
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(rp + 0 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(rp + 1 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(rp + 2 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(rp + 3 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(rp + 4 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(rp + 5 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(rp + 6 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(rp + 7 * str)),
+        &c01, &c23, NULL, NULL);
+    __m128i np0, nq0;
+    h264_deblock_chroma_vec_avx2(
+        c01, _mm_srli_si128(c01, 8), c23, _mm_srli_si128(c23, 8),
+        _mm256_set1_epi16((int16_t)alpha), _mm256_set1_epi16((int16_t)beta),
+        _mm256_set1_epi16((int16_t)tc0), _mm256_set1_epi16(-1),
+        _mm256_set1_epi16(is_strong ? -1 : 0), &np0, &nq0);
+    __m128i pairs = _mm_unpacklo_epi8(np0, nq0);
+    uint8_t *dp = plane_data + ro + 1;
+    h264_store_u16(dp + 0 * str, (uint16_t)_mm_cvtsi128_si32(pairs));
+    h264_store_u16(dp + 1 * str, (uint16_t)_mm_extract_epi16(pairs, 1));
+    h264_store_u16(dp + 2 * str, (uint16_t)_mm_extract_epi16(pairs, 2));
+    h264_store_u16(dp + 3 * str, (uint16_t)_mm_extract_epi16(pairs, 3));
+    h264_store_u16(dp + 4 * str, (uint16_t)_mm_extract_epi16(pairs, 4));
+    h264_store_u16(dp + 5 * str, (uint16_t)_mm_extract_epi16(pairs, 5));
+    h264_store_u16(dp + 6 * str, (uint16_t)_mm_extract_epi16(pairs, 6));
+    h264_store_u16(dp + 7 * str, (uint16_t)_mm_extract_epi16(pairs, 7));
+}
+
+H264_TARGET_AVX2 static void h264_deblock_chroma_pair_setup_avx2(
+    int32_t alpha_u, int32_t beta_u, int32_t idx_u,
+    int32_t alpha_v, int32_t beta_v, int32_t idx_v, const int32_t *bs,
+    __m256i *valpha, __m256i *vbeta, __m256i *vtc0, __m256i *vmask, __m256i *vis_strong) {
+    int16_t au = (alpha_u > 0 && beta_u > 0) ? (int16_t)alpha_u : 0;
+    int16_t bu = (alpha_u > 0 && beta_u > 0) ? (int16_t)beta_u : 0;
+    int16_t av = (alpha_v > 0 && beta_v > 0) ? (int16_t)alpha_v : 0;
+    int16_t bv = (alpha_v > 0 && beta_v > 0) ? (int16_t)beta_v : 0;
+    *valpha = _mm256_setr_epi16(au, au, au, au, au, au, au, au, av, av, av, av, av, av, av, av);
+    *vbeta = _mm256_setr_epi16(bu, bu, bu, bu, bu, bu, bu, bu, bv, bv, bv, bv, bv, bv, bv, bv);
+    int16_t tu[4], tv[4], mk[4], sg[4];
+    for (int k = 0; k < 4; k++) {
+        mk[k] = (bs[k] > 0) ? -1 : 0;
+        sg[k] = (bs[k] == 4) ? -1 : 0;
+        tu[k] = (bs[k] >= 1 && bs[k] <= 3) ? (int16_t)h264_deblock_tc0_lookup(idx_u, bs[k]) : 0;
+        tv[k] = (bs[k] >= 1 && bs[k] <= 3) ? (int16_t)h264_deblock_tc0_lookup(idx_v, bs[k]) : 0;
+    }
+    *vtc0 = _mm256_setr_epi16(
+        tu[0], tu[0], tu[1], tu[1], tu[2], tu[2], tu[3], tu[3],
+        tv[0], tv[0], tv[1], tv[1], tv[2], tv[2], tv[3], tv[3]);
+    *vmask = _mm256_setr_epi16(
+        mk[0], mk[0], mk[1], mk[1], mk[2], mk[2], mk[3], mk[3],
+        mk[0], mk[0], mk[1], mk[1], mk[2], mk[2], mk[3], mk[3]);
+    *vis_strong = _mm256_setr_epi16(
+        sg[0], sg[0], sg[1], sg[1], sg[2], sg[2], sg[3], sg[3],
+        sg[0], sg[0], sg[1], sg[1], sg[2], sg[2], sg[3], sg[3]);
+}
+
+H264_TARGET_AVX2 static void h264_deblock_h_chroma_pair_avx2(
+    uint8_t *u_data, uint8_t *v_data, int64_t base, int64_t str,
+    int32_t alpha_u, int32_t beta_u, int32_t idx_u,
+    int32_t alpha_v, int32_t beta_v, int32_t idx_v, const int32_t *bs) {
+    __m256i valpha, vbeta, vtc0, vmask, vis_strong;
+    h264_deblock_chroma_pair_setup_avx2(
+        alpha_u, beta_u, idx_u, alpha_v, beta_v, idx_v, bs,
+        &valpha, &vbeta, &vtc0, &vmask, &vis_strong);
+    int64_t o_m2 = base - 2 * str;
+    __m128i p1 = _mm_unpacklo_epi64(
+        _mm_loadl_epi64((const __m128i *)(u_data + o_m2)),
+        _mm_loadl_epi64((const __m128i *)(v_data + o_m2)));
+    __m128i p0 = _mm_unpacklo_epi64(
+        _mm_loadl_epi64((const __m128i *)(u_data + base - str)),
+        _mm_loadl_epi64((const __m128i *)(v_data + base - str)));
+    __m128i q0 = _mm_unpacklo_epi64(
+        _mm_loadl_epi64((const __m128i *)(u_data + base)),
+        _mm_loadl_epi64((const __m128i *)(v_data + base)));
+    __m128i q1 = _mm_unpacklo_epi64(
+        _mm_loadl_epi64((const __m128i *)(u_data + base + str)),
+        _mm_loadl_epi64((const __m128i *)(v_data + base + str)));
+    __m128i np0, nq0;
+    h264_deblock_chroma_vec_avx2(p1, p0, q0, q1, valpha, vbeta, vtc0, vmask, vis_strong, &np0, &nq0);
+    _mm_storel_epi64((__m128i *)(u_data + base - str), np0);
+    _mm_storel_epi64((__m128i *)(v_data + base - str), _mm_unpackhi_epi64(np0, np0));
+    _mm_storel_epi64((__m128i *)(u_data + base), nq0);
+    _mm_storel_epi64((__m128i *)(v_data + base), _mm_unpackhi_epi64(nq0, nq0));
+}
+
+H264_TARGET_AVX2 static void h264_deblock_v_chroma_pair_avx2(
+    uint8_t *u_data, uint8_t *v_data, int64_t ro, int64_t str,
+    int32_t alpha_u, int32_t beta_u, int32_t idx_u,
+    int32_t alpha_v, int32_t beta_v, int32_t idx_v, const int32_t *bs) {
+    __m256i valpha, vbeta, vtc0, vmask, vis_strong;
+    h264_deblock_chroma_pair_setup_avx2(
+        alpha_u, beta_u, idx_u, alpha_v, beta_v, idx_v, bs,
+        &valpha, &vbeta, &vtc0, &vmask, &vis_strong);
+    const uint8_t *up = u_data + ro;
+    const uint8_t *vp = v_data + ro;
+    __m128i u01, u23, v01, v23;
+    h264_transpose_8x8_u8(
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(up + 0 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(up + 1 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(up + 2 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(up + 3 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(up + 4 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(up + 5 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(up + 6 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(up + 7 * str)),
+        &u01, &u23, NULL, NULL);
+    h264_transpose_8x8_u8(
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(vp + 0 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(vp + 1 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(vp + 2 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(vp + 3 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(vp + 4 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(vp + 5 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(vp + 6 * str)),
+        _mm_cvtsi32_si128((int32_t)h264_load_u32(vp + 7 * str)),
+        &v01, &v23, NULL, NULL);
+    __m128i np0, nq0;
+    h264_deblock_chroma_vec_avx2(
+        _mm_unpacklo_epi64(u01, v01), _mm_unpackhi_epi64(u01, v01),
+        _mm_unpacklo_epi64(u23, v23), _mm_unpackhi_epi64(u23, v23),
+        valpha, vbeta, vtc0, vmask, vis_strong, &np0, &nq0);
+    __m128i u_pairs = _mm_unpacklo_epi8(np0, nq0);
+    __m128i v_pairs = _mm_unpackhi_epi8(np0, nq0);
+    uint8_t *du = u_data + ro + 1;
+    uint8_t *dv = v_data + ro + 1;
+    h264_store_u16(du + 0 * str, (uint16_t)_mm_cvtsi128_si32(u_pairs));
+    h264_store_u16(du + 1 * str, (uint16_t)_mm_extract_epi16(u_pairs, 1));
+    h264_store_u16(du + 2 * str, (uint16_t)_mm_extract_epi16(u_pairs, 2));
+    h264_store_u16(du + 3 * str, (uint16_t)_mm_extract_epi16(u_pairs, 3));
+    h264_store_u16(du + 4 * str, (uint16_t)_mm_extract_epi16(u_pairs, 4));
+    h264_store_u16(du + 5 * str, (uint16_t)_mm_extract_epi16(u_pairs, 5));
+    h264_store_u16(du + 6 * str, (uint16_t)_mm_extract_epi16(u_pairs, 6));
+    h264_store_u16(du + 7 * str, (uint16_t)_mm_extract_epi16(u_pairs, 7));
+    h264_store_u16(dv + 0 * str, (uint16_t)_mm_cvtsi128_si32(v_pairs));
+    h264_store_u16(dv + 1 * str, (uint16_t)_mm_extract_epi16(v_pairs, 1));
+    h264_store_u16(dv + 2 * str, (uint16_t)_mm_extract_epi16(v_pairs, 2));
+    h264_store_u16(dv + 3 * str, (uint16_t)_mm_extract_epi16(v_pairs, 3));
+    h264_store_u16(dv + 4 * str, (uint16_t)_mm_extract_epi16(v_pairs, 4));
+    h264_store_u16(dv + 5 * str, (uint16_t)_mm_extract_epi16(v_pairs, 5));
+    h264_store_u16(dv + 6 * str, (uint16_t)_mm_extract_epi16(v_pairs, 6));
+    h264_store_u16(dv + 7 * str, (uint16_t)_mm_extract_epi16(v_pairs, 7));
 }
 #endif
 
@@ -1037,6 +1581,16 @@ void ktv_h264_deblock_h_luma_strong_span(
         !ktv_span_bounds_ok(rp2.len, start, len) || !ktv_span_bounds_ok(rp3.len, start, len)) return;
     int64_t end = start + len;
 
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (len == 16 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_deblock_h_luma_strong_16_avx2(
+            rm4.data + start, rm3.data + start, rm2.data + start, rm1.data + start,
+            r0.data + start, rp1.data + start, rp2.data + start, rp3.data + start,
+            alpha, beta);
+        return;
+    }
+#endif
+
     for (int64_t x = start; x < end; x++) {
         h264_deblock_strong_tap(rm4.data[x], &rm3.data[x], &rm2.data[x], &rm1.data[x],
                                 &r0.data[x], &rp1.data[x], &rp2.data[x], rp3.data[x],
@@ -1053,24 +1607,7 @@ void ktv_h264_deblock_v_luma_normal(
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
     if (rows == 16 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
-        uint8_t buf[6][16];
-        for (int r = 0; r < 16; r++) {
-            const uint8_t *w = plane.data + ro + r * str;
-            buf[0][r] = w[0];
-            buf[1][r] = w[1];
-            buf[2][r] = w[2];
-            buf[3][r] = w[3];
-            buf[4][r] = w[4];
-            buf[5][r] = w[5];
-        }
-        h264_deblock_h_luma_normal_16_avx2(buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], alpha, beta, tc0);
-        for (int r = 0; r < 16; r++) {
-            uint8_t *w = plane.data + ro + r * str;
-            w[1] = buf[1][r];
-            w[2] = buf[2][r];
-            w[3] = buf[3][r];
-            w[4] = buf[4][r];
-        }
+        h264_deblock_v_luma_normal_16_avx2(plane.data, ro, str, alpha, beta, tc0);
         return;
     }
 #endif
@@ -1087,6 +1624,12 @@ void ktv_h264_deblock_v_luma_strong(
     if (!plane.data || alpha <= 0 || beta <= 0 || rows <= 0 || str < 8 || base < 4) return;
     int64_t ro = base - 4;
     if (!ktv_plane_bounds_ok(plane.len, ro, str, 8, rows)) return;
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (rows == 16 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_deblock_v_luma_strong_16_avx2(plane.data, ro, str, alpha, beta);
+        return;
+    }
+#endif
     for (int64_t r = 0; r < rows; r++) {
         uint8_t *w = plane.data + ro + r * str;
         h264_deblock_strong_tap(w[0], &w[1], &w[2], &w[3], &w[4], &w[5], &w[6], w[7], alpha, beta);
@@ -1119,6 +1662,14 @@ void ktv_h264_deblock_h_chroma_span(
     if (!ktv_span_bounds_ok(rm2.len, start, len) || !ktv_span_bounds_ok(rm1.len, start, len) ||
         !ktv_span_bounds_ok(r0.len, start, len) || !ktv_span_bounds_ok(rp1.len, start, len)) return;
     int64_t end = start + len;
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (len == 8 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_deblock_h_chroma_8_avx2(
+            rm2.data + start, rm1.data + start, r0.data + start, rp1.data + start,
+            alpha, beta, tc0, is_strong);
+        return;
+    }
+#endif
     for (int64_t x = start; x < end; x++) {
         h264_deblock_chroma_tap_c(rm2.data[x], &rm1.data[x], &r0.data[x], rp1.data[x], alpha, beta, tc0, is_strong);
     }
@@ -1130,8 +1681,1053 @@ void ktv_h264_deblock_v_chroma_rows(
     if (!plane.data || alpha <= 0 || beta <= 0 || rows <= 0 || str < 4 || base < 2) return;
     int64_t ro = base - 2;
     if (!ktv_plane_bounds_ok(plane.len, ro, str, 4, rows)) return;
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (rows == 8 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_deblock_v_chroma_8_avx2(plane.data, ro, str, alpha, beta, tc0, is_strong);
+        return;
+    }
+#endif
     for (int64_t r = 0; r < rows; r++) {
         uint8_t *w = plane.data + ro + r * str;
         h264_deblock_chroma_tap_c(w[0], &w[1], &w[2], w[3], alpha, beta, tc0, is_strong);
     }
+}
+
+void ktv_h264_deblock_h_luma_bs(
+    ktv_bytes_rw plane, int64_t base, int64_t str,
+    int32_t alpha, int32_t beta, int32_t idx_a, int32_t bs_pack) {
+    if (!plane.data || alpha <= 0 || beta <= 0 || str < 16 || bs_pack == 0) return;
+    int32_t bs[4] = {bs_pack & 0xF, (bs_pack >> 4) & 0xF, (bs_pack >> 8) & 0xF, (bs_pack >> 12) & 0xF};
+    int has_strong = (bs[0] == 4 || bs[1] == 4 || bs[2] == 4 || bs[3] == 4);
+    int64_t need_before = has_strong ? 4 : 3;
+    int64_t need_rows = has_strong ? 8 : 6;
+    int64_t need_str = 0;
+    if (!ktv_mul_i64_ok(need_before, str, &need_str) || base < need_str) return;
+    int64_t ro = base - need_str;
+    if (!ktv_plane_bounds_ok(plane.len, ro, str, 16, need_rows)) return;
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (!has_strong && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_deblock_h_luma_normal_bs_avx2(plane.data, base, str, alpha, beta, idx_a, bs);
+        return;
+    }
+#endif
+
+    uint8_t *rm4 = has_strong ? (plane.data + base - 4 * str) : NULL;
+    uint8_t *rm3 = plane.data + base - 3 * str;
+    uint8_t *rm2 = plane.data + base - 2 * str;
+    uint8_t *rm1 = plane.data + base - str;
+    uint8_t *r0 = plane.data + base;
+    uint8_t *rp1 = plane.data + base + str;
+    uint8_t *rp2 = plane.data + base + 2 * str;
+    uint8_t *rp3 = has_strong ? (plane.data + base + 3 * str) : NULL;
+    for (int k = 0; k < 4; k++) {
+        int32_t bsk = bs[k];
+        if (bsk <= 0) continue;
+        int x0 = k * 4;
+        if (bsk == 4) {
+            for (int x = x0; x < x0 + 4; x++) {
+                h264_deblock_strong_tap(rm4[x], &rm3[x], &rm2[x], &rm1[x], &r0[x], &rp1[x], &rp2[x], rp3[x], alpha, beta);
+            }
+        } else {
+            int32_t tc0 = h264_deblock_tc0_lookup(idx_a, bsk);
+            for (int x = x0; x < x0 + 4; x++) {
+                h264_deblock_normal_tap(rm3[x], &rm2[x], &rm1[x], &r0[x], &rp1[x], rp2[x], alpha, beta, tc0);
+            }
+        }
+    }
+}
+
+void ktv_h264_deblock_v_luma_bs(
+    ktv_bytes_rw plane, int64_t base, int64_t str,
+    int32_t alpha, int32_t beta, int32_t idx_a, int32_t bs_pack) {
+    if (!plane.data || alpha <= 0 || beta <= 0 || bs_pack == 0) return;
+    int32_t bs[4] = {bs_pack & 0xF, (bs_pack >> 4) & 0xF, (bs_pack >> 8) & 0xF, (bs_pack >> 12) & 0xF};
+    int has_strong = (bs[0] == 4 || bs[1] == 4 || bs[2] == 4 || bs[3] == 4);
+    int64_t need_before = has_strong ? 4 : 3;
+    int64_t need_cols = has_strong ? 8 : 6;
+    if (str < need_cols || base < need_before) return;
+    int64_t ro = base - need_before;
+    if (!ktv_plane_bounds_ok(plane.len, ro, str, need_cols, 16)) return;
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (!has_strong && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_deblock_v_luma_normal_bs_avx2(plane.data, ro, str, alpha, beta, idx_a, bs);
+        return;
+    }
+#endif
+
+    for (int k = 0; k < 4; k++) {
+        int32_t bsk = bs[k];
+        if (bsk <= 0) continue;
+        int64_t seg_ro = ro + (int64_t)(k * 4) * str;
+        if (bsk == 4) {
+            for (int r = 0; r < 4; r++) {
+                uint8_t *w = plane.data + seg_ro + r * str;
+                h264_deblock_strong_tap(w[0], &w[1], &w[2], &w[3], &w[4], &w[5], &w[6], w[7], alpha, beta);
+            }
+        } else {
+            int32_t tc0 = h264_deblock_tc0_lookup(idx_a, bsk);
+            for (int r = 0; r < 4; r++) {
+                uint8_t *w = plane.data + seg_ro + r * str;
+                h264_deblock_normal_tap(w[0], &w[1], &w[2], &w[3], &w[4], w[5], alpha, beta, tc0);
+            }
+        }
+    }
+}
+
+void ktv_h264_deblock_luma_intra_internal(
+    ktv_bytes_rw plane, int64_t mb_base, int64_t str, int32_t is_vert,
+    int32_t alpha, int32_t beta, int32_t tc0, int32_t is_8x8) {
+    if (!plane.data || alpha <= 0 || beta <= 0 || mb_base < 0) return;
+    if (is_vert) {
+        if (str < 16 || !ktv_plane_bounds_ok(plane.len, mb_base, str, 16, 16)) return;
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+        if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+            h264_deblock_luma_intra_internal_avx2(plane.data, mb_base, str, 1, alpha, beta, tc0, is_8x8);
+            return;
+        }
+#endif
+        int edges[3] = {4, 8, 12};
+        for (int e = 0; e < 3; e++) {
+            if (is_8x8 && e != 1) continue;
+            int64_t ro = mb_base + edges[e] - 3;
+            for (int r = 0; r < 16; r++) {
+                uint8_t *w = plane.data + ro + r * str;
+                h264_deblock_normal_tap(w[0], &w[1], &w[2], &w[3], &w[4], w[5], alpha, beta, tc0);
+            }
+        }
+        return;
+    }
+    int64_t off_rows = 0;
+    int64_t first_off = 0;
+    if (str < 16 || !ktv_mul_i64_ok(is_8x8 ? 5 : 1, str, &off_rows) ||
+        !ktv_add_i64_ok(mb_base, off_rows, &first_off)) return;
+    int64_t need_rows = is_8x8 ? 6 : 14;
+    if (!ktv_plane_bounds_ok(plane.len, first_off, str, 16, need_rows)) return;
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_deblock_luma_intra_internal_avx2(plane.data, mb_base, str, 0, alpha, beta, tc0, is_8x8);
+        return;
+    }
+#endif
+    for (int e = 1; e <= 3; e++) {
+        if (is_8x8 && e != 2) continue;
+        uint8_t *b = plane.data + mb_base + (int64_t)(e * 4) * str;
+        for (int x = 0; x < 16; x++) {
+            h264_deblock_normal_tap(b[-3 * str + x], &b[-2 * str + x], &b[-str + x], &b[x], &b[str + x], b[2 * str + x],
+                                    alpha, beta, tc0);
+        }
+    }
+}
+
+void ktv_h264_deblock_h_chroma_pair(
+    ktv_bytes_rw u_plane, ktv_bytes_rw v_plane, int64_t base, int64_t str,
+    int32_t alpha_u, int32_t beta_u, int32_t idx_u,
+    int32_t alpha_v, int32_t beta_v, int32_t idx_v, int32_t bs_pack) {
+    int64_t two_str = 0;
+    if (!u_plane.data || !v_plane.data || str < 8 ||
+        !ktv_mul_i64_ok(2, str, &two_str) || base < two_str || bs_pack == 0) return;
+    int64_t o_m2 = base - two_str;
+    if (!ktv_plane_bounds_ok(u_plane.len, o_m2, str, 8, 4) ||
+        !ktv_plane_bounds_ok(v_plane.len, o_m2, str, 8, 4)) return;
+    int32_t bs[4] = {bs_pack & 0xF, (bs_pack >> 4) & 0xF, (bs_pack >> 8) & 0xF, (bs_pack >> 12) & 0xF};
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_deblock_h_chroma_pair_avx2(
+            u_plane.data, v_plane.data, base, str,
+            alpha_u, beta_u, idx_u, alpha_v, beta_v, idx_v, bs);
+        return;
+    }
+#endif
+
+    for (int p = 0; p < 2; p++) {
+        uint8_t *pd = (p == 0) ? u_plane.data : v_plane.data;
+        int32_t a = (p == 0) ? alpha_u : alpha_v;
+        int32_t b = (p == 0) ? beta_u : beta_v;
+        int32_t idx = (p == 0) ? idx_u : idx_v;
+        if (a <= 0 || b <= 0) continue;
+        const uint8_t *rm2 = pd + o_m2;
+        uint8_t *rm1 = pd + base - str;
+        uint8_t *r0 = pd + base;
+        const uint8_t *rp1 = pd + base + str;
+        for (int k = 0; k < 4; k++) {
+            int32_t bsk = bs[k];
+            if (bsk <= 0) continue;
+            int32_t tc0 = h264_deblock_tc0_lookup(idx, bsk);
+            int32_t is_s = (bsk == 4);
+            h264_deblock_chroma_tap_c(rm2[k * 2], &rm1[k * 2], &r0[k * 2], rp1[k * 2], a, b, tc0, is_s);
+            h264_deblock_chroma_tap_c(rm2[k * 2 + 1], &rm1[k * 2 + 1], &r0[k * 2 + 1], rp1[k * 2 + 1], a, b, tc0, is_s);
+        }
+    }
+}
+
+void ktv_h264_deblock_v_chroma_pair(
+    ktv_bytes_rw u_plane, ktv_bytes_rw v_plane, int64_t base, int64_t str,
+    int32_t alpha_u, int32_t beta_u, int32_t idx_u,
+    int32_t alpha_v, int32_t beta_v, int32_t idx_v, int32_t bs_pack) {
+    if (!u_plane.data || !v_plane.data || str < 4 || base < 2 || bs_pack == 0) return;
+    int64_t ro = base - 2;
+    if (!ktv_plane_bounds_ok(u_plane.len, ro, str, 4, 8) ||
+        !ktv_plane_bounds_ok(v_plane.len, ro, str, 4, 8)) return;
+    int32_t bs[4] = {bs_pack & 0xF, (bs_pack >> 4) & 0xF, (bs_pack >> 8) & 0xF, (bs_pack >> 12) & 0xF};
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_deblock_v_chroma_pair_avx2(
+            u_plane.data, v_plane.data, ro, str,
+            alpha_u, beta_u, idx_u, alpha_v, beta_v, idx_v, bs);
+        return;
+    }
+#endif
+
+    for (int p = 0; p < 2; p++) {
+        uint8_t *pd = (p == 0) ? u_plane.data : v_plane.data;
+        int32_t a = (p == 0) ? alpha_u : alpha_v;
+        int32_t b = (p == 0) ? beta_u : beta_v;
+        int32_t idx = (p == 0) ? idx_u : idx_v;
+        if (a <= 0 || b <= 0) continue;
+        for (int k = 0; k < 4; k++) {
+            int32_t bsk = bs[k];
+            if (bsk <= 0) continue;
+            int32_t tc0 = h264_deblock_tc0_lookup(idx, bsk);
+            int32_t is_s = (bsk == 4);
+            for (int r = 0; r < 2; r++) {
+                uint8_t *w = pd + ro + (int64_t)(k * 2 + r) * str;
+                h264_deblock_chroma_tap_c(w[0], &w[1], &w[2], w[3], a, b, tc0, is_s);
+            }
+        }
+    }
+}
+
+/* =========================================================================
+ * 4. Spatial Intra Prediction (4x4, 8x8, 16x16, Chroma 8x8)
+ * ========================================================================= */
+
+static inline uint8_t h264_avg3_u8(uint8_t a, uint8_t b, uint8_t c) {
+    return (uint8_t)(((int32_t)a + 2 * (int32_t)b + (int32_t)c + 2) >> 2);
+}
+
+static inline void h264_load_intra_neighbors(
+    const uint8_t *data, int64_t len, int64_t off, int64_t stride, int64_t n,
+    int32_t avail_t, int32_t avail_l, int32_t avail_tl, int32_t avail_tr,
+    uint8_t *t, uint8_t *l, uint8_t *tl_out, int32_t load_tr) {
+    memset(t, 128, (size_t)(load_tr ? 2 * n : n));
+    if (avail_t && off >= stride) {
+        int64_t top_off = off - stride;
+        memcpy(t, data + top_off, (size_t)n);
+        if (load_tr) {
+            if (avail_tr && ktv_span_bounds_ok(len, top_off, 2 * n)) {
+                memcpy(t + n, data + top_off + n, (size_t)n);
+            } else {
+                memset(t + n, t[n - 1], (size_t)n);
+            }
+        }
+    }
+    if (avail_l && off >= 1) {
+        for (int64_t i = 0; i < n; i++) {
+            l[i] = data[off + i * stride - 1];
+        }
+    } else {
+        memset(l, 128, (size_t)n);
+    }
+    if (avail_tl && off >= 1 && (off - 1) >= stride) {
+        *tl_out = data[off - stride - 1];
+    } else {
+        *tl_out = 128;
+    }
+}
+
+static inline int32_t h264_intra_nxn_mode_ok(int32_t mode, int32_t avail_t, int32_t avail_l, int32_t avail_tl) {
+    switch (mode) {
+        case 2: return 1;
+        case 0:
+        case 3:
+        case 7: return avail_t != 0;
+        case 1:
+        case 8: return avail_l != 0;
+        case 4:
+        case 5:
+        case 6: return avail_t != 0 && avail_l != 0 && avail_tl != 0;
+        default: return 0;
+    }
+}
+
+static void h264_pred_intra4x4_scalar(
+    uint8_t *dst, int64_t stride, int32_t mode,
+    const uint8_t *t, const uint8_t *l, uint8_t tl, int32_t avail_t, int32_t avail_l) {
+    switch (mode) {
+        case 0: {
+            uint32_t r = h264_load_u32(t);
+            for (int y = 0; y < 4; y++) h264_store_u32(dst + y * stride, r);
+            break;
+        }
+        case 1: {
+            for (int y = 0; y < 4; y++) h264_store_u32(dst + y * stride, (uint32_t)l[y] * 0x01010101u);
+            break;
+        }
+        case 2: {
+            int32_t sum = 0, cnt = 0;
+            if (avail_t) {
+                sum += t[0] + t[1] + t[2] + t[3];
+                cnt += 4;
+            }
+            if (avail_l) {
+                sum += l[0] + l[1] + l[2] + l[3];
+                cnt += 4;
+            }
+            uint8_t dc = cnt > 0 ? (uint8_t)((sum + (cnt >> 1)) / cnt) : 128;
+            uint32_t r = (uint32_t)dc * 0x01010101u;
+            for (int y = 0; y < 4; y++) h264_store_u32(dst + y * stride, r);
+            break;
+        }
+        case 3: {
+            uint8_t d[7];
+            for (int k = 0; k < 6; k++) d[k] = h264_avg3_u8(t[k], t[k + 1], t[k + 2]);
+            d[6] = h264_avg3_u8(t[6], t[7], t[7]);
+            for (int y = 0; y < 4; y++) memcpy(dst + y * stride, d + y, 4);
+            break;
+        }
+        case 4: {
+            uint8_t seq[9] = {l[3], l[2], l[1], l[0], tl, t[0], t[1], t[2], t[3]};
+            uint8_t d[7];
+            for (int k = 0; k < 7; k++) d[k] = h264_avg3_u8(seq[k], seq[k + 1], seq[k + 2]);
+            for (int y = 0; y < 4; y++) memcpy(dst + y * stride, d + (3 - y), 4);
+            break;
+        }
+        case 5: {
+            uint8_t e0 = h264_avg2_u8(tl, t[0]);
+            uint8_t e1 = h264_avg2_u8(t[0], t[1]);
+            uint8_t e2 = h264_avg2_u8(t[1], t[2]);
+            uint8_t e3 = h264_avg2_u8(t[2], t[3]);
+            uint8_t o0 = h264_avg3_u8(l[2], l[1], l[0]);
+            uint8_t o1 = h264_avg3_u8(l[1], l[0], tl);
+            uint8_t o2 = h264_avg3_u8(l[0], tl, t[0]);
+            uint8_t o3 = h264_avg3_u8(tl, t[0], t[1]);
+            uint8_t o4 = h264_avg3_u8(t[0], t[1], t[2]);
+            uint8_t o5 = h264_avg3_u8(t[1], t[2], t[3]);
+            uint8_t rows[4][4] = {
+                {e0, e1, e2, e3},
+                {o2, o3, o4, o5},
+                {o1, e0, e1, e2},
+                {o0, o2, o3, o4},
+            };
+            for (int y = 0; y < 4; y++) memcpy(dst + y * stride, rows[y], 4);
+            break;
+        }
+        case 6: {
+            uint8_t e0 = h264_avg2_u8(tl, l[0]);
+            uint8_t e1 = h264_avg2_u8(l[0], l[1]);
+            uint8_t e2 = h264_avg2_u8(l[1], l[2]);
+            uint8_t e3 = h264_avg2_u8(l[2], l[3]);
+            uint8_t o0 = h264_avg3_u8(t[2], t[1], t[0]);
+            uint8_t o1 = h264_avg3_u8(t[1], t[0], tl);
+            uint8_t o2 = h264_avg3_u8(t[0], tl, l[0]);
+            uint8_t o3 = h264_avg3_u8(tl, l[0], l[1]);
+            uint8_t o4 = h264_avg3_u8(l[0], l[1], l[2]);
+            uint8_t o5 = h264_avg3_u8(l[1], l[2], l[3]);
+            uint8_t rows[4][4] = {
+                {e0, o2, o1, o0},
+                {e1, o3, e0, o2},
+                {e2, o4, e1, o3},
+                {e3, o5, e2, o4},
+            };
+            for (int y = 0; y < 4; y++) memcpy(dst + y * stride, rows[y], 4);
+            break;
+        }
+        case 7: {
+            uint8_t ev[5], od[5];
+            for (int k = 0; k < 5; k++) {
+                ev[k] = h264_avg2_u8(t[k], t[k + 1]);
+                od[k] = h264_avg3_u8(t[k], t[k + 1], t[k + 2]);
+            }
+            memcpy(dst + 0 * stride, ev + 0, 4);
+            memcpy(dst + 1 * stride, od + 0, 4);
+            memcpy(dst + 2 * stride, ev + 1, 4);
+            memcpy(dst + 3 * stride, od + 1, 4);
+            break;
+        }
+        case 8: {
+            uint8_t e0 = h264_avg2_u8(l[0], l[1]);
+            uint8_t e1 = h264_avg2_u8(l[1], l[2]);
+            uint8_t e2 = h264_avg2_u8(l[2], l[3]);
+            uint8_t o0 = h264_avg3_u8(l[0], l[1], l[2]);
+            uint8_t o1 = h264_avg3_u8(l[1], l[2], l[3]);
+            uint8_t o2 = h264_avg3_u8(l[2], l[3], l[3]);
+            uint8_t l3 = l[3];
+            uint8_t rows[4][4] = {
+                {e0, o0, e1, o1},
+                {e1, o1, e2, o2},
+                {e2, o2, l3, l3},
+                {l3, l3, l3, l3},
+            };
+            for (int y = 0; y < 4; y++) memcpy(dst + y * stride, rows[y], 4);
+            break;
+        }
+        default: break;
+    }
+}
+
+static void h264_filter_1d_ref_scalar(uint8_t *buf, int len, uint8_t tl, int32_t avail_tl) {
+    uint8_t raw[16];
+    memcpy(raw, buf, (size_t)len);
+    uint8_t prev0 = avail_tl ? tl : raw[0];
+    buf[0] = h264_avg3_u8(prev0, raw[0], raw[1]);
+    for (int i = 1; i < len - 1; i++) {
+        buf[i] = h264_avg3_u8(raw[i - 1], raw[i], raw[i + 1]);
+    }
+    buf[len - 1] = h264_avg3_u8(raw[len - 2], raw[len - 1], raw[len - 1]);
+}
+
+static void h264_pred_vr_hd_8_scalar(
+    uint8_t *dst, int64_t stride, const uint8_t *pri, const uint8_t *sec, uint8_t tl, int transpose) {
+    uint8_t seq[16];
+    for (int i = 0; i < 7; i++) seq[6 - i] = sec[i];
+    seq[7] = tl;
+    memcpy(seq + 8, pri, 8);
+    uint8_t ev[8];
+    for (int k = 0; k < 8; k++) ev[k] = h264_avg2_u8(seq[7 + k], seq[8 + k]);
+    uint8_t od[14];
+    for (int k = 0; k < 14; k++) od[k] = h264_avg3_u8(seq[k], seq[k + 1], seq[k + 2]);
+    uint8_t blk[8][8];
+    memcpy(blk[0], ev, 8);
+    memcpy(blk[1], od + 6, 8);
+    blk[2][0] = od[5]; memcpy(blk[2] + 1, ev, 7);
+    blk[3][0] = od[4]; memcpy(blk[3] + 1, od + 6, 7);
+    blk[4][0] = od[3]; blk[4][1] = od[5]; memcpy(blk[4] + 2, ev, 6);
+    blk[5][0] = od[2]; blk[5][1] = od[4]; memcpy(blk[5] + 2, od + 6, 6);
+    blk[6][0] = od[1]; blk[6][1] = od[3]; blk[6][2] = od[5]; memcpy(blk[6] + 3, ev, 5);
+    blk[7][0] = od[0]; blk[7][1] = od[2]; blk[7][2] = od[4]; memcpy(blk[7] + 3, od + 6, 5);
+    if (!transpose) {
+        for (int y = 0; y < 8; y++) memcpy(dst + y * stride, blk[y], 8);
+    } else {
+        for (int y = 0; y < 8; y++) {
+            uint8_t *row = dst + y * stride;
+            for (int x = 0; x < 8; x++) row[x] = blk[x][y];
+        }
+    }
+}
+
+static void h264_pred_intra8x8_scalar(
+    uint8_t *dst, int64_t stride, int32_t mode,
+    const uint8_t *t, const uint8_t *l, uint8_t tl, int32_t avail_t, int32_t avail_l) {
+    switch (mode) {
+        case 0: {
+            uint64_t r = h264_load_u64(t);
+            for (int y = 0; y < 8; y++) h264_store_u64(dst + y * stride, r);
+            break;
+        }
+        case 1: {
+            for (int y = 0; y < 8; y++) h264_store_u64(dst + y * stride, (uint64_t)l[y] * 0x0101010101010101ULL);
+            break;
+        }
+        case 2: {
+            int32_t sum = 0, cnt = 0;
+            if (avail_t) {
+                for (int i = 0; i < 8; i++) sum += t[i];
+                cnt += 8;
+            }
+            if (avail_l) {
+                for (int i = 0; i < 8; i++) sum += l[i];
+                cnt += 8;
+            }
+            uint8_t dc = cnt > 0 ? (uint8_t)((sum + (cnt >> 1)) / cnt) : 128;
+            uint64_t r = (uint64_t)dc * 0x0101010101010101ULL;
+            for (int y = 0; y < 8; y++) h264_store_u64(dst + y * stride, r);
+            break;
+        }
+        case 3: {
+            uint8_t d[15];
+            for (int k = 0; k < 14; k++) d[k] = h264_avg3_u8(t[k], t[k + 1], t[k + 2]);
+            d[14] = h264_avg3_u8(t[14], t[15], t[15]);
+            for (int y = 0; y < 8; y++) memcpy(dst + y * stride, d + y, 8);
+            break;
+        }
+        case 4: {
+            uint8_t seq[17];
+            for (int i = 0; i < 8; i++) seq[7 - i] = l[i];
+            seq[8] = tl;
+            memcpy(seq + 9, t, 8);
+            uint8_t d[15];
+            for (int k = 0; k < 15; k++) d[k] = h264_avg3_u8(seq[k], seq[k + 1], seq[k + 2]);
+            for (int y = 0; y < 8; y++) memcpy(dst + y * stride, d + (7 - y), 8);
+            break;
+        }
+        case 5: h264_pred_vr_hd_8_scalar(dst, stride, t, l, tl, 0); break;
+        case 6: h264_pred_vr_hd_8_scalar(dst, stride, l, t, tl, 1); break;
+        case 7: {
+            uint8_t ev[11], od[11];
+            for (int k = 0; k < 11; k++) {
+                ev[k] = h264_avg2_u8(t[k], t[k + 1]);
+                od[k] = h264_avg3_u8(t[k], t[k + 1], t[k + 2]);
+            }
+            for (int y = 0; y < 8; y++) {
+                memcpy(dst + y * stride, ((y & 1) ? od : ev) + (y >> 1), 8);
+            }
+            break;
+        }
+        case 8: {
+            uint8_t hu[24];
+            for (int k = 0; k < 7; k++) {
+                hu[2 * k] = h264_avg2_u8(l[k], l[k + 1]);
+                uint8_t l2 = (k < 6) ? l[k + 2] : l[7];
+                hu[2 * k + 1] = h264_avg3_u8(l[k], l[k + 1], l2);
+            }
+            memset(hu + 14, l[7], 10);
+            for (int y = 0; y < 8; y++) memcpy(dst + y * stride, hu + 2 * y, 8);
+            break;
+        }
+        default: break;
+    }
+}
+
+static inline int32_t h264_plane_grad_scalar(const uint8_t *src, uint8_t tl, int n) {
+    int half = n >> 1;
+    int32_t grad = 0;
+    for (int k = 0; k < half; k++) {
+        int hi = (int32_t)src[half + k];
+        int lo_idx = half - 2 - k;
+        int lo = (lo_idx >= 0) ? (int32_t)src[lo_idx] : (int32_t)tl;
+        grad += (k + 1) * (hi - lo);
+    }
+    return grad;
+}
+
+static void h264_pred_intra16x16_scalar(
+    uint8_t *dst, int64_t stride, int32_t mode,
+    const uint8_t *t, const uint8_t *l, uint8_t tl, int32_t avail_t, int32_t avail_l) {
+    switch (mode) {
+        case 0: {
+            for (int y = 0; y < 16; y++) memcpy(dst + y * stride, t, 16);
+            break;
+        }
+        case 1: {
+            for (int y = 0; y < 16; y++) memset(dst + y * stride, l[y], 16);
+            break;
+        }
+        case 2: {
+            int32_t sum = 0, cnt = 0;
+            if (avail_t) {
+                for (int i = 0; i < 16; i++) sum += t[i];
+                cnt += 16;
+            }
+            if (avail_l) {
+                for (int i = 0; i < 16; i++) sum += l[i];
+                cnt += 16;
+            }
+            uint8_t dc = cnt > 0 ? (uint8_t)((sum + (cnt >> 1)) / cnt) : 128;
+            for (int y = 0; y < 16; y++) memset(dst + y * stride, dc, 16);
+            break;
+        }
+        case 3: {
+            int32_t hv = h264_plane_grad_scalar(t, tl, 16);
+            int32_t vv = h264_plane_grad_scalar(l, tl, 16);
+            int32_t a = 16 * ((int32_t)l[15] + (int32_t)t[15]);
+            int32_t b = (5 * hv + 32) >> 6;
+            int32_t c = (5 * vv + 32) >> 6;
+            for (int y = 0; y < 16; y++) {
+                uint8_t *row = dst + y * stride;
+                int32_t base = a + c * (y - 7) + 16;
+                for (int x = 0; x < 16; x++) {
+                    row[x] = h264_clamp_u8((base + b * (x - 7)) >> 5);
+                }
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
+static inline uint8_t h264_dc4_val(const uint8_t *t, const uint8_t *l, int32_t use_t, int32_t use_l) {
+    int32_t sum = 0, cnt = 0;
+    if (use_t) {
+        sum += t[0] + t[1] + t[2] + t[3];
+        cnt += 4;
+    }
+    if (use_l) {
+        sum += l[0] + l[1] + l[2] + l[3];
+        cnt += 4;
+    }
+    return cnt > 0 ? (uint8_t)((sum + (cnt >> 1)) / cnt) : 128;
+}
+
+static void h264_pred_chroma8x8_scalar(
+    uint8_t *dst, int64_t stride, int32_t mode,
+    const uint8_t *t, const uint8_t *l, uint8_t tl, int32_t avail_t, int32_t avail_l) {
+    switch (mode) {
+        case 0: {
+            uint8_t dc_tl = h264_dc4_val(t, l, avail_t, avail_l);
+            uint8_t dc_tr = h264_dc4_val(t + 4, l, avail_t, !avail_t && avail_l);
+            uint8_t dc_bl = h264_dc4_val(t, l + 4, !avail_l && avail_t, avail_l);
+            uint8_t dc_br = h264_dc4_val(t + 4, l + 4, avail_t, avail_l);
+            uint64_t top_row = ((uint64_t)dc_tl * 0x01010101ULL) | (((uint64_t)dc_tr * 0x01010101ULL) << 32);
+            uint64_t bot_row = ((uint64_t)dc_bl * 0x01010101ULL) | (((uint64_t)dc_br * 0x01010101ULL) << 32);
+            for (int y = 0; y < 4; y++) h264_store_u64(dst + y * stride, top_row);
+            for (int y = 4; y < 8; y++) h264_store_u64(dst + y * stride, bot_row);
+            break;
+        }
+        case 1: {
+            for (int y = 0; y < 8; y++) h264_store_u64(dst + y * stride, (uint64_t)l[y] * 0x0101010101010101ULL);
+            break;
+        }
+        case 2: {
+            uint64_t r = h264_load_u64(t);
+            for (int y = 0; y < 8; y++) h264_store_u64(dst + y * stride, r);
+            break;
+        }
+        case 3: {
+            int32_t hv = h264_plane_grad_scalar(t, tl, 8);
+            int32_t vv = h264_plane_grad_scalar(l, tl, 8);
+            int32_t a = 16 * ((int32_t)l[7] + (int32_t)t[7]);
+            int32_t b = (34 * hv + 32) >> 6;
+            int32_t c = (34 * vv + 32) >> 6;
+            for (int y = 0; y < 8; y++) {
+                uint8_t *row = dst + y * stride;
+                int32_t base = a + c * (y - 3) + 16;
+                for (int x = 0; x < 8; x++) {
+                    row[x] = h264_clamp_u8((base + b * (x - 3)) >> 5);
+                }
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+H264_TARGET_AVX2 static inline __m128i h264_avg3_epi8_128(__m128i va, __m128i vb, __m128i vc) {
+    __m128i a16 = _mm_cvtepu8_epi16(va);
+    __m128i b16 = _mm_cvtepu8_epi16(vb);
+    __m128i c16 = _mm_cvtepu8_epi16(vc);
+    __m128i s = _mm_add_epi16(_mm_add_epi16(a16, _mm_slli_epi16(b16, 1)), _mm_add_epi16(c16, _mm_set1_epi16(2)));
+    __m128i r = _mm_srli_epi16(s, 2);
+    return _mm_packus_epi16(r, r);
+}
+
+H264_TARGET_AVX2 static inline __m128i h264_avg3_epi8_256(__m128i va, __m128i vb, __m128i vc) {
+    __m256i a16 = _mm256_cvtepu8_epi16(va);
+    __m256i b16 = _mm256_cvtepu8_epi16(vb);
+    __m256i c16 = _mm256_cvtepu8_epi16(vc);
+    __m256i s = _mm256_add_epi16(_mm256_add_epi16(a16, _mm256_slli_epi16(b16, 1)),
+                                 _mm256_add_epi16(c16, _mm256_set1_epi16(2)));
+    return h264_pack_i16_to_u8_avx2(_mm256_srli_epi16(s, 2));
+}
+
+H264_TARGET_AVX2 static void h264_pred_intra4x4_avx2(
+    uint8_t *dst, int64_t stride, int32_t mode,
+    const uint8_t *t, const uint8_t *l, uint8_t tl, int32_t avail_t, int32_t avail_l) {
+    switch (mode) {
+        case 0:
+        case 1:
+        case 2:
+            h264_pred_intra4x4_scalar(dst, stride, mode, t, l, tl, avail_t, avail_l);
+            break;
+        case 3: {
+            __m128i vt = _mm_loadl_epi64((const __m128i *)t);
+            __m128i vt1 = _mm_shuffle_epi8(vt, _mm_setr_epi8(1, 2, 3, 4, 5, 6, 7, 7, -1, -1, -1, -1, -1, -1, -1, -1));
+            __m128i vt2 = _mm_shuffle_epi8(vt, _mm_setr_epi8(2, 3, 4, 5, 6, 7, 7, 7, -1, -1, -1, -1, -1, -1, -1, -1));
+            __m128i d = h264_avg3_epi8_128(vt, vt1, vt2);
+            h264_store_u32(dst + 0 * stride, (uint32_t)_mm_cvtsi128_si32(d));
+            h264_store_u32(dst + 1 * stride, (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(d, 1)));
+            h264_store_u32(dst + 2 * stride, (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(d, 2)));
+            h264_store_u32(dst + 3 * stride, (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(d, 3)));
+            break;
+        }
+        case 4: {
+            uint8_t seq[16] = {l[3], l[2], l[1], l[0], tl, t[0], t[1], t[2], t[3], 0, 0, 0, 0, 0, 0, 0};
+            __m128i vs = _mm_loadu_si128((const __m128i *)seq);
+            __m128i d = h264_avg3_epi8_128(vs, _mm_srli_si128(vs, 1), _mm_srli_si128(vs, 2));
+            h264_store_u32(dst + 0 * stride, (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(d, 3)));
+            h264_store_u32(dst + 1 * stride, (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(d, 2)));
+            h264_store_u32(dst + 2 * stride, (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(d, 1)));
+            h264_store_u32(dst + 3 * stride, (uint32_t)_mm_cvtsi128_si32(d));
+            break;
+        }
+        case 5: {
+            uint8_t seq[8] = {l[2], l[1], l[0], tl, t[0], t[1], t[2], t[3]};
+            __m128i vs = _mm_loadl_epi64((const __m128i *)seq);
+            __m128i ev = _mm_avg_epu8(_mm_srli_si128(vs, 3), _mm_srli_si128(vs, 4));
+            __m128i od = h264_avg3_epi8_128(vs, _mm_srli_si128(vs, 1), _mm_srli_si128(vs, 2));
+            __m128i comb = _mm_unpacklo_epi64(ev, od);
+            const __m128i shuf = _mm_setr_epi8(
+                0, 1, 2, 3,
+                10, 11, 12, 13,
+                9, 0, 1, 2,
+                8, 10, 11, 12);
+            __m128i blk = _mm_shuffle_epi8(comb, shuf);
+            h264_store_u32(dst + 0 * stride, (uint32_t)_mm_cvtsi128_si32(blk));
+            h264_store_u32(dst + 1 * stride, (uint32_t)_mm_extract_epi32(blk, 1));
+            h264_store_u32(dst + 2 * stride, (uint32_t)_mm_extract_epi32(blk, 2));
+            h264_store_u32(dst + 3 * stride, (uint32_t)_mm_extract_epi32(blk, 3));
+            break;
+        }
+        case 6: {
+            uint8_t seq[8] = {t[2], t[1], t[0], tl, l[0], l[1], l[2], l[3]};
+            __m128i vs = _mm_loadl_epi64((const __m128i *)seq);
+            __m128i ev = _mm_avg_epu8(_mm_srli_si128(vs, 3), _mm_srli_si128(vs, 4));
+            __m128i od = h264_avg3_epi8_128(vs, _mm_srli_si128(vs, 1), _mm_srli_si128(vs, 2));
+            __m128i comb = _mm_unpacklo_epi64(ev, od);
+            const __m128i shuf = _mm_setr_epi8(
+                0, 10, 9, 8,
+                1, 11, 0, 10,
+                2, 12, 1, 11,
+                3, 13, 2, 12);
+            __m128i blk = _mm_shuffle_epi8(comb, shuf);
+            h264_store_u32(dst + 0 * stride, (uint32_t)_mm_cvtsi128_si32(blk));
+            h264_store_u32(dst + 1 * stride, (uint32_t)_mm_extract_epi32(blk, 1));
+            h264_store_u32(dst + 2 * stride, (uint32_t)_mm_extract_epi32(blk, 2));
+            h264_store_u32(dst + 3 * stride, (uint32_t)_mm_extract_epi32(blk, 3));
+            break;
+        }
+        case 7: {
+            __m128i vt = _mm_loadl_epi64((const __m128i *)t);
+            __m128i vt1 = _mm_srli_si128(vt, 1);
+            __m128i ev = _mm_avg_epu8(vt, vt1);
+            __m128i od = h264_avg3_epi8_128(vt, vt1, _mm_srli_si128(vt, 2));
+            h264_store_u32(dst + 0 * stride, (uint32_t)_mm_cvtsi128_si32(ev));
+            h264_store_u32(dst + 1 * stride, (uint32_t)_mm_cvtsi128_si32(od));
+            h264_store_u32(dst + 2 * stride, (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(ev, 1)));
+            h264_store_u32(dst + 3 * stride, (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(od, 1)));
+            break;
+        }
+        case 8: {
+            uint8_t lp[8] = {l[0], l[1], l[2], l[3], l[3], l[3], l[3], l[3]};
+            __m128i vl = _mm_loadl_epi64((const __m128i *)lp);
+            __m128i ev = _mm_avg_epu8(vl, _mm_srli_si128(vl, 1));
+            __m128i od = h264_avg3_epi8_128(vl, _mm_srli_si128(vl, 1), _mm_srli_si128(vl, 2));
+            __m128i comb = _mm_unpacklo_epi64(ev, od);
+            const __m128i shuf = _mm_setr_epi8(
+                0, 8, 1, 9,
+                1, 9, 2, 10,
+                2, 10, 3, 3,
+                3, 3, 3, 3);
+            __m128i blk = _mm_shuffle_epi8(comb, shuf);
+            h264_store_u32(dst + 0 * stride, (uint32_t)_mm_cvtsi128_si32(blk));
+            h264_store_u32(dst + 1 * stride, (uint32_t)_mm_extract_epi32(blk, 1));
+            h264_store_u32(dst + 2 * stride, (uint32_t)_mm_extract_epi32(blk, 2));
+            h264_store_u32(dst + 3 * stride, (uint32_t)_mm_extract_epi32(blk, 3));
+            break;
+        }
+        default: break;
+    }
+}
+
+H264_TARGET_AVX2 static void h264_filter_intra8x8_ref_avx2(
+    uint8_t *t16, uint8_t *l8, uint8_t tl_raw,
+    int32_t avail_t, int32_t avail_l, int32_t avail_tl, uint8_t *tl_out) {
+    uint8_t t0_raw = t16[0];
+    uint8_t l0_raw = l8[0];
+    if (avail_t) {
+        __m128i vt = _mm_loadu_si128((const __m128i *)t16);
+        uint8_t prev0 = avail_tl ? tl_raw : t0_raw;
+        __m128i va = _mm_alignr_epi8(vt, _mm_set1_epi8((char)prev0), 15);
+        __m128i vc = _mm_alignr_epi8(_mm_set1_epi8((char)t16[15]), vt, 1);
+        _mm_storeu_si128((__m128i *)t16, h264_avg3_epi8_256(va, vt, vc));
+    }
+    if (avail_l) {
+        __m128i vl = _mm_loadl_epi64((const __m128i *)l8);
+        uint8_t prev0 = avail_tl ? tl_raw : l0_raw;
+        __m128i va = _mm_or_si128(_mm_slli_si128(vl, 1), _mm_cvtsi32_si128((int32_t)prev0));
+        __m128i vc = _mm_or_si128(_mm_srli_si128(vl, 1), _mm_slli_si128(_mm_cvtsi32_si128((int32_t)l8[7]), 7));
+        _mm_storel_epi64((__m128i *)l8, h264_avg3_epi8_128(va, vl, vc));
+    }
+    if (!avail_tl) {
+        *tl_out = 128;
+        return;
+    }
+    uint8_t le = avail_l ? l0_raw : tl_raw;
+    uint8_t te = avail_t ? t0_raw : tl_raw;
+    *tl_out = h264_avg3_u8(le, tl_raw, te);
+}
+
+H264_TARGET_AVX2 static void h264_pred_vr_hd_8_avx2(
+    uint8_t *dst, int64_t stride, const uint8_t *pri, const uint8_t *sec, uint8_t tl, int transpose) {
+    uint8_t seq[16];
+    for (int i = 0; i < 7; i++) seq[6 - i] = sec[i];
+    seq[7] = tl;
+    memcpy(seq + 8, pri, 8);
+    __m128i vs = _mm_loadu_si128((const __m128i *)seq);
+    __m128i vs_hi = _mm_srli_si128(vs, 7);
+    __m128i vev = _mm_avg_epu8(vs_hi, _mm_srli_si128(vs_hi, 1));
+    __m128i vod = h264_avg3_epi8_256(vs, _mm_srli_si128(vs, 1), _mm_srli_si128(vs, 2));
+
+    uint8_t od[16];
+    _mm_storeu_si128((__m128i *)od, vod);
+
+    __m128i r0 = vev;
+    __m128i r1 = _mm_srli_si128(vod, 6);
+    __m128i r2 = _mm_or_si128(_mm_slli_si128(r0, 1), _mm_cvtsi32_si128((int32_t)od[5]));
+    __m128i r3 = _mm_or_si128(_mm_slli_si128(r1, 1), _mm_cvtsi32_si128((int32_t)od[4]));
+    __m128i r4 = _mm_or_si128(_mm_slli_si128(r2, 1), _mm_cvtsi32_si128((int32_t)od[3]));
+    __m128i r5 = _mm_or_si128(_mm_slli_si128(r3, 1), _mm_cvtsi32_si128((int32_t)od[2]));
+    __m128i r6 = _mm_or_si128(_mm_slli_si128(r4, 1), _mm_cvtsi32_si128((int32_t)od[1]));
+    __m128i r7 = _mm_or_si128(_mm_slli_si128(r5, 1), _mm_cvtsi32_si128((int32_t)od[0]));
+
+    if (!transpose) {
+        _mm_storel_epi64((__m128i *)(dst + 0 * stride), r0);
+        _mm_storel_epi64((__m128i *)(dst + 1 * stride), r1);
+        _mm_storel_epi64((__m128i *)(dst + 2 * stride), r2);
+        _mm_storel_epi64((__m128i *)(dst + 3 * stride), r3);
+        _mm_storel_epi64((__m128i *)(dst + 4 * stride), r4);
+        _mm_storel_epi64((__m128i *)(dst + 5 * stride), r5);
+        _mm_storel_epi64((__m128i *)(dst + 6 * stride), r6);
+        _mm_storel_epi64((__m128i *)(dst + 7 * stride), r7);
+        return;
+    }
+
+    __m128i t0 = _mm_unpacklo_epi8(r0, r1);
+    __m128i t1 = _mm_unpacklo_epi8(r2, r3);
+    __m128i t2 = _mm_unpacklo_epi8(r4, r5);
+    __m128i t3 = _mm_unpacklo_epi8(r6, r7);
+    __m128i u0 = _mm_unpacklo_epi16(t0, t1);
+    __m128i u1 = _mm_unpackhi_epi16(t0, t1);
+    __m128i u2 = _mm_unpacklo_epi16(t2, t3);
+    __m128i u3 = _mm_unpackhi_epi16(t2, t3);
+    __m128i c01 = _mm_unpacklo_epi32(u0, u2);
+    __m128i c23 = _mm_unpackhi_epi32(u0, u2);
+    __m128i c45 = _mm_unpacklo_epi32(u1, u3);
+    __m128i c67 = _mm_unpackhi_epi32(u1, u3);
+    _mm_storel_epi64((__m128i *)(dst + 0 * stride), c01);
+    _mm_storel_epi64((__m128i *)(dst + 1 * stride), _mm_unpackhi_epi64(c01, c01));
+    _mm_storel_epi64((__m128i *)(dst + 2 * stride), c23);
+    _mm_storel_epi64((__m128i *)(dst + 3 * stride), _mm_unpackhi_epi64(c23, c23));
+    _mm_storel_epi64((__m128i *)(dst + 4 * stride), c45);
+    _mm_storel_epi64((__m128i *)(dst + 5 * stride), _mm_unpackhi_epi64(c45, c45));
+    _mm_storel_epi64((__m128i *)(dst + 6 * stride), c67);
+    _mm_storel_epi64((__m128i *)(dst + 7 * stride), _mm_unpackhi_epi64(c67, c67));
+}
+
+H264_TARGET_AVX2 static void h264_pred_intra8x8_avx2(
+    uint8_t *dst, int64_t stride, int32_t mode,
+    const uint8_t *t, const uint8_t *l, uint8_t tl, int32_t avail_t, int32_t avail_l) {
+    switch (mode) {
+        case 0:
+        case 1:
+        case 2:
+            h264_pred_intra8x8_scalar(dst, stride, mode, t, l, tl, avail_t, avail_l);
+            break;
+        case 3: {
+            __m128i vt = _mm_loadu_si128((const __m128i *)t);
+            __m128i t15 = _mm_set1_epi8((char)t[15]);
+            __m128i vt1 = _mm_alignr_epi8(t15, vt, 1);
+            __m128i vt2 = _mm_alignr_epi8(t15, vt, 2);
+            uint8_t d[16];
+            _mm_storeu_si128((__m128i *)d, h264_avg3_epi8_256(vt, vt1, vt2));
+            for (int y = 0; y < 8; y++) memcpy(dst + y * stride, d + y, 8);
+            break;
+        }
+        case 4: {
+            uint8_t seq[18];
+            for (int i = 0; i < 8; i++) seq[7 - i] = l[i];
+            seq[8] = tl;
+            memcpy(seq + 9, t, 8);
+            seq[17] = 0;
+            __m128i vs0 = _mm_loadu_si128((const __m128i *)seq);
+            __m128i vs1 = _mm_loadu_si128((const __m128i *)(seq + 1));
+            __m128i vs2 = _mm_loadu_si128((const __m128i *)(seq + 2));
+            uint8_t d[16];
+            _mm_storeu_si128((__m128i *)d, h264_avg3_epi8_256(vs0, vs1, vs2));
+            for (int y = 0; y < 8; y++) memcpy(dst + y * stride, d + (7 - y), 8);
+            break;
+        }
+        case 5: h264_pred_vr_hd_8_avx2(dst, stride, t, l, tl, 0); break;
+        case 6: h264_pred_vr_hd_8_avx2(dst, stride, l, t, tl, 1); break;
+        case 7: {
+            __m128i vt = _mm_loadu_si128((const __m128i *)t);
+            __m128i t15 = _mm_set1_epi8((char)t[15]);
+            __m128i vt1 = _mm_alignr_epi8(t15, vt, 1);
+            __m128i vt2 = _mm_alignr_epi8(t15, vt, 2);
+            uint8_t ev[16], od[16];
+            _mm_storeu_si128((__m128i *)ev, _mm_avg_epu8(vt, vt1));
+            _mm_storeu_si128((__m128i *)od, h264_avg3_epi8_256(vt, vt1, vt2));
+            for (int y = 0; y < 8; y++) {
+                memcpy(dst + y * stride, ((y & 1) ? od : ev) + (y >> 1), 8);
+            }
+            break;
+        }
+        case 8: {
+            uint8_t lp[16];
+            memcpy(lp, l, 8);
+            memset(lp + 8, l[7], 8);
+            __m128i vl = _mm_loadl_epi64((const __m128i *)lp);
+            __m128i vl1 = _mm_loadl_epi64((const __m128i *)(lp + 1));
+            __m128i vl2 = _mm_loadl_epi64((const __m128i *)(lp + 2));
+            __m128i ev = _mm_avg_epu8(vl, vl1);
+            __m128i od = h264_avg3_epi8_128(vl, vl1, vl2);
+            __m128i interleaved = _mm_unpacklo_epi8(ev, od);
+            uint8_t hu[24];
+            _mm_storeu_si128((__m128i *)hu, interleaved);
+            memset(hu + 14, l[7], 10);
+            for (int y = 0; y < 8; y++) memcpy(dst + y * stride, hu + 2 * y, 8);
+            break;
+        }
+        default: break;
+    }
+}
+
+H264_TARGET_AVX2 static void h264_pred_intra16x16_avx2(
+    uint8_t *dst, int64_t stride, int32_t mode,
+    const uint8_t *t, const uint8_t *l, uint8_t tl, int32_t avail_t, int32_t avail_l) {
+    switch (mode) {
+        case 0: {
+            __m128i row = _mm_loadu_si128((const __m128i *)t);
+            for (int y = 0; y < 16; y++) _mm_storeu_si128((__m128i *)(dst + y * stride), row);
+            break;
+        }
+        case 1: {
+            for (int y = 0; y < 16; y++) {
+                _mm_storeu_si128((__m128i *)(dst + y * stride), _mm_set1_epi8((char)l[y]));
+            }
+            break;
+        }
+        case 2: {
+            __m128i zero = _mm_setzero_si128();
+            int32_t sum = 0, cnt = 0;
+            if (avail_t) {
+                __m128i s = _mm_sad_epu8(_mm_loadu_si128((const __m128i *)t), zero);
+                sum += _mm_cvtsi128_si32(s) + _mm_extract_epi32(s, 2);
+                cnt += 16;
+            }
+            if (avail_l) {
+                __m128i s = _mm_sad_epu8(_mm_loadu_si128((const __m128i *)l), zero);
+                sum += _mm_cvtsi128_si32(s) + _mm_extract_epi32(s, 2);
+                cnt += 16;
+            }
+            uint8_t dc = cnt > 0 ? (uint8_t)((sum + (cnt >> 1)) / cnt) : 128;
+            __m128i row = _mm_set1_epi8((char)dc);
+            for (int y = 0; y < 16; y++) _mm_storeu_si128((__m128i *)(dst + y * stride), row);
+            break;
+        }
+        case 3: {
+            int32_t hv = h264_plane_grad_scalar(t, tl, 16);
+            int32_t vv = h264_plane_grad_scalar(l, tl, 16);
+            int32_t a = 16 * ((int32_t)l[15] + (int32_t)t[15]);
+            int32_t b = (5 * hv + 32) >> 6;
+            int32_t c = (5 * vv + 32) >> 6;
+            __m256i vdx = _mm256_setr_epi16(-7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8);
+            __m256i vb = _mm256_set1_epi16((int16_t)b);
+            __m256i base_row = _mm256_add_epi16(_mm256_set1_epi16((int16_t)(a + 16)), _mm256_mullo_epi16(vb, vdx));
+            __m256i vc = _mm256_set1_epi16((int16_t)c);
+            __m256i acc = _mm256_sub_epi16(base_row, _mm256_mullo_epi16(vc, _mm256_set1_epi16(7)));
+            for (int y = 0; y < 16; y++) {
+                __m128i row = h264_pack_i16_to_u8_avx2(_mm256_srai_epi16(acc, 5));
+                _mm_storeu_si128((__m128i *)(dst + y * stride), row);
+                acc = _mm256_add_epi16(acc, vc);
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
+H264_TARGET_AVX2 static void h264_pred_chroma8x8_avx2(
+    uint8_t *dst, int64_t stride, int32_t mode,
+    const uint8_t *t, const uint8_t *l, uint8_t tl, int32_t avail_t, int32_t avail_l) {
+    if (mode != 3) {
+        h264_pred_chroma8x8_scalar(dst, stride, mode, t, l, tl, avail_t, avail_l);
+        return;
+    }
+    int32_t hv = h264_plane_grad_scalar(t, tl, 8);
+    int32_t vv = h264_plane_grad_scalar(l, tl, 8);
+    int32_t a = 16 * ((int32_t)l[7] + (int32_t)t[7]);
+    int32_t b = (34 * hv + 32) >> 6;
+    int32_t c = (34 * vv + 32) >> 6;
+    __m256i vdx = _mm256_setr_epi16(-3, -2, -1, 0, 1, 2, 3, 4, -3, -2, -1, 0, 1, 2, 3, 4);
+    __m256i vdy = _mm256_setr_epi16(-3, -3, -3, -3, -3, -3, -3, -3, -2, -2, -2, -2, -2, -2, -2, -2);
+    __m256i vb = _mm256_set1_epi16((int16_t)b);
+    __m256i vc = _mm256_set1_epi16((int16_t)c);
+    __m256i vc2 = _mm256_slli_epi16(vc, 1);
+    __m256i acc = _mm256_add_epi16(
+        _mm256_add_epi16(_mm256_set1_epi16((int16_t)(a + 16)), _mm256_mullo_epi16(vb, vdx)),
+        _mm256_mullo_epi16(vc, vdy));
+    for (int y = 0; y < 8; y += 2) {
+        __m128i pair = h264_pack_i16_to_u8_avx2(_mm256_srai_epi16(acc, 5));
+        _mm_storel_epi64((__m128i *)(dst + y * stride), pair);
+        _mm_storel_epi64((__m128i *)(dst + (y + 1) * stride), _mm_unpackhi_epi64(pair, pair));
+        acc = _mm256_add_epi16(acc, vc2);
+    }
+}
+#endif
+
+int32_t ktv_h264_pred_intra4x4(
+    ktv_bytes_rw plane, int64_t off, int64_t stride,
+    int32_t mode, int32_t avail_t, int32_t avail_l, int32_t avail_tl, int32_t avail_tr) {
+    if (!plane.data || !ktv_plane_bounds_ok(plane.len, off, stride, 4, 4)) return 0;
+    if (!h264_intra_nxn_mode_ok(mode, avail_t, avail_l, avail_tl)) return 0;
+    uint8_t t[8], l[4], tl = 128;
+    int32_t diag = (avail_t && avail_l && avail_tl) ? 1 : 0;
+    h264_load_intra_neighbors(plane.data, plane.len, off, stride, 4, avail_t, avail_l, diag, avail_tr, t, l, &tl, 1);
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_pred_intra4x4_avx2(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
+        return 1;
+    }
+#endif
+    h264_pred_intra4x4_scalar(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
+    return 1;
+}
+
+int32_t ktv_h264_pred_intra8x8(
+    ktv_bytes_rw plane, int64_t off, int64_t stride,
+    int32_t mode, int32_t avail_t, int32_t avail_l, int32_t avail_tl, int32_t avail_tr) {
+    if (!plane.data || !ktv_plane_bounds_ok(plane.len, off, stride, 8, 8)) return 0;
+    if (!h264_intra_nxn_mode_ok(mode, avail_t, avail_l, avail_tl)) return 0;
+    uint8_t t[16], l[8], tl_raw = 128, tl = 128;
+    h264_load_intra_neighbors(plane.data, plane.len, off, stride, 8, avail_t, avail_l, avail_tl, avail_tr, t, l, &tl_raw, 1);
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_filter_intra8x8_ref_avx2(t, l, tl_raw, avail_t, avail_l, avail_tl, &tl);
+        h264_pred_intra8x8_avx2(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
+        return 1;
+    }
+#endif
+    uint8_t t0_raw = t[0], l0_raw = l[0];
+    if (avail_t) h264_filter_1d_ref_scalar(t, 16, tl_raw, avail_tl);
+    if (avail_l) h264_filter_1d_ref_scalar(l, 8, tl_raw, avail_tl);
+    tl = avail_tl ? h264_avg3_u8(avail_l ? l0_raw : tl_raw, tl_raw, avail_t ? t0_raw : tl_raw) : 128;
+    h264_pred_intra8x8_scalar(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
+    return 1;
+}
+
+int32_t ktv_h264_pred_intra16x16(
+    ktv_bytes_rw plane, int64_t off, int64_t stride,
+    int32_t mode, int32_t avail_t, int32_t avail_l, int32_t avail_tl) {
+    if (!plane.data || !ktv_plane_bounds_ok(plane.len, off, stride, 16, 16)) return 0;
+    if (mode == 0 && !avail_t) return 0;
+    if (mode == 1 && !avail_l) return 0;
+    if (mode == 3 && (!avail_t || !avail_l || !avail_tl)) return 0;
+    if (mode < 0 || mode > 3) return 0;
+    uint8_t t[16], l[16], tl = 128;
+    int32_t diag = (avail_t && avail_l && avail_tl) ? 1 : 0;
+    h264_load_intra_neighbors(plane.data, plane.len, off, stride, 16, avail_t, avail_l, diag, 0, t, l, &tl, 0);
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_pred_intra16x16_avx2(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
+        return 1;
+    }
+#endif
+    h264_pred_intra16x16_scalar(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
+    return 1;
+}
+
+int32_t ktv_h264_pred_chroma8x8(
+    ktv_bytes_rw plane, int64_t off, int64_t stride,
+    int32_t mode, int32_t avail_t, int32_t avail_l, int32_t avail_tl) {
+    if (!plane.data || !ktv_plane_bounds_ok(plane.len, off, stride, 8, 8)) return 0;
+    if (mode == 1 && !avail_l) return 0;
+    if (mode == 2 && !avail_t) return 0;
+    if (mode == 3 && (!avail_t || !avail_l || !avail_tl)) return 0;
+    if (mode < 0 || mode > 3) return 0;
+    uint8_t t[8], l[8], tl = 128;
+    int32_t diag = (avail_t && avail_l && avail_tl) ? 1 : 0;
+    h264_load_intra_neighbors(plane.data, plane.len, off, stride, 8, avail_t, avail_l, diag, 0, t, l, &tl, 0);
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        h264_pred_chroma8x8_avx2(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
+        return 1;
+    }
+#endif
+    h264_pred_chroma8x8_scalar(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
+    return 1;
 }

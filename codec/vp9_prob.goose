@@ -149,11 +149,11 @@ fn vp9_model_to_full_probs(model: const u8[:], model_off: i64, full: u8[:]) {
     for k in 8 { full[3 + k] = VP9_PARETO8_FULL[po + k]; }
 }
 
-fn vp9_coef_prob_off(tx: i64, pl: i64, rf: i64, band: i64, ctx: i64) -> i64 {
+checkfree inline fn vp9_coef_prob_off(tx: i64, pl: i64, rf: i64, band: i64, ctx: i64) -> i64 {
     return ((((tx * 2 + pl) * 2 + rf) * 6 + band) * 6 + ctx) * 3;
 }
 
-fn vp9_eob_count_off(tx: i64, pl: i64, rf: i64, band: i64, ctx: i64) -> i64 {
+checkfree inline fn vp9_eob_count_off(tx: i64, pl: i64, rf: i64, band: i64, ctx: i64) -> i64 {
     return (((tx * 2 + pl) * 2 + rf) * 6 + band) * 6 + ctx;
 }
 

@@ -20,6 +20,17 @@ extern fn ktv_vp9_mt_begin_frame(
     y_strides:   const i32[:],
     uv_strides:  const i32[:],
 ) = "ktv_vp9_mt_begin_frame";
+extern fn ktv_vp9_mt_begin_frame_u8(
+    id:          i64,
+    pool_y8:     u8[:],
+    pool_u8:     u8[:],
+    pool_v8:     u8[:],
+    y_slot_cap:  i64,
+    uv_slot_cap: i64,
+    cur_slot:    i64,
+    y_strides:   const i32[:],
+    uv_strides:  const i32[:],
+) = "ktv_vp9_mt_begin_frame_u8";
 extern fn ktv_vp9_mt_commit_tile_rect(
     id:         i64,
     plane:      i64,
@@ -29,6 +40,87 @@ extern fn ktv_vp9_mt_commit_tile_rect(
     w:          i64,
     h:          i64,
 ) = "ktv_vp9_mt_commit_tile_rect";
+extern fn ktv_vp9_mt_commit_tile_rect_u8(
+    id:         i64,
+    plane:      i64,
+    src:        const u8[:],
+    src_stride: i64,
+    x0:         i64,
+    w:          i64,
+    h:          i64,
+) = "ktv_vp9_mt_commit_tile_rect_u8";
+extern fn ktv_vp9_mt_setup_tile_bufs(
+    id:           i64,
+    full_coef:    const u8[:],
+    prev_seg:     const u8[:],
+    cur_seg:      u8[:],
+    pool_mv0:     u32[:],
+    pool_mv1:     u32[:],
+    pool_mv_ref:  u8[:],
+    mi_grid:      i32[:],
+    lf_masks_u16: u16[:],
+    mv_slot_cap:  i64,
+    mi_rows:      i64,
+    mi_cols:      i64,
+) = "ktv_vp9_mt_setup_tile_bufs";
+extern fn ktv_vp9_mt_pull_full_coef(id: i64, dst: u8[:]) = "ktv_vp9_mt_pull_full_coef";
+extern fn ktv_vp9_mt_init_tile_cols(
+    id:          i64,
+    mi_grid:     i32[:],
+    cur_seg:     u8[:],
+    prev_seg:    u8[:],
+    c0:          i64,
+    tw:          i64,
+    mi_rows:     i64,
+    mi_cols:     i64,
+    do_seg:      i32,
+    do_prev_seg: i32,
+) = "ktv_vp9_mt_init_tile_cols";
+extern fn ktv_vp9_mt_commit_seg_u8(
+    id:          i64,
+    src_cur_seg: const u8[:],
+    c0:          i64,
+    tw:          i64,
+    mi_rows:     i64,
+    mi_cols:     i64,
+) = "ktv_vp9_mt_commit_seg_u8";
+extern fn ktv_vp9_mt_pull_mv_cols(
+    id:      i64,
+    dst_mv0: u32[:],
+    dst_mv1: u32[:],
+    dst_ref: u8[:],
+    prev_s:  i64,
+    c0:      i64,
+    tw:      i64,
+    mi_rows: i64,
+    mi_cols: i64,
+) = "ktv_vp9_mt_pull_mv_cols";
+extern fn ktv_vp9_mt_commit_mv_cols(
+    id:      i64,
+    src_mv0: const u32[:],
+    src_mv1: const u32[:],
+    src_ref: const u8[:],
+    c0:      i64,
+    tw:      i64,
+    mi_rows: i64,
+    mi_cols: i64,
+) = "ktv_vp9_mt_commit_mv_cols";
+extern fn ktv_vp9_mt_commit_mi_grid(
+    id:       i64,
+    src_grid: const i32[:],
+    c0:       i64,
+    tw:       i64,
+    mi_rows:  i64,
+    mi_cols:  i64,
+) = "ktv_vp9_mt_commit_mi_grid";
+extern fn ktv_vp9_mt_commit_lf_masks(
+    id:            i64,
+    sb_c0:         i64,
+    sb_c1:         i64,
+    sb_rows:       i64,
+    sb_cols:       i64,
+    src_masks_u16: const u16[:],
+) = "ktv_vp9_mt_commit_lf_masks";
 extern fn ktv_vp9_mt_lf_setup(
     id:        i64,
     sb_rows:   i64,
@@ -70,33 +162,19 @@ struct Vp9MtJob {
     fc:           kometa_video::Vp9FrameContext = kometa_video::Vp9FrameContext {},
     lfi:          kometa_video::Vp9LfInfo       = kometa_video::Vp9LfInfo {},
     slots:        kometa_video::Vp9SlotMeta[10] = [kometa_video::Vp9SlotMeta {}; 10],
-    full_coef:    u8[]                          = [],
     tile_bytes:   u8[]                          = [],
-    prev_seg:     u8[]                          = [],
-    prev_mvs:     kometa_video::Vp9MvRef[]      = [],
 }
 
 struct Vp9MtResult {
-    seq_gen:      i64                          = 0,
-    is_lf:        bool                         = false,
-    tc:           i32                          = 0,
-    ok:           bool                         = false,
-    col_start:    i32                          = 0,
-    col_end:      i32                          = 0,
-    mi_cols:      i32                          = 0,
-    mi_rows:      i32                          = 0,
-    mi_indices:   i32[]                        = [],
-    mi_entries:   kometa_video::Vp9ModeInfo[]  = [],
-    mi_grid_cols: i32[]                        = [],
-    cur_seg_cols: u8[]                         = [],
-    cur_mv_cols:  kometa_video::Vp9MvRef[]     = [],
-    has_counts:   bool                         = false,
-    has_mi:       bool                         = true,
-    has_lf_masks: bool                         = false,
-    sb_c0:        i64                          = 0,
-    sb_c1:        i64                          = 0,
-    lf_masks_u16: u16[]                        = [],
-    counts:       kometa_video::Vp9FrameCounts = kometa_video::Vp9FrameCounts {},
+    seq_gen:    i64                          = 0,
+    is_lf:      bool                         = false,
+    tc:         i32                          = 0,
+    ok:         bool                         = false,
+    mi_indices: i32[]                        = [],
+    mi_entries: kometa_video::Vp9ModeInfo[]  = [],
+    has_counts: bool                         = false,
+    has_mi:     bool                         = false,
+    counts:     kometa_video::Vp9FrameCounts = kometa_video::Vp9FrameCounts {},
 }
 
 fn vp9_mt_add_i32_arr(dst: i32[:], src: const i32[:]) {
@@ -132,17 +210,21 @@ fn vp9_mt_merge_counts(dst: kometa_video::Vp9FrameCounts&, src: const kometa_vid
 }
 
 fn vp9_mt_init_col_rows(lw: kometa_video::Vp9TileWork&, job: const Vp9MtJob&, c0: i64, tw: i64) {
-    let has_ps = job.prev_seg.len >= job.hdr.mi_rows * tw;
-    let has_pm = job.prev_mvs.len >= job.hdr.mi_rows * tw;
-    for r in 0..job.hdr.mi_rows {
-        let ro = r * job.hdr.mi_cols + c0;
-        let lo = r * tw;
-        kometa_video::ktv_vp9_fill_i32(lw.mi_grid[ro..ro + tw], -1);
-        kometa_video::simd_zero_u8(lw.cur_seg[ro..ro + tw]);
-        if has_ps { kometa_video::simd_copy_u8(lw.prev_seg[ro..ro + tw], job.prev_seg[lo..lo + tw]); }
-        if has_pm {
-            for dx in tw { lw.pool_mv[job.mv_slot_cap + ro + dx] = job.prev_mvs[lo + dx]; }
-        }
+    let do_seg:      i32 = if job.hdr.seg.enabled { 1 } else { 0 };
+    let do_prev_seg: i32 = if job.hdr.seg.enabled && job.hdr.seg.temporal_update { 1 } else { 0 };
+    ktv_vp9_mt_init_tile_cols(
+        job.mt_ctx_id, lw.mi_grid[..], lw.cur_seg[..], lw.prev_seg[..],
+        c0, tw, job.hdr.mi_rows, job.hdr.mi_cols, do_seg, do_prev_seg,
+    );
+    let ps = job.prev_s;
+    let has_prev_mv = job.hdr.use_prev_frame_mvs && ps >= 0 && ps < kometa_video::VP9_POOL_SLOTS &&
+        ps != job.cur_s && job.slots[ps].valid &&
+        job.slots[ps].mi_rows == job.hdr.mi_rows && job.slots[ps].mi_cols == job.hdr.mi_cols;
+    if has_prev_mv {
+        ktv_vp9_mt_pull_mv_cols(
+            job.mt_ctx_id, lw.pool_mv0[..], lw.pool_mv1[..], lw.pool_mv_ref[..],
+            ps, c0, tw, job.hdr.mi_rows, job.hdr.mi_cols,
+        );
     }
 }
 
@@ -166,32 +248,45 @@ fn vp9_mt_worker_init_grid(lw: kometa_video::Vp9TileWork&, job: const Vp9MtJob&)
     vp9_mt_init_col_rows(lw, job, c0, tw);
 }
 
+fn vp9_mt_worker_alloc_planes(lw: kometa_video::Vp9TileWork&, bd: i32, y_cap: i64, uv_cap: i64) {
+    if bd == 8 {
+        lw.y8_slot_cap = y_cap;
+        lw.uv8_slot_cap = uv_cap;
+        if lw.pool_y8.len < y_cap { lw.pool_y8.resize(y_cap, 0); }
+        if lw.pool_u8.len < uv_cap { lw.pool_u8.resize(uv_cap, 0); }
+        if lw.pool_v8.len < uv_cap { lw.pool_v8.resize(uv_cap, 0); }
+        return;
+    }
+    lw.y_slot_cap = y_cap;
+    lw.uv_slot_cap = uv_cap;
+    if lw.pool_y.len < y_cap { lw.pool_y.resize(y_cap, 0); }
+    if lw.pool_u.len < uv_cap { lw.pool_u.resize(uv_cap, 0); }
+    if lw.pool_v.len < uv_cap { lw.pool_v.resize(uv_cap, 0); }
+}
+
 fn vp9_mt_worker_setup(lw: kometa_video::Vp9TileWork&, job: const Vp9MtJob&) {
     lw.mt_ctx_id = job.mt_ctx_id;
-    lw.y_slot_cap = job.y_slot_cap;
-    lw.uv_slot_cap = job.uv_slot_cap;
     lw.mv_slot_cap = job.mv_slot_cap;
     lw.slots = job.slots;
-    if lw.pool_y.len < job.y_slot_cap { lw.pool_y.resize(job.y_slot_cap, 0); }
-    if lw.pool_u.len < job.uv_slot_cap { lw.pool_u.resize(job.uv_slot_cap, 0); }
-    if lw.pool_v.len < job.uv_slot_cap { lw.pool_v.resize(job.uv_slot_cap, 0); }
+    vp9_mt_worker_alloc_planes(lw, job.hdr.bit_depth, job.y_slot_cap, job.uv_slot_cap);
     let need_mv = job.mv_slot_cap * 2;
-    if lw.pool_mv.len < need_mv { lw.pool_mv.resize(need_mv, kometa_video::Vp9MvRef {}); }
-    let fc_len = min(6336, job.full_coef.len);
-    kometa_video::simd_copy_u8(lw.full_coef[0..fc_len], job.full_coef[0..fc_len]);
+    if lw.pool_mv0.len < need_mv { lw.pool_mv0.resize(need_mv, 0); }
+    if lw.pool_mv1.len < need_mv { lw.pool_mv1.resize(need_mv, 0); }
+    if lw.pool_mv_ref.len < need_mv { lw.pool_mv_ref.resize(need_mv, 0); }
+    ktv_vp9_mt_pull_full_coef(job.mt_ctx_id, lw.full_coef[..]);
     vp9_mt_worker_init_grid(lw, job);
 }
 
 fn vp9_mt_build_tile_lf_masks(
-    lw:      const kometa_video::Vp9TileWork&,
-    job:     const Vp9MtJob&,
-    sb_c0:   i64,
-    sb_c1:   i64,
-    out_u16: u16[>..]&,
+    lw:    kometa_video::Vp9TileWork&,
+    job:   const Vp9MtJob&,
+    sb_c0: i64,
+    sb_c1: i64,
 ) {
     let sb_rows: i64 = (job.hdr.mi_rows + 7) / 8;
     let sb_tw:   i64 = sb_c1 - sb_c0;
-    out_u16.resize(sb_rows * sb_tw * 72, 0);
+    let need_u16 = sb_rows * sb_tw * 72;
+    if lw.lf_masks_u16.len < need_u16 { lw.lf_masks_u16.resize(need_u16, 0); }
     var lfm = kometa_video::Vp9LfMask { .. };
     for r in 0..sb_rows {
         let mi_row = r * 8;
@@ -199,28 +294,24 @@ fn vp9_mt_build_tile_lf_masks(
             let mi_col = (sb_c0 + sc) * 8;
             kometa_video::vp9_setup_mask_sb(job.hdr, job.lfi, lw.mi_grid[..], job.hdr.mi_cols, lw.mi_pool[..], mi_row, mi_col, lfm);
             kometa_video::vp9_adjust_mask(job.hdr, mi_row, mi_col, lfm);
-            vp9_mt_pack_lf_mask(out_u16[..], (r * sb_tw + sc) * 18, lfm);
+            vp9_mt_pack_lf_mask(lw.lf_masks_u16[..], (r * sb_tw + sc) * 18, lfm);
         }
     }
 }
 
 fn vp9_mt_pack_mi_entries(
-    lw:        const kometa_video::Vp9TileWork&,
-    mi_rows:   i32,
-    mi_cols:   i32,
-    c0:        i64,
-    tw:        i64,
-    grid_cols: i32[>..]&,
-    mi_idx:    i32[>..]&,
-    mi_ent:    kometa_video::Vp9ModeInfo[>..]&,
+    lw:      const kometa_video::Vp9TileWork&,
+    mi_rows: i32,
+    mi_cols: i32,
+    c0:      i64,
+    tw:      i64,
+    mi_idx:  i32[>..]&,
+    mi_ent:  kometa_video::Vp9ModeInfo[>..]&,
 ) {
-    grid_cols.resize(mi_rows * tw, -1);
     for r in 0..mi_rows {
         let ro = r * mi_cols + c0;
-        let lo = r * tw;
         for dx in tw {
             let gidx = lw.mi_grid[ro + dx];
-            grid_cols[lo + dx] = gidx;
             if gidx == ((ro + dx) as! i32) {
                 mi_idx.push(gidx);
                 mi_ent.push(lw.mi_pool[gidx]);
@@ -229,42 +320,8 @@ fn vp9_mt_pack_mi_entries(
     }
 }
 
-fn vp9_mt_pack_mi_cols(
-    lw:        const kometa_video::Vp9TileWork&,
-    job:       const Vp9MtJob&,
-    c0:        i64,
-    tw:        i64,
-    skip_mi:   bool,
-    grid_cols: i32[>..]&,
-    seg_cols:  u8[>..]&,
-    mv_cols:   kometa_video::Vp9MvRef[>..]&,
-    mi_idx:    i32[>..]&,
-    mi_ent:    kometa_video::Vp9ModeInfo[>..]&,
-) {
-    let n_tile_mi: i64 = job.hdr.mi_rows * tw;
-    if job.hdr.seg.enabled {
-        seg_cols.resize(n_tile_mi, 0);
-        for r in 0..job.hdr.mi_rows {
-            let ro = r * job.hdr.mi_cols + c0;
-            let lo = r * tw;
-            kometa_video::simd_copy_u8(seg_cols[lo..lo + tw], lw.cur_seg[ro..ro + tw]);
-        }
-    }
-    if !kometa_video::vp9_is_intra_only(job.hdr) {
-        mv_cols.resize(n_tile_mi, kometa_video::Vp9MvRef {});
-        for r in 0..job.hdr.mi_rows {
-            let ro = r * job.hdr.mi_cols + c0;
-            let lo = r * tw;
-            for dx in tw { mv_cols[lo + dx] = lw.pool_mv[ro + dx]; }
-        }
-    }
-    if !skip_mi {
-        vp9_mt_pack_mi_entries(lw, job.hdr.mi_rows, job.hdr.mi_cols, c0, tw, grid_cols, mi_idx, mi_ent);
-    }
-}
-
 fn vp9_mt_commit_and_pack(
-    lw:     const kometa_video::Vp9TileWork&,
+    lw:     kometa_video::Vp9TileWork&,
     job:    const Vp9MtJob&,
     counts: const kometa_video::Vp9FrameCounts&,
     ok:     bool,
@@ -272,54 +329,58 @@ fn vp9_mt_commit_and_pack(
     let c0 = kometa_video::vp9_tile_offset(job.tc, job.hdr.mi_cols, job.hdr.log2_tile_cols);
     let c1 = kometa_video::vp9_tile_offset(job.tc + 1, job.hdr.mi_cols, job.hdr.log2_tile_cols);
     if !ok {
-        return Vp9MtResult { seq_gen: job.seq_gen, tc: job.tc, ok: false, col_start: c0, col_end: c1 };
+        return Vp9MtResult { seq_gen: job.seq_gen, tc: job.tc, ok: false };
     }
     let m = job.slots[job.cur_s];
-    let x0: i64 = c0 * 8;
-    let pw: i64 = (c1 - c0) * 8;
-    let ph: i64 = job.hdr.mi_rows * 8;
-    ktv_vp9_mt_commit_tile_rect(job.mt_ctx_id, 0, lw.pool_y[..], m.y_stride, x0, pw, ph);
-    let cx0 = x0 >> m.ssx;
-    let cpw = pw >> m.ssx;
-    let cph = ph >> m.ssy;
-    ktv_vp9_mt_commit_tile_rect(job.mt_ctx_id, 1, lw.pool_u[..], m.uv_stride, cx0, cpw, cph);
-    ktv_vp9_mt_commit_tile_rect(job.mt_ctx_id, 2, lw.pool_v[..], m.uv_stride, cx0, cpw, cph);
+    let x0:  i64 = c0 * 8;
+    let pw:  i64 = (c1 - c0) * 8;
+    let ph:  i64 = job.hdr.mi_rows * 8;
+    let cx0: i64 = x0 >> m.ssx;
+    let cpw: i64 = pw >> m.ssx;
+    let cph: i64 = ph >> m.ssy;
+    if job.hdr.bit_depth == 8 {
+        ktv_vp9_mt_commit_tile_rect_u8(job.mt_ctx_id, 0, lw.pool_y8[..], m.y_stride, x0, pw, ph);
+        ktv_vp9_mt_commit_tile_rect_u8(job.mt_ctx_id, 1, lw.pool_u8[..], m.uv_stride, cx0, cpw, cph);
+        ktv_vp9_mt_commit_tile_rect_u8(job.mt_ctx_id, 2, lw.pool_v8[..], m.uv_stride, cx0, cpw, cph);
+    } else {
+        ktv_vp9_mt_commit_tile_rect(job.mt_ctx_id, 0, lw.pool_y[..], m.y_stride, x0, pw, ph);
+        ktv_vp9_mt_commit_tile_rect(job.mt_ctx_id, 1, lw.pool_u[..], m.uv_stride, cx0, cpw, cph);
+        ktv_vp9_mt_commit_tile_rect(job.mt_ctx_id, 2, lw.pool_v[..], m.uv_stride, cx0, cpw, cph);
+    }
 
     let tw: i64 = c1 - c0;
+    if job.hdr.seg.enabled {
+        ktv_vp9_mt_commit_seg_u8(job.mt_ctx_id, lw.cur_seg[..], c0, tw, job.hdr.mi_rows, job.hdr.mi_cols);
+    }
+    if !kometa_video::vp9_is_intra_only(job.hdr) {
+        ktv_vp9_mt_commit_mv_cols(job.mt_ctx_id, lw.pool_mv0[..], lw.pool_mv1[..], lw.pool_mv_ref[..], c0, tw, job.hdr.mi_rows, job.hdr.mi_cols);
+    }
+
     let can_lf = job.hdr.mi_rows > 8 && job.hdr.subsampling_x == job.hdr.subsampling_y;
     let do_lf_m = can_lf && job.hdr.lf.filter_level > 0;
-    let sb_c0: i64 = (c0 as! i64) / 8;
-    let sb_c1: i64 = ((c1 as! i64) + 7) / 8;
-    var grid_cols: i32[>..]                       = [];
-    var seg_cols:  u8[>..]                        = [];
-    var mv_cols:   kometa_video::Vp9MvRef[>..]    = [];
-    var mi_idx:    i32[>..]                       = [];
-    var mi_ent:    kometa_video::Vp9ModeInfo[>..] = [];
-    var lf_u16:    u16[>..]                       = [];
-    vp9_mt_pack_mi_cols(lw, job, c0, tw, can_lf, grid_cols, seg_cols, mv_cols, mi_idx, mi_ent);
-    if do_lf_m { vp9_mt_build_tile_lf_masks(lw, job, sb_c0, sb_c1, lf_u16); }
-    let lf_arr: u16[] = lf_u16[..];
+    var mi_idx: i32[>..]                       = [];
+    var mi_ent: kometa_video::Vp9ModeInfo[>..] = [];
+    if !can_lf {
+        ktv_vp9_mt_commit_mi_grid(job.mt_ctx_id, lw.mi_grid[..], c0, tw, job.hdr.mi_rows, job.hdr.mi_cols);
+        vp9_mt_pack_mi_entries(lw, job.hdr.mi_rows, job.hdr.mi_cols, c0, tw, mi_idx, mi_ent);
+    } else if do_lf_m {
+        let sb_rows: i64 = (job.hdr.mi_rows + 7) / 8;
+        let sb_cols: i64 = (job.hdr.mi_cols + 7) / 8;
+        let sb_c0:   i64 = (c0 as! i64) / 8;
+        let sb_c1:   i64 = ((c1 as! i64) + 7) / 8;
+        vp9_mt_build_tile_lf_masks(lw, job, sb_c0, sb_c1);
+        ktv_vp9_mt_commit_lf_masks(job.mt_ctx_id, sb_c0, sb_c1, sb_rows, sb_cols, lw.lf_masks_u16[..]);
+    }
     return Vp9MtResult {
-        seq_gen:      job.seq_gen,
-        is_lf:        false,
-        tc:           job.tc,
-        ok:           true,
-        col_start:    c0,
-        col_end:      c1,
-        mi_cols:      job.hdr.mi_cols,
-        mi_rows:      job.hdr.mi_rows,
-        mi_indices:   copy(mi_idx),
-        mi_entries:   copy(mi_ent),
-        mi_grid_cols: copy(grid_cols),
-        cur_seg_cols: copy(seg_cols),
-        cur_mv_cols:  copy(mv_cols),
-        has_counts:   !job.hdr.frame_parallel_decoding,
-        has_mi:       !can_lf,
-        has_lf_masks: do_lf_m,
-        sb_c0:        sb_c0,
-        sb_c1:        sb_c1,
-        lf_masks_u16: copy(lf_arr),
-        counts:       counts,
+        seq_gen:    job.seq_gen,
+        is_lf:      false,
+        tc:         job.tc,
+        ok:         true,
+        mi_indices: copy(mi_idx),
+        mi_entries: copy(mi_ent),
+        has_counts: !job.hdr.frame_parallel_decoding,
+        has_mi:     !can_lf,
+        counts:     counts,
     };
 }
 
@@ -344,100 +405,33 @@ thread_fn vp9_mt_worker() {
     }
 }
 
-fn vp9_mt_pack_tile_prev(
-    work:    const kometa_video::Vp9TileWork&,
-    hdr:     const kometa_video::Vp9FrameHeader&,
-    cur_s:   i64,
-    prev_s:  i64,
-    tc:      i32,
-    out_seg: u8[>..]&,
-    out_mvs: kometa_video::Vp9MvRef[>..]&,
-) {
-    out_seg.clear();
-    out_mvs.clear();
-    let c0 = kometa_video::vp9_tile_offset(tc, hdr.mi_cols, hdr.log2_tile_cols);
-    let c1 = kometa_video::vp9_tile_offset(tc + 1, hdr.mi_cols, hdr.log2_tile_cols);
-    let tw: i64 = c1 - c0;
-    let n:  i64 = hdr.mi_rows * tw;
-    if hdr.seg.enabled && hdr.seg.temporal_update && work.prev_seg.len >= hdr.mi_rows * hdr.mi_cols {
-        out_seg.resize(n, 0);
-        for r in 0..hdr.mi_rows {
-            let ro = r * hdr.mi_cols + c0;
-            let lo = r * tw;
-            out_seg[lo..lo + tw].move_from(work.prev_seg[ro..ro + tw]);
-        }
-    }
-    let pmvo, pmvl = kometa_video::vp9_prev_mv_span(work, cur_s, prev_s);
-    if hdr.use_prev_frame_mvs && pmvl >= hdr.mi_rows * hdr.mi_cols {
-        out_mvs.resize(n, kometa_video::Vp9MvRef {});
-        for r in 0..hdr.mi_rows {
-            let ro = pmvo + r * hdr.mi_cols + c0;
-            let lo = r * tw;
-            for dx in tw { out_mvs[lo + dx] = work.pool_mv[ro + dx]; }
-        }
-    }
-}
-
-fn vp9_mt_merge_lf_masks(pool: Vp9MtPool&, res: const Vp9MtResult&) {
-    if !res.has_lf_masks { return; }
-    let sb_rows: i64 = (res.mi_rows + 7) / 8;
-    let sb_cols: i64 = (res.mi_cols + 7) / 8;
-    let sb_tw:   i64 = res.sb_c1 - res.sb_c0;
-    let row_u16 = sb_tw * 72;
-    for r in 0..sb_rows {
-        let s0 = r * row_u16;
-        let d0 = (r * sb_cols + res.sb_c0) * 72;
-        kometa_video::simd_copy_u16(pool.lf_masks_u16[d0..d0 + row_u16], res.lf_masks_u16[s0..s0 + row_u16]);
-    }
-}
-
-fn vp9_mt_merge_cols(
-    work:  kometa_video::Vp9TileWork&,
-    cur_s: i64,
-    res:   const Vp9MtResult&,
-    tw:    i64,
-) {
-    let cmvo = cur_s * work.mv_slot_cap;
-    let has_seg = res.cur_seg_cols.len >= res.mi_rows * tw;
-    let has_mv = res.cur_mv_cols.len >= res.mi_rows * tw;
-    for r in 0..res.mi_rows {
-        let ro = r * res.mi_cols + res.col_start;
-        let lo = r * tw;
-        if has_seg { kometa_video::simd_copy_u8(work.cur_seg[ro..ro + tw], res.cur_seg_cols[lo..lo + tw]); }
-        if has_mv {
-            for dx in tw { work.pool_mv[cmvo + ro + dx] = res.cur_mv_cols[lo + dx]; }
-        }
-        if res.has_mi {
-            for dx in tw { work.mi_grid[ro + dx] = res.mi_grid_cols[lo + dx]; }
-        }
-    }
-}
-
 fn vp9_mt_merge_tile_result(
-    pool:   Vp9MtPool&,
     work:   kometa_video::Vp9TileWork&,
     counts: kometa_video::Vp9FrameCounts&,
-    cur_s:  i64,
     res:    const Vp9MtResult&,
 ) {
-    let tw: i64 = res.col_end - res.col_start;
-    vp9_mt_merge_cols(work, cur_s, res, tw);
     if res.has_mi {
         for i in 0..res.mi_indices.len {
             let idx = res.mi_indices[i];
             work.mi_pool[idx] = res.mi_entries[i];
         }
     }
-    vp9_mt_merge_lf_masks(pool, res);
     if res.has_counts { vp9_mt_merge_counts(counts, res.counts); }
 }
 
-fn vp9_mt_register_frame(pool: const Vp9MtPool&, work: kometa_video::Vp9TileWork&, cur_s: i64) {
+fn vp9_mt_register_frame(pool: const Vp9MtPool&, work: kometa_video::Vp9TileWork&, cur_s: i64, bd: i32) {
     var ys:  i32[10] = [0; 10];
     var uvs: i32[10] = [0; 10];
     for s in 10 {
         ys[s] = work.slots[s].y_stride as! i32;
         uvs[s] = work.slots[s].uv_stride as! i32;
+    }
+    if bd == 8 {
+        ktv_vp9_mt_begin_frame_u8(
+            pool.mt_ctx_id, work.pool_y8[..], work.pool_u8[..], work.pool_v8[..],
+            work.y8_slot_cap, work.uv8_slot_cap, cur_s, ys[..], uvs[..],
+        );
+        return;
     }
     ktv_vp9_mt_begin_frame(
         pool.mt_ctx_id, work.pool_y[..], work.pool_u[..], work.pool_v[..],
@@ -455,7 +449,8 @@ fn vp9_mt_refs_match_size(
         if slot_idx < 0 || slot_idx >= kometa_video::VP9_POOL_SLOTS || !work.slots[slot_idx].valid {
             continue;
         }
-        if work.slots[slot_idx].width != hdr.width || work.slots[slot_idx].height != hdr.height {
+        if work.slots[slot_idx].width != hdr.width || work.slots[slot_idx].height != hdr.height ||
+           work.slots[slot_idx].bit_depth != hdr.bit_depth {
             return false;
         }
     }
@@ -474,6 +469,40 @@ fn vp9_mt_can_parallel_tiles(
     return vp9_mt_refs_match_size(work, hdr);
 }
 
+fn vp9_mt_prepare_frame_bufs(
+    pool:   Vp9MtPool&,
+    work:   kometa_video::Vp9TileWork&,
+    hdr:    const kometa_video::Vp9FrameHeader&,
+    fc:     const kometa_video::Vp9FrameContext&,
+    cur_s:  i64,
+    can_lf: bool,
+) {
+    let n_mi: i64 = hdr.mi_rows * hdr.mi_cols;
+    if work.cur_seg.len != n_mi { work.cur_seg.resize(n_mi, 0); }
+    if work.prev_seg.len != n_mi { work.prev_seg.resize(n_mi, 0); }
+    if !can_lf {
+        if work.mi_pool.len != n_mi {
+            work.mi_pool.clear();
+            for _ in n_mi { work.mi_pool.push(kometa_video::Vp9ModeInfo { .. }); }
+        }
+        if work.mi_grid.len != n_mi { work.mi_grid.resize(n_mi, -1); }
+    }
+    kometa_video::vp9_build_full_coef_probs(fc, work.full_coef[..]);
+    if hdr.lf.filter_level > 0 && can_lf {
+        let sb_rows:  i64 = (hdr.mi_rows + 7) / 8;
+        let sb_cols:  i64 = (hdr.mi_cols + 7) / 8;
+        let need_u16: i64 = sb_rows * sb_cols * 72;
+        if pool.lf_masks_u16.len < need_u16 { pool.lf_masks_u16.resize(need_u16, 0); }
+    }
+    vp9_mt_register_frame(pool, work, cur_s, hdr.bit_depth);
+    ktv_vp9_mt_setup_tile_bufs(
+        pool.mt_ctx_id, work.full_coef[..], work.prev_seg[..], work.cur_seg[..],
+        work.pool_mv0[..], work.pool_mv1[..], work.pool_mv_ref[..],
+        work.mi_grid[..], pool.lf_masks_u16[..],
+        work.mv_slot_cap, hdr.mi_rows, hdr.mi_cols,
+    );
+}
+
 fn vp9_mt_decode_tiles(
     pool:     Vp9MtPool&,
     work:     kometa_video::Vp9TileWork&,
@@ -490,33 +519,22 @@ fn vp9_mt_decode_tiles(
     if !vp9_mt_can_parallel_tiles(pool, work, hdr, tile_rows, tile_cols) {
         return kometa_video::vp9_decode_tiles(work, cur_s, prev_s, hdr, fc, counts, tile_src);
     }
-    let aligned_cols = kometa_video::vp9_prepare_tile_work(work, hdr);
-    kometa_video::vp9_build_full_coef_probs(fc, work.full_coef[..]);
     var starts: i64[64] = [0; 64];
     var ends:   i64[64] = [0; 64];
     if !kometa_video::vp9_parse_tile_spans(tile_src, tile_rows, tile_cols, starts[..], ends[..]) {
         return false;
     }
 
-    if hdr.lf.filter_level > 0 && hdr.mi_rows > 8 && hdr.subsampling_x == hdr.subsampling_y {
-        let sb_rows:  i64 = (hdr.mi_rows + 7) / 8;
-        let sb_cols:  i64 = (hdr.mi_cols + 7) / 8;
-        let need_u16: i64 = sb_rows * sb_cols * 72;
-        if pool.lf_masks_u16.len < need_u16 { pool.lf_masks_u16.resize(need_u16, 0); }
-    }
-
-    vp9_mt_register_frame(pool, work, cur_s);
+    let aligned_cols: i64 = (hdr.mi_cols + 7) & ~7;
+    let can_lf = hdr.mi_rows > 8 && hdr.subsampling_x == hdr.subsampling_y;
+    vp9_mt_prepare_frame_bufs(pool, work, hdr, fc, cur_s, can_lf);
     pool.seq_gen += 1;
     let gen = pool.seq_gen;
-    let fc_arr: u8[] = work.full_coef[..];
-    var pseg: u8[>..]                     = [];
-    var pmvs: kometa_video::Vp9MvRef[>..] = [];
+    let y_cap = if hdr.bit_depth == 8 { work.y8_slot_cap } else { work.y_slot_cap };
+    let uv_cap = if hdr.bit_depth == 8 { work.uv8_slot_cap } else { work.uv_slot_cap };
 
     for tc in tile_cols {
-        vp9_mt_pack_tile_prev(work, hdr, cur_s, prev_s, tc, pseg, pmvs);
-        let tbytes: u8[]                     = tile_src[starts[tc]..ends[tc]];
-        let ps_arr: u8[]                     = pseg[..];
-        let pm_arr: kometa_video::Vp9MvRef[] = pmvs[..];
+        let tbytes: u8[] = tile_src[starts[tc]..ends[tc]];
         let _ = qput(Vp9MtJob {
             seq_gen:      gen,
             mt_ctx_id:    pool.mt_ctx_id,
@@ -524,18 +542,15 @@ fn vp9_mt_decode_tiles(
             tc:           tc,
             cur_s:        cur_s,
             prev_s:       prev_s,
-            y_slot_cap:   work.y_slot_cap,
-            uv_slot_cap:  work.uv_slot_cap,
+            y_slot_cap:   y_cap,
+            uv_slot_cap:  uv_cap,
             mv_slot_cap:  work.mv_slot_cap,
             aligned_cols: aligned_cols,
             hdr:          hdr,
             fc:           fc,
             lfi:          lfi,
             slots:        work.slots,
-            full_coef:    copy(fc_arr),
             tile_bytes:   copy(tbytes),
-            prev_seg:     copy(ps_arr),
-            prev_mvs:     copy(pm_arr),
         });
     }
 
@@ -543,7 +558,7 @@ fn vp9_mt_decode_tiles(
     for _ in tile_cols {
         let res = qget<Vp9MtResult>();
         if res.seq_gen == gen && !res.is_lf && res.ok {
-            vp9_mt_merge_tile_result(pool, work, counts, cur_s, res);
+            vp9_mt_merge_tile_result(work, counts, res);
         } else {
             all_ok = false;
         }
@@ -595,7 +610,7 @@ fn vp9_mt_loopfilter_slot(
 
     if !masks_ready { vp9_mt_build_frame_lf_masks(pool, dec, work, sb_rows, sb_cols); }
 
-    vp9_mt_register_frame(pool, work, cur_s);
+    vp9_mt_register_frame(pool, work, cur_s, dec.hdr.bit_depth);
     ktv_vp9_mt_lf_setup(
         pool.mt_ctx_id, sb_rows, sb_cols, dec.hdr.mi_rows,
         dec.hdr.subsampling_x, dec.hdr.subsampling_y, dec.hdr.bit_depth,

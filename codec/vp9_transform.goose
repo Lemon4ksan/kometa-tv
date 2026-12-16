@@ -16,30 +16,49 @@ extern fn ktv_vp9_inv_txfm_add_u16(
     bd:       i32,
 ) = "ktv_vp9_inv_txfm_add_u16";
 
+extern fn ktv_vp9_inv_txfm_add_u8(
+    plane:    u8[:],
+    off:      i64,
+    stride:   i64,
+    inp:      const i32[:],
+    tx_size:  i32,
+    tx_type:  i32,
+    lossless: i32,
+    eob:      i32,
+) = "ktv_vp9_inv_txfm_add_u8";
+
 const VP9_SINPI_1_9: i64 = 5283;
 const VP9_SINPI_2_9: i64 = 9929;
 const VP9_SINPI_3_9: i64 = 13377;
 const VP9_SINPI_4_9: i64 = 15212;
 
-fn vp9_tx_clamp(v: i32, bd: i32) -> i32 {
+inline fn vp9_tx_clamp(v: i32, bd: i32) -> i32 {
     if bd <= 8 { return (v << 16) >> 16; }
     let lim: i32 = 1 << (bd + 7);
     return iclip(v, -lim, lim - 1);
 }
 
-fn vp9_round_pow2(v: i32, bits: i32) -> i32 {
+inline fn vp9_round_pow2(v: i32, bits: i32) -> i32 {
     return (v + (1 << (bits - 1))) >> bits;
 }
 
-fn vp9_dct_const_round(v: i64, bd: i32) -> i32 {
+inline fn vp9_dct_const_round(v: i64, bd: i32) -> i32 {
     let shifted: i32 = ((v + 8192) >> 14) as! i32;
     return vp9_tx_clamp(shifted, bd);
 }
 
-fn vp9_clip_pixel_add(pred: u16, trans: i32, bd: i32) -> u16 {
+inline fn vp9_clip_pixel_add(pred: u16, trans: i32, bd: i32) -> u16 {
     let pred_i: i32 = pred;
     let max_v:  i32 = (1 << bd) - 1;
     return iclip(pred_i + vp9_tx_clamp(trans, bd), 0, max_v) as! u16;
+}
+
+inline fn vp9_clip_pixel_add_u8(pred: u8, trans: i32) -> u8 {
+    let pred_i: i32 = pred;
+    let v = pred_i + ((trans << 16) >> 16);
+    if v < 0 { return 0; }
+    if v > 255 { return 255; }
+    return v as! u8;
 }
 
 fn vp9_dct_rot(a: i32, b: i32, ca_idx: i64, cb_idx: i64, bd: i32) -> i32, i32 {
@@ -669,7 +688,119 @@ fn vp9_inv_txfm_add_u16(
     );
 }
 
-// 8-bit `u8[:]` wrapper preserved for unit tests.
+fn vp9_iwht4x4_add_u8(plane: u8[:], off: i64, stride: i64, inp: const i32[:], eob: i32) {
+    if eob <= 1 {
+        let a0 = vp9_tx_clamp(inp[0], 8) >> 2;
+        let e0 = a0 >> 1;
+        let r0 = vp9_tx_clamp(a0 - e0, 8);
+        let re = vp9_tx_clamp(e0, 8);
+        for c in 4 {
+            let v = if c == 0 { r0 } else { re };
+            let ce = v >> 1;
+            let ca = v - ce;
+            plane[off + c] = vp9_clip_pixel_add_u8(plane[off + c], ca);
+            plane[off + stride + c] = vp9_clip_pixel_add_u8(plane[off + stride + c], ce);
+            plane[off + 2 * stride + c] = vp9_clip_pixel_add_u8(plane[off + 2 * stride + c], ce);
+            plane[off + 3 * stride + c] = vp9_clip_pixel_add_u8(plane[off + 3 * stride + c], ce);
+        }
+        return;
+    }
+    var tmp: i32[16] = [0; 16];
+    for r in 4 {
+        let b = r * 4;
+        let o0, o1, o2, o3 = vp9_wht4_1d(
+            vp9_tx_clamp(inp[b], 8) >> 2,
+            vp9_tx_clamp(inp[b + 1], 8) >> 2,
+            vp9_tx_clamp(inp[b + 2], 8) >> 2,
+            vp9_tx_clamp(inp[b + 3], 8) >> 2,
+            8,
+        );
+        tmp[b] = o0;
+        tmp[b + 1] = o1;
+        tmp[b + 2] = o2;
+        tmp[b + 3] = o3;
+    }
+    for c in 4 {
+        let o0, o1, o2, o3 = vp9_wht4_1d(tmp[c], tmp[4 + c], tmp[8 + c], tmp[12 + c], 8);
+        plane[off + c] = vp9_clip_pixel_add_u8(plane[off + c], o0);
+        plane[off + stride + c] = vp9_clip_pixel_add_u8(plane[off + stride + c], o1);
+        plane[off + 2 * stride + c] = vp9_clip_pixel_add_u8(plane[off + 2 * stride + c], o2);
+        plane[off + 3 * stride + c] = vp9_clip_pixel_add_u8(plane[off + 3 * stride + c], o3);
+    }
+}
+
+fn vp9_idct_dc_add_u8(plane: u8[:], off: i64, stride: i64, dc: i32, n: i64, shift: i32) {
+    let c16:  i64 = VP9_COSPI[16];
+    let dc64: i64 = vp9_tx_clamp(dc, 8);
+    var out: i64 = vp9_dct_const_round(dc64 * c16, 8);
+    out = vp9_dct_const_round(out * c16, 8);
+    let a1 = vp9_round_pow2(out as! i32, shift);
+    for r in n {
+        let ro = off + r * stride;
+        for c in n {
+            plane[ro + c] = vp9_clip_pixel_add_u8(plane[ro + c], a1);
+        }
+    }
+}
+
+fn vp9_txfm_2d_add_u8(
+    plane:       u8[:],
+    off:         i64,
+    stride:      i64,
+    inp:         const i32[:],
+    n:           i64,
+    shift:       i32,
+    active_rows: i64,
+    row_adst:    bool,
+    col_adst:    bool,
+) {
+    var out:     i32[1024] = [0; 1024];
+    var tmp_in:  i32[32]   = [0; 32];
+    var tmp_out: i32[32]   = [0; 32];
+
+    for r in active_rows {
+        let ro = r * n;
+        if vp9_row_nonzero(inp, ro, n) {
+            vp9_tx_1d(n, row_adst, inp, ro, out[..], ro, 8);
+        }
+    }
+    for c in n {
+        for r in n { tmp_in[r] = out[r * n + c]; }
+        vp9_tx_1d(n, col_adst, tmp_in[..], 0, tmp_out[..], 0, 8);
+        for r in n {
+            let delta = vp9_round_pow2(tmp_out[r], shift);
+            let po = off + r * stride + c;
+            plane[po] = vp9_clip_pixel_add_u8(plane[po], delta);
+        }
+    }
+}
+
+fn vp9_inv_txfm_scalar_add_u8(
+    plane:    u8[:],
+    off:      i64,
+    stride:   i64,
+    inp:      const i32[:],
+    tx_size:  i32,
+    tx_type:  i32,
+    lossless: bool,
+    eob:      i32,
+    n:        i64,
+    shift:    i32,
+) {
+    if lossless && tx_size == VP9_TX_4X4 {
+        vp9_iwht4x4_add_u8(plane, off, stride, inp, eob);
+        return;
+    }
+    if tx_type == VP9_DCT_DCT && eob == 1 {
+        vp9_idct_dc_add_u8(plane, off, stride, inp[0], n, shift);
+        return;
+    }
+    let active_rows = if tx_type == VP9_DCT_DCT { vp9_dct_active_rows(tx_size, eob, n) } else { n };
+    let eff_type = if tx_size == VP9_TX_32X32 { VP9_DCT_DCT } else { tx_type };
+    vp9_txfm_2d_add_u8(plane, off, stride, inp, n, shift, active_rows, (eff_type & 2) != 0, (eff_type & 1) != 0);
+}
+
+// Native 8-bit `u8[:]` inverse transform and residual add (Profile 0/1 fast path & tests).
 fn vp9_inv_txfm_add(
     plane:    u8[:],
     off:      i64,
@@ -680,9 +811,19 @@ fn vp9_inv_txfm_add(
     lossless: bool,
     eob:      i32,
 ) {
-    var p16: u16[>..] = [];
-    for i in plane.len { p16.push(plane[i]); }
-    guard p16.len == plane.len else { return; }
-    vp9_inv_txfm_add_u16(p16[..], off, stride, inp, tx_size, tx_type, lossless, eob, 8);
-    for i in plane.len { plane[i] = (p16[i] & 255) as! u8; }
+    const SHIFT_BY_SIZE: i32[4] = [4, 5, 6, 6];
+    guard eob > 0 && tx_size >= 0 && tx_size <= 3 else { return; }
+    let n: i64 = 4 << tx_size;
+    guard stride >= n && off >= 0 && off + (n - 1) * stride + n <= plane.len && inp.len >= n * n else {
+        return;
+    }
+    if simd_enabled() {
+        ktv_vp9_inv_txfm_add_u8(
+            plane, off, stride, inp, tx_size, tx_type, if lossless { 1 } else { 0 }, eob,
+        );
+        return;
+    }
+    vp9_inv_txfm_scalar_add_u8(
+        plane, off, stride, inp, tx_size, tx_type, lossless, eob, n, SHIFT_BY_SIZE[tx_size],
+    );
 }

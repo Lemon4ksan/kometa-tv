@@ -51,7 +51,7 @@ fn h264_ensure_tables(dec: H264Decoder&) {
     if dec.pps_tbl.len < 256 { codec_reset_buf(dec.pps_tbl, 256, h264_empty_pps()); }
 }
 
-fn h264_read_be16(src: const u8[:], pos: i64) -> i64 {
+checkfree inline fn h264_read_be16(src: const u8[:], pos: i64) -> i64 {
     guard pos >= 0 && pos + 2 <= src.len else { return 0; }
     let hi: i64 = src[pos];
     let lo: i64 = src[pos + 1];
@@ -249,24 +249,42 @@ fn h264_set_avcc_extradata(dec: H264Decoder&, extra: const u8[:]) -> VideoError 
     return h264_parse_avcc_seq(dec, extra, pos, num_pps);
 }
 
-fn h264_nal_slice(buf: const u8[:], start: i64, nlen: i64) -> const u8[:], bool {
-    guard start >= 0 && start <= buf.len else { return buf[0..0], false; }
+checkfree inline fn h264_nal_slice(buf: const u8[:], start: i64, nlen: i64, ok_span: bool&) -> const u8[:] {
+    guard start >= 0 && start <= buf.len else {
+        ok_span = false;
+        return buf[0..0];
+    }
     let tail = buf[start..];
-    guard nlen >= 0 && nlen <= tail.len else { return buf[0..0], false; }
-    return tail[..nlen], true;
+    guard nlen >= 0 && nlen <= tail.len else {
+        ok_span = false;
+        return buf[0..0];
+    }
+    ok_span = true;
+    return tail[..nlen];
 }
 
-fn h264_step_ps_nal(dec: H264Decoder&, extra: const u8[:], pos: i64&) -> bool, VideoError {
-    if pos >= extra.len { return true, VideoError.Ok; }
+fn h264_step_ps_nal(dec: H264Decoder&, extra: const u8[:], pos: i64&, stop: bool&) -> VideoError {
+    if pos >= extra.len {
+        stop = true;
+        return VideoError.Ok;
+    }
     let prev_pos = pos;
     let start, nlen, has = h264_next_annexb_nal(extra, pos);
     if has {
-        let nal, ok_span = h264_nal_slice(extra, start, nlen);
-        if !ok_span { return true, VideoError.InvalidHeader; }
+        var ok_span = false;
+        let nal = h264_nal_slice(extra, start, nlen, ok_span);
+        if !ok_span {
+            stop = true;
+            return VideoError.InvalidHeader;
+        }
         let err = h264_store_ps_nal(dec, nal);
-        if !ok(err) { return true, err; }
+        if !ok(err) {
+            stop = true;
+            return err;
+        }
     }
-    return pos <= prev_pos, VideoError.Ok;
+    stop = pos <= prev_pos;
+    return VideoError.Ok;
 }
 
 // Parses MP4 `avcC` decoder configuration or Annex-B parameter set NAL stream.
@@ -276,9 +294,10 @@ fn h264_set_extradata(dec: H264Decoder&, extra: const u8[:]) -> VideoError {
     if extra[0] == 1 && extra.len >= 7 { return h264_set_avcc_extradata(dec, extra); }
 
     dec.avcc_mode = false;
-    var pos: i64 = 0;
+    var pos:  i64  = 0;
+    var stop: bool = false;
     for _ in 0..extra.len {
-        let stop, err = h264_step_ps_nal(dec, extra, pos);
+        let err = h264_step_ps_nal(dec, extra, pos, stop);
         if !ok(err) { return err; }
         if stop { break; }
     }
@@ -379,28 +398,49 @@ fn h264_finish_frame(
     return h264_pop_output_frame(dec, dpb, out, got_frame, false);
 }
 
-fn h264_next_pkt_nal(dec: const H264Decoder&, pkt: const u8[:], pos: i64&) -> i64, i64, bool {
-    if dec.avcc_mode { return h264_next_avcc_nal(pkt, dec.nal_len_size, pos); }
-    return h264_next_annexb_nal(pkt, pos);
+inline fn h264_next_pkt_nal(dec: const H264Decoder&, pkt: const u8[:], pos: i64&, start_out: i64&, nlen_out: i64&) -> bool {
+    if dec.avcc_mode {
+        let s, l, has = h264_next_avcc_nal(pkt, dec.nal_len_size, pos);
+        start_out = s;
+        nlen_out = l;
+        return has;
+    }
+    let s, l, has = h264_next_annexb_nal(pkt, pos);
+    start_out = s;
+    nlen_out = l;
+    return has;
 }
 
 fn h264_step_pkt_nal(
-    dec: H264Decoder&,
-    dpb: H264Dpb&,
-    ctx: H264FrameCtx&,
-    pkt: const u8[:],
-    pos: i64&,
-) -> bool, VideoError {
-    if pos >= pkt.len { return true, VideoError.Ok; }
-    let prev_pos = pos;
-    let start, nlen, has = h264_next_pkt_nal(dec, pkt, pos);
-    if has {
-        let nal, ok_span = h264_nal_slice(pkt, start, nlen);
-        if !ok_span { return true, VideoError.CorruptedBitstream; }
-        let err = h264_decode_nal_unit(dec, dpb, ctx, nal);
-        if !ok(err) { return true, err; }
+    dec:  H264Decoder&,
+    dpb:  H264Dpb&,
+    ctx:  H264FrameCtx&,
+    pkt:  const u8[:],
+    pos:  i64&,
+    stop: bool&,
+) -> VideoError {
+    if pos >= pkt.len {
+        stop = true;
+        return VideoError.Ok;
     }
-    return pos <= prev_pos, VideoError.Ok;
+    let prev_pos = pos;
+    var start: i64 = 0;
+    var nlen:  i64 = 0;
+    if h264_next_pkt_nal(dec, pkt, pos, start, nlen) {
+        var ok_span = false;
+        let nal = h264_nal_slice(pkt, start, nlen, ok_span);
+        if !ok_span {
+            stop = true;
+            return VideoError.CorruptedBitstream;
+        }
+        let err = h264_decode_nal_unit(dec, dpb, ctx, nal);
+        if !ok(err) {
+            stop = true;
+            return err;
+        }
+    }
+    stop = pos <= prev_pos;
+    return VideoError.Ok;
 }
 
 fn h264_decode_pkt_nals(
@@ -410,9 +450,10 @@ fn h264_decode_pkt_nals(
     pkt: const u8[:],
 ) -> VideoError {
     h264_ensure_tables(dec);
-    var pos: i64 = 0;
+    var pos:  i64  = 0;
+    var stop: bool = false;
     for _ in 0..pkt.len {
-        let stop, err = h264_step_pkt_nal(dec, dpb, ctx, pkt, pos);
+        let err = h264_step_pkt_nal(dec, dpb, ctx, pkt, pos, stop);
         if !ok(err) { return err; }
         if stop { break; }
     }
@@ -444,15 +485,27 @@ fn h264_telem_frame_type(dec: const H264Decoder&) -> CodecFrameType {
     return CodecFrameType.Unknown;
 }
 
-fn h264_telem_mb_mv(dec: const H264Decoder&, ctx: const H264FrameCtx&, mb_x: i64, mb_y: i64) -> i16, i16 {
+checkfree inline fn h264_telem_mb_mv(
+    dec:  const H264Decoder&,
+    ctx:  const H264FrameCtx&,
+    mb_x: i64,
+    mb_y: i64,
+    mv_x: i16&,
+    mv_y: i16&,
+) {
     let b4 = (mb_y * 4) * (ctx.mb_w * 4) + mb_x * 4;
     if b4 >= 0 && b4 < ctx.mv_grid.len && ctx.mv_grid[b4].ref_idx >= 0 {
-        return ctx.mv_grid[b4].x, ctx.mv_grid[b4].y;
+        mv_x = ctx.mv_grid[b4].x;
+        mv_y = ctx.mv_grid[b4].y;
+        return;
     }
     if dec.has_b_slice && b4 >= 0 && b4 < dec.mv_l1_grid.len && dec.mv_l1_grid[b4].ref_idx >= 0 {
-        return dec.mv_l1_grid[b4].x, dec.mv_l1_grid[b4].y;
+        mv_x = dec.mv_l1_grid[b4].x;
+        mv_y = dec.mv_l1_grid[b4].y;
+        return;
     }
-    return 0, 0;
+    mv_x = 0;
+    mv_y = 0;
 }
 
 fn h264_capture_mb_cell(
@@ -476,7 +529,9 @@ fn h264_capture_mb_cell(
         dec.last_sh.slice_type != H264_SLICE_I && ctx.mb_deblock[idx].cbf_4x4_mask == 0
     };
     let mode = if is_skip { TELEM_MODE_SKIP } else { TELEM_MODE_INTER };
-    let mv_x, mv_y = h264_telem_mb_mv(dec, ctx, mb_x, mb_y);
+    var mv_x: i16 = 0;
+    var mv_y: i16 = 0;
+    h264_telem_mb_mv(dec, ctx, mb_x, mb_y, mv_x, mv_y);
     telemetry_record_cell(telem, mb_x as! i32, mb_y as! i32, mode, qp, mv_x, mv_y);
 }
 
