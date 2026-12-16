@@ -34,7 +34,7 @@ test pattern="tests" *args:
     set -eu
     if [ -z "${CLUTCH_DISABLE:-}" ] || [ "${CLUTCH_DISABLE:-}" = "0" ]; then
         if command -v clutch >/dev/null 2>&1; then
-            export GOOSE_CC=clutch
+            export GOOSE_CC="$(command -v clutch)"
         fi
     fi
     goose-lit "{{ pattern }}" {{ args }}
@@ -74,7 +74,7 @@ build:
     mkdir -p bin
     if [ -z "${CLUTCH_DISABLE:-}" ] || [ "${CLUTCH_DISABLE:-}" = "0" ]; then
         if command -v clutch >/dev/null 2>&1; then
-            export GOOSE_CC=clutch
+            export GOOSE_CC="$(command -v clutch)"
         fi
     fi
     goose build -O2 -o bin/kometa-tv app/main.goose

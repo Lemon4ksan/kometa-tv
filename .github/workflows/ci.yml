@@ -204,7 +204,7 @@ jobs:
           if [ "${{ runner.os }}" = "Windows" ]; then
             export GOOSE_CC="$(cygpath -w "$(pwd)/tools/gcc_noavx.cmd")"
           else
-            export GOOSE_CC="clutch"
+            export GOOSE_CC="$(command -v clutch)"
           fi
           goose-lit tests --timeout 600
       - name: Build, stamp, and package Windows release
