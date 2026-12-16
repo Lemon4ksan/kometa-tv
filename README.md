@@ -10,9 +10,9 @@ Pure-Goose video codecs, container demuxers, Sans-IO A/V playback engine, and de
 
 `kometa_video` and `kometa_tv` are strictly video-only for embedders such as the [`anser`](https://github.com/anser-web/anser) browser engine that route audio independently. `kometa_av` (`av/`) and the desktop player (`app/main.goose`) pair them with [`kometa-fm`](https://github.com/Lemon4ksan/kometa-fm) for audio decoding, clock synchronization, and audio DSP metering.
 
-## Architecture (v0.2.0)
+## Architecture (v0.1.0)
 
-`kometa-tv` v0.2.0 keeps **100% of container demuxing, bitstream parsing, entropy decoding (CABAC/CAVLC, VP8/VP9/AV1 bool/symbol entropy), and DPB state management in pure Goose**, paired with thin, zero-malloc, stateless AVX2/SSSE3 numeric leaf shims (`shim/*.c`) for transforms, intra/inter prediction, loop/deblock/CDEF filtering, and YUV/HDR-to-RGBA8 color conversion:
+`kometa-tv` v0.1.0 keeps **100% of container demuxing, bitstream parsing, entropy decoding (CABAC/CAVLC, VP8/VP9/AV1 bool/symbol entropy), and DPB state management in pure Goose**, paired with thin, zero-malloc, stateless AVX2/SSSE3 numeric leaf shims (`shim/*.c`) for transforms, intra/inter prediction, loop/deblock/CDEF filtering, and YUV/HDR-to-RGBA8 color conversion:
 
 - `codec/` (`namespace kometa_video`): freestanding Sans-IO video decoders for H.264 (CAVLC/CABAC, Main/High B-slices), VP8, VP9 (8-bit Profiles 0/1 and 10-bit Profiles 2/3), and AV1 (8-bit and 10-bit), image codecs (GIF LZW, Deflate, WebP VP8L), runtime SIMD dispatch bridge (`codec/simd_bridge.goose`), and opt-in per-frame `FrameTelemetry` and `BitrateHistory`.
 - `shim/` (`video_simd.h`, `video_simd.c`, `video_simd_vp89.c`, `video_simd_h264.c`, `video_simd_av1.c`): zero-malloc (`malloc`/`calloc`/`realloc`/`free` free), stateless C11 AVX2/SSSE3 leaf kernels with runtime CPUID detection, `KOMETA_SIMD_DISABLE=1` scalar parity, and UBSan + adversarial bounds verification via `tests/shim_safety_test.c`.
@@ -122,25 +122,25 @@ fn decode_clip(raw: const u8[:]) {
 
 Setting `KOMETA_SIMD_DISABLE=1` in the environment (or calling `kometa_video::simd_set_enabled(false)`) forces pure scalar execution with bit-identical output across all codecs and color converters.
 
-## 1080p performance (v0.2.0)
+## 1080p performance (v0.1.0)
 
-Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 Model 151 Stepping 5`, i5-12400F, 12 logical cores) comparing v0.1.0 baseline (`465ee0f`) -> v0.2.0 (`3059a8e`) against `ffmpeg 9.0.2`:
+Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 Model 151 Stepping 5`, i5-12400F, 12 logical cores) comparing pre-optimization baseline (`465ee0f`) -> `v0.1.0` (`9d53241`) against `ffmpeg 9.0.2`:
 
-| Case | Mode | T | Baseline (fps) | v0.2.0 (fps) | Speedup | Current (MPix/s) | FFmpeg (fps) | Kometa/FFmpeg |
+| Case | Mode | T | Baseline (fps) | v0.1.0 (fps) | Speedup | Current (MPix/s) | FFmpeg (fps) | Kometa/FFmpeg |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `h264_1080p_1t` | `h264_decode` | 1 | 51.17 | 58.79 | 1.15x | 121.90 | 205.41 | 0.286x |
-| `vp8_1080p_1t` | `vp8_decode` | 1 | 56.90 | 145.62 | 2.56x | 301.97 | 250.47 | 0.581x |
-| `vp9_8bit_1080p_1t` | `vp9_decode` | 1 | 20.76 | 65.11 | 3.14x | 135.02 | 144.36 | 0.451x |
-| `vp9_8bit_1080p_mt` | `vp9_decode` | 6 | 22.53 | 135.71 | 6.02x | 281.42 | 328.03 | 0.414x |
-| `vp9_10bit_1080p_1t` | `vp9_decode` | 1 | 22.56 | 75.12 | 3.33x | 155.77 | 144.81 | 0.519x |
-| `vp9_10bit_1080p_mt` | `vp9_decode` | 6 | 23.30 | 119.36 | 5.12x | 247.50 | 240.14 | 0.497x |
-| `av1_8bit_1080p_1t` | `av1_decode` | 1 | 16.87 | 23.92 | 1.42x | 49.60 | 219.68 | 0.109x |
-| `av1_8bit_1080p_mt` | `av1_decode` | 6 | 11.34 | 28.03 | 2.47x | 58.13 | 671.30 | 0.042x |
-| `av1_10bit_1080p_1t` | `av1_decode` | 1 | 23.72 | 23.29 | 0.98x | 48.29 | 155.98 | 0.149x |
-| `av1_10bit_1080p_mt` | `av1_decode` | 6 | 8.13 | 26.55 | 3.27x | 55.04 | 659.92 | 0.040x |
-| `yuv8_rgba_1080p` | `yuv8_rgba` | 1 | 609.88 | 1121.16 | 1.84x | 2324.84 | 257.96 | 4.346x |
-| `yuv10_rgba_1080p` | `yuv10_rgba` | 1 | 680.00 | 1089.14 | 1.60x | 2258.45 | 184.81 | 5.893x |
-| `hdr10_rgba_1080p` | `hdr10_rgba` | 1 | 30.11 | 180.10 | 5.98x | 373.46 | 76.40 | 2.357x |
+| `h264_1080p_1t` | `h264_decode` | 1 | 51.17 | 84.06 | 1.64x | 174.31 | 229.47 | 0.366x |
+| `vp8_1080p_1t` | `vp8_decode` | 1 | 56.90 | 229.24 | 4.03x | 475.35 | 373.18 | 0.614x |
+| `vp9_8bit_1080p_1t` | `vp9_decode` | 1 | 20.76 | 120.33 | 5.80x | 249.52 | 207.72 | 0.579x |
+| `vp9_8bit_1080p_mt` | `vp9_decode` | 6 | 22.53 | 242.81 | 10.78x | 503.49 | 382.45 | 0.635x |
+| `vp9_10bit_1080p_1t` | `vp9_decode` | 1 | 22.56 | 103.14 | 4.57x | 213.87 | 179.96 | 0.573x |
+| `vp9_10bit_1080p_mt` | `vp9_decode` | 6 | 23.30 | 183.88 | 7.89x | 381.29 | 318.90 | 0.577x |
+| `av1_8bit_1080p_1t` | `av1_decode` | 1 | 16.87 | 65.41 | 3.88x | 135.63 | 225.12 | 0.290x |
+| `av1_8bit_1080p_mt` | `av1_decode` | 6 | 11.34 | 106.20 | 9.37x | 220.21 | 941.38 | 0.113x |
+| `av1_10bit_1080p_1t` | `av1_decode` | 1 | 23.72 | 54.74 | 2.31x | 113.51 | 194.63 | 0.281x |
+| `av1_10bit_1080p_mt` | `av1_decode` | 6 | 8.13 | 87.38 | 10.75x | 181.19 | 861.96 | 0.101x |
+| `yuv8_rgba_1080p` | `yuv8_rgba` | 1 | 609.88 | 1939.10 | 3.18x | 4020.91 | 358.63 | 5.407x |
+| `yuv10_rgba_1080p` | `yuv10_rgba` | 1 | 680.00 | 1596.50 | 2.35x | 3310.50 | 253.37 | 6.301x |
+| `hdr10_rgba_1080p` | `hdr10_rgba` | 1 | 30.11 | 207.07 | 6.88x | 429.38 | 97.03 | 2.134x |
 
 ## Build, Windows assets, and packaging
 
@@ -172,8 +172,8 @@ just package      # stage release files, verify PE headers, and build dist/*.zip
 Win32 PE stamping, verification, and per-user file associations (`.mp4`, `.mkv`, `.webm`, `.gif`, `.webp`, `.apng`, `.ivf`, `.h264`):
 
 ```powershell
-python tools/gen_win32_assets.py --version 0.2.0
-python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.2.0 --verify
+python tools/gen_win32_assets.py --version 0.1.0
+python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.1.0 --verify
 powershell -ExecutionPolicy Bypass -File tools/register_windows_assoc.ps1
 powershell -ExecutionPolicy Bypass -File tools/register_windows_assoc.ps1 -Unregister
 ```
@@ -183,14 +183,14 @@ For offloaded Windows builds via `laptop-run`:
 ```powershell
 laptop-run -- goose build -O2 -o bin/kometa-tv.exe app/main.goose
 laptop-run --pull bin/kometa-tv.exe
-python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.2.0 --verify
+python tools/stamp_win32_exe.py bin/kometa-tv.exe --version 0.1.0 --verify
 ```
 
 To customize release packaging (defaulting `--version` to the git short hash or `dev`):
 
 ```bash
 python tools/package_dist.py --dry-run
-python tools/package_dist.py --bin-dir bin --out-dir dist --version 0.2.0
+python tools/package_dist.py --bin-dir bin --out-dir dist --version 0.1.0
 ```
 
 ## License

@@ -399,7 +399,7 @@ def build_ico(sizes: tuple[int, ...] = ICO_SIZES, svg_text: str | None = None) -
     return header + bytes(entries) + bytes(blobs), backend
 
 
-def build_manifest(version: str = "0.2.0") -> str:
+def build_manifest(version: str = "0.1.0") -> str:
     """Return a UTF-8 Win32 application manifest for Kometa TV."""
     parts = [p for p in version.lstrip("v").split("-")[0].split(".") if p.isdigit()]
     nums = [int(p) for p in parts[:4]]
@@ -470,8 +470,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--version",
-        default="0.2.0",
-        help="Assembly version embedded in kometa_tv.manifest (default: 0.2.0)",
+        default="0.1.0",
+        help="Assembly version embedded in kometa_tv.manifest (default: 0.1.0)",
     )
     return parser.parse_args(argv)
 
