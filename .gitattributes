@@ -6,5 +6,4 @@
 *.goose linguist-language=Goose
 *.build linguist-language=TOML
 
-vendor/** linguist-vendored
 reports/** linguist-generated

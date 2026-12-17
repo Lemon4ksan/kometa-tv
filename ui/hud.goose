@@ -7,7 +7,7 @@ namespace kometa_tv_ui;
 import std;
 import av from "../av";
 import kometa_tv from "..";
-import raven from "../vendor/goose-raven";
+import raven from "github.com/Lemon4ksan/goose-raven@v0.6.1";
 
 const HUD_TOP_HEIGHT:    f32 = 32.0;
 const HUD_BAR_MARGIN:    f32 = 0.0;

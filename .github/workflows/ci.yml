@@ -34,7 +34,6 @@ jobs:
           python -m py_compile \
             tools/gen_win32_assets.py \
             tools/stamp_win32_exe.py \
-            tools/setup_vendor.py \
             tools/package_dist.py \
             tools/diff_oracle.py \
             tools/bench_vs_ref.py
@@ -42,8 +41,6 @@ jobs:
         run: |
           python tools/gen_win32_assets.py --out-dir app
           git diff --exit-code app/kometa_tv.ico app/kometa_tv.manifest
-      - name: Verify vendor setup dry-run
-        run: python tools/setup_vendor.py --dry-run
 
   c-shims:
     strategy:
@@ -186,11 +183,9 @@ jobs:
           fi
           echo "$CLUTCH_DIR" >> "$GITHUB_PATH"
           "$CLUTCH_DIR/clutch" doctor
-      - name: Setup vendor dependencies and check formatting
+      - name: Check Goose formatting
         shell: bash
-        run: |
-          python tools/setup_vendor.py --mode clone
-          goose format --check .
+        run: goose format --check .
       - name: Run Goose typecheck, G-CRAP gate, and SLOC check
         shell: bash
         run: |

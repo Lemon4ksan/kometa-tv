@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Lemon4ksan
 
 // Native Win32 OLE IDropTarget + WM_DROPFILES + CF_HDROP/CF_UNICODETEXT
-// clipboard bridge for kometa-tv without modifying vendor/goose-raven.
+// clipboard bridge for kometa-tv without modifying goose-raven.
 
 #include <stdint.h>
 #include <stddef.h>

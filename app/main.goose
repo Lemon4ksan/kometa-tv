@@ -11,7 +11,7 @@ import ui from "../ui";
 import kometa from "github.com/Lemon4ksan/kometa-fm@v0.1.0";
 import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
 import audio from "github.com/Lemon4ksan/goose-audio@v0.1.0";
-import raven from "../vendor/goose-raven";
+import raven from "github.com/Lemon4ksan/goose-raven@v0.6.1";
 
 extern fn ktv_shell_attach(raw_win_id: u32) = "ktv_shell_attach";
 extern fn ktv_shell_detach() = "ktv_shell_detach";
@@ -450,9 +450,6 @@ fn resolve_raven_lib(out: u8[>..]&) {
             out.append(c1[..]);
             return;
         }
-    }
-    if file_exists("vendor/goose-raven/vendor/raven/bin/raven.dll") {
-        out.append("vendor/goose-raven/vendor/raven/bin/raven.dll");
     }
 }
 

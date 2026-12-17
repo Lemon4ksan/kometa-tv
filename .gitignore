@@ -21,7 +21,6 @@ benches/data/
 crashes/
 
 # Agentic and local tooling
-vendor/
 .worktrees/
 reports/
 .lit/cache/

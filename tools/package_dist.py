@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -57,10 +58,9 @@ def collect_stage_files(bin_dir: Path) -> list[tuple[Path, str]]:
 
     staged: list[tuple[Path, str]] = [(exe_path, "kometa-tv.exe")]
 
-    raven_candidates = [
-        bin_dir / "raven.dll",
-        ROOT / "vendor" / "goose-raven" / "vendor" / "raven" / "bin" / "raven.dll",
-    ]
+    raven_candidates = [bin_dir / "raven.dll"]
+    if raw_raven := os.environ.get("RAVEN_LIB_PATH"):
+        raven_candidates.append(Path(raw_raven))
     for candidate in raven_candidates:
         if candidate.is_file():
             staged.append((candidate, "raven.dll"))

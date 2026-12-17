@@ -11,7 +11,7 @@ import kometa_tv from "..";
 import kometa from "github.com/Lemon4ksan/kometa-fm@v0.1.0";
 import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
 import ui from "../ui";
-import raven from "../vendor/goose-raven";
+import raven from "github.com/Lemon4ksan/goose-raven@v0.6.1";
 
 fn abs_i32(v: i32) -> i32 {
     return if v < 0 { -v } else { v };

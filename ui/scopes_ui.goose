@@ -7,7 +7,7 @@ namespace kometa_tv_ui;
 import std;
 import av from "../av";
 import kometa_tv from "..";
-import raven from "../vendor/goose-raven";
+import raven from "github.com/Lemon4ksan/goose-raven@v0.6.1";
 
 const SCOPES_COL_BG:        u32 = 0x131316F6;
 const SCOPES_COL_CARD:      u32 = 0x16161AF0;

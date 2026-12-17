@@ -5,7 +5,7 @@
 namespace kometa_tv_ui;
 
 import std;
-import raven from "../vendor/goose-raven";
+import raven from "github.com/Lemon4ksan/goose-raven@v0.6.1";
 
 const ICON_TEX_SIZE:   i32 = 40;
 const ICON_TEX_DIM:    i64 = 40;

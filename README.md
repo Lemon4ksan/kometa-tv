@@ -23,7 +23,7 @@ Pure-Goose video codecs, container demuxers, Sans-IO A/V playback engine, and de
 - `ui/` (`namespace kometa_tv_ui`): Raven DisplayList HUD, 4x4 supersampled SDF vector icons, and Signal & Codec Analyzer dock (`scopes_ui.goose`).
 - `app/`: desktop A/V player binary (`main.goose`), native Win32 OLE drop/clipboard/icon/console bridge (`win32_shell.c`), build sidecar (`main.build`), and Win32 icon/manifest assets (`kometa_tv.svg`, `kometa_tv.ico`, `kometa_tv.manifest`).
 - `mt/`: multi-threaded AV1 tile+postfilter, VP9 fused tile+loopfilter, and H.264 non-reference B-frame workers (`mt/av1_mt.goose`, `mt/vp9_mt.goose`, `mt/h264_mt.goose`), wired into `app/main.goose` (up to 6 threads via `ktv_cpu_count`, automatic 1T fallback while `F2` signal/codec telemetry is enabled, keeping `av/` 100% Sans-IO).
-- `tests/`, `benches/`, `tools/`: LIT unit tests, `tests/shim_safety_test.c`, `benches/codec_bench.goose`, `tools/diff_oracle.py` (`ffmpeg` pixel-exactness oracle), `tools/bench_vs_ref.py`, `tools/setup_vendor.py`, `tools/gen_win32_assets.py`, `tools/stamp_win32_exe.py`, `tools/register_windows_assoc.ps1`, and `tools/package_dist.py`.
+- `tests/`, `benches/`, `tools/`: LIT unit tests, `tests/shim_safety_test.c`, `benches/codec_bench.goose`, `tools/diff_oracle.py` (`ffmpeg` pixel-exactness oracle), `tools/bench_vs_ref.py`, `tools/gen_win32_assets.py`, `tools/stamp_win32_exe.py`, `tools/register_windows_assoc.ps1`, and `tools/package_dist.py`.
 
 ## 1080p performance
 
@@ -150,11 +150,9 @@ Setting `KOMETA_SIMD_DISABLE=1` in the environment (or calling `kometa_video::si
 
 Prerequisites: Goose `v2026.5+`, `goose-lit`, [`clutch`](https://github.com/Lemon4ksan/clutch) (optional modular C backend configured via `clutch.toml`), a C compiler (`gcc` or `clang`; Windows non-`clutch` fallback uses `tools/gcc_noavx.cmd`), optional `just`, `ruff` (Python linting), and `ffmpeg` (for `tools/diff_oracle.py`).
 
-`kometa` (`github.com/Lemon4ksan/kometa-fm@v0.1.0`), `etch` (`github.com/Lemon4ksan/goose-etch@v0.1.0`), and `audio` (`github.com/Lemon4ksan/goose-audio@v0.1.0`) are Goose package dependencies fetched automatically into `~/.goose/pkg/` (or explicitly via `goose fetch app/main.goose`). Set up `vendor/` (`vendor/goose-raven`) via sibling NTFS junctions / POSIX symlinks or shallow clones:
+`kometa` (`github.com/Lemon4ksan/kometa-fm@v0.1.0`), `etch` (`github.com/Lemon4ksan/goose-etch@v0.1.0`), `audio` (`github.com/Lemon4ksan/goose-audio@v0.1.0`), and `raven` (`github.com/Lemon4ksan/goose-raven@v0.6.1`) are Goose package dependencies fetched automatically into `~/.goose/pkg/` (or explicitly via `goose fetch app/main.goose`):
 
 ```bash
-python tools/setup_vendor.py        # or: just vendor
-python tools/setup_vendor.py --check
 goose fetch app/main.goose
 ```
 
