@@ -108,6 +108,42 @@ fn clock_set_speed_keep_pos(clk: SyncClockState&, speed_milli: u16) {
     clk.speed_milli = clamped;
 }
 
+fn clock_bump_wall_ns(clk: SyncClockState&, wall_ns: u64) {
+    if wall_ns > clk.last_wall_ns {
+        clk.last_wall_ns = wall_ns;
+    }
+}
+
+// Handles a valid hardware audio sample; returns true when audio stays active.
+fn clock_tick_audio(clk: SyncClockState&, audio_hw_us: i64, wall_ns: u64) -> bool {
+    if !clk.using_audio {
+        // Clean re-entry from wall fallback onto hardware audio position.
+        clk.using_audio = true;
+        clk.audio_valid = true;
+        clk.audio_base_us = clk.last_emitted_us;
+        clk.audio_hw_base_us = audio_hw_us;
+        clock_bump_wall_ns(clk, wall_ns);
+        return true;
+    }
+    if audio_hw_us < clk.audio_hw_base_us {
+        clock_enter_fallback(clk, wall_ns);
+        return false;
+    }
+    let hw_delta = audio_hw_us - clk.audio_hw_base_us;
+    if hw_delta > STAGE_MAX_AUDIO_JUMP_US {
+        clock_enter_fallback(clk, wall_ns);
+        return false;
+    }
+    let scaled = stage_scale_us(hw_delta, clk.speed_milli);
+    let cand = stage_sat_add_i64(clk.audio_base_us, scaled);
+    if cand >= clk.last_emitted_us {
+        clk.last_emitted_us = cand;
+    }
+    clk.wall_pos_us = clk.last_emitted_us;
+    clock_bump_wall_ns(clk, wall_ns);
+    return true;
+}
+
 // Advances the unified clock and returns `(media_us, fell_back_to_wall)`.
 // Invariant(stage/clock_rule.goose): emitted `media_us` never moves backward on a tick.
 // Cost: if removed, audio clock stalls or negative jumps rewind video pacing.
@@ -119,48 +155,17 @@ fn clock_tick(
     speed_milli: u16,
 ) -> i64, bool {
     clock_set_speed_keep_pos(clk, speed_milli);
-    var fell_back = false;
-
     if clk.paused {
-        if wall_ns > clk.last_wall_ns {
-            clk.last_wall_ns = wall_ns;
-        }
+        clock_bump_wall_ns(clk, wall_ns);
         return clk.last_emitted_us, false;
     }
 
+    var fell_back = false;
     if audio_valid {
-        if !clk.using_audio {
-            // Clean re-entry from wall fallback onto hardware audio position.
-            clk.using_audio = true;
-            clk.audio_valid = true;
-            clk.audio_base_us = clk.last_emitted_us;
-            clk.audio_hw_base_us = audio_hw_us;
-            if wall_ns > clk.last_wall_ns {
-                clk.last_wall_ns = wall_ns;
-            }
+        if clock_tick_audio(clk, audio_hw_us, wall_ns) {
             return clk.last_emitted_us, false;
         }
-        if audio_hw_us < clk.audio_hw_base_us {
-            clock_enter_fallback(clk, wall_ns);
-            fell_back = true;
-        } else {
-            let hw_delta = audio_hw_us - clk.audio_hw_base_us;
-            if hw_delta > STAGE_MAX_AUDIO_JUMP_US {
-                clock_enter_fallback(clk, wall_ns);
-                fell_back = true;
-            } else {
-                let scaled = stage_scale_us(hw_delta, clk.speed_milli);
-                let cand = stage_sat_add_i64(clk.audio_base_us, scaled);
-                if cand >= clk.last_emitted_us {
-                    clk.last_emitted_us = cand;
-                }
-                clk.wall_pos_us = clk.last_emitted_us;
-                if wall_ns > clk.last_wall_ns {
-                    clk.last_wall_ns = wall_ns;
-                }
-                return clk.last_emitted_us, false;
-            }
-        }
+        fell_back = true;
     } else if clk.using_audio {
         clock_enter_fallback(clk, wall_ns);
         fell_back = true;

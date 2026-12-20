@@ -69,6 +69,42 @@ fn stage_handle_open(
     }
 }
 
+fn stage_emit_need_bytes_if_low(
+    tr:     const TrackWatermark&,
+    track:  TrackRole,
+    off:    u32,
+    out_fx: StageEffect[:],
+    count:  i64&,
+) {
+    if tr.buffered_bytes < tr.low_water && !tr.eos {
+        let _ = stage_emit(out_fx, count, StageEffect.NeedBytes {
+            track:     track,
+            file_off:  off,
+            min_bytes: tr.low_water - tr.buffered_bytes,
+        });
+    }
+}
+
+fn stage_update_append_pts(
+    st:          StageState&,
+    tr:          TrackWatermark&,
+    track:       TrackRole,
+    base_pts_us: i64,
+    out_fx:      StageEffect[:],
+    count:       i64&,
+) {
+    guard base_pts_us >= 0 else { return; }
+    // Negative segment base jump marks a timeline discontinuity in split MSE feeds.
+    if tr.last_pts_us >= 0 && base_pts_us < tr.last_pts_us {
+        st.discontinuity_epoch += 1;
+        tr.last_pts_us = base_pts_us;
+        tr.last_dts_us = -1;
+        let _ = stage_emit(out_fx, count, StageEffect.FlushDecoder { track: track });
+    } else if tr.last_pts_us < 0 {
+        tr.last_pts_us = base_pts_us;
+    }
+}
+
 fn stage_append_track(
     st:          StageState&,
     tr:          TrackWatermark&,
@@ -89,35 +125,15 @@ fn stage_append_track(
     if eos {
         tr.eos = true;
     }
-    // Negative segment base jump marks a timeline discontinuity in split MSE feeds.
-    if base_pts_us >= 0 && tr.last_pts_us >= 0 && base_pts_us < tr.last_pts_us {
-        st.discontinuity_epoch += 1;
-        tr.last_pts_us = base_pts_us;
-        tr.last_dts_us = -1;
-        let _ = stage_emit(out_fx, count, StageEffect.FlushDecoder { track: track });
-    } else if base_pts_us >= 0 && tr.last_pts_us < 0 {
-        tr.last_pts_us = base_pts_us;
-    }
+    stage_update_append_pts(st, tr, track, base_pts_us, out_fx, count);
     if st.phase == StagePhase.Probing || st.phase == StagePhase.Buffering {
         if stage_buffers_ready(st) {
             st.phase = if st.clock.paused { StagePhase.Paused } else { StagePhase.Playing };
-        } else {
-            st.phase = StagePhase.Buffering;
-            if tr.buffered_bytes < tr.low_water && !tr.eos {
-                let _ = stage_emit(out_fx, count, StageEffect.NeedBytes {
-                    track:     track,
-                    file_off:  off,
-                    min_bytes: tr.low_water - tr.buffered_bytes,
-                });
-            }
+            return;
         }
-    } else if tr.buffered_bytes < tr.low_water && !tr.eos {
-        let _ = stage_emit(out_fx, count, StageEffect.NeedBytes {
-            track:     track,
-            file_off:  off,
-            min_bytes: tr.low_water - tr.buffered_bytes,
-        });
+        st.phase = StagePhase.Buffering;
     }
+    stage_emit_need_bytes_if_low(tr, track, off, out_fx, count);
 }
 
 fn stage_handle_append(
@@ -195,69 +211,33 @@ fn stage_track_low_water_rem(st: const StageState&, track: TrackRole) -> u32, bo
     }
 }
 
-fn stage_handle_packet(
-    st:     StageState&,
-    pkt:    PacketSpan,
-    out_fx: StageEffect[:],
-    count:  i64&,
-) {
-    // Defense(EpochGate): reject packets tagged from a prior seek or track-switch epoch.
-    // Cost: if removed, pre-seek or old-track frames corrupt output after Seek or SwitchTrack.
-    if pkt.epoch != st.discontinuity_epoch {
-        return;
-    }
-    if pkt_is_discontinuity(pkt) {
-        st.discontinuity_epoch += 1;
-        let _ = stage_emit(out_fx, count, StageEffect.FlushDecoder { track: pkt.track });
-        return;
-    }
-    var ok_track = false;
+fn stage_apply_packet_track(st: StageState&, pkt: const PacketSpan&) -> bool {
     match pkt.track {
-        Video => { ok_track = stage_update_track_on_packet(st.video, pkt); },
-        Audio => { ok_track = stage_update_track_on_packet(st.audio, pkt); },
-        Subtitle => { ok_track = stage_update_track_on_packet(st.sub, pkt); },
+        Video => { return stage_update_track_on_packet(st.video, pkt); },
+        Audio => { return stage_update_track_on_packet(st.audio, pkt); },
+        Subtitle => { return stage_update_track_on_packet(st.sub, pkt); },
     }
-    if !ok_track {
-        st.fault_count += 1;
-        let _ = stage_emit(out_fx, count, StageEffect.Fault { status: StageStatus.DemuxError });
-        return;
+}
+
+fn stage_emit_ab_loop_seek(st: StageState&, out_fx: StageEffect[:], count: i64&) {
+    st.discontinuity_epoch += 1;
+    st.seek_target_us = st.ab_a_us;
+    st.seek_flushed = true;
+    st.phase = StagePhase.Seeking;
+    clock_seek(st.clock, st.ab_a_us, st.now_ns);
+    let key_pts, key_off = stage_find_keyframe(st, st.ab_a_us);
+    let _ = stage_emit(out_fx, count, StageEffect.FlushDecoder { track: TrackRole.Video });
+    if stage_has_audio(st) {
+        let _ = stage_emit(out_fx, count, StageEffect.FlushDecoder { track: TrackRole.Audio });
     }
+    let _ = stage_emit(out_fx, count, StageEffect.SeekToKeyframe {
+        track:      TrackRole.Video,
+        key_pts_us: key_pts,
+        file_off:   key_off,
+    });
+}
 
-    if pkt.track == TrackRole.Video && pkt_is_keyframe(pkt) {
-        stage_record_keyframe(st, pkt.pts_us, pkt.off);
-    }
-
-    if st.ab_enabled && pkt.track == TrackRole.Video && pkt.pts_us >= st.ab_b_us {
-        st.discontinuity_epoch += 1;
-        st.seek_target_us = st.ab_a_us;
-        st.seek_flushed = true;
-        st.phase = StagePhase.Seeking;
-        clock_seek(st.clock, st.ab_a_us, st.now_ns);
-        let key_pts, key_off = stage_find_keyframe(st, st.ab_a_us);
-        let _ = stage_emit(out_fx, count, StageEffect.FlushDecoder { track: TrackRole.Video });
-        if stage_has_audio(st) {
-            let _ = stage_emit(out_fx, count, StageEffect.FlushDecoder { track: TrackRole.Audio });
-        }
-        let _ = stage_emit(out_fx, count, StageEffect.SeekToKeyframe {
-            track:      TrackRole.Video,
-            key_pts_us: key_pts,
-            file_off:   key_off,
-        });
-        return;
-    }
-
-    if st.phase == StagePhase.Seeking {
-        if !st.seek_flushed {
-            return;
-        }
-        st.phase = if st.clock.paused { StagePhase.Paused } else { StagePhase.Playing };
-    } else if st.phase == StagePhase.Recovering {
-        st.phase = if st.clock.paused { StagePhase.Paused } else { StagePhase.Playing };
-    }
-
-    st.decoded_packets += 1;
-    let _ = stage_emit(out_fx, count, StageEffect.DecodePacket { pkt: pkt });
-
+fn stage_emit_packet_output(st: StageState&, pkt: const PacketSpan&, out_fx: StageEffect[:], count: i64&) {
     if pkt.track == TrackRole.Video {
         let dec = clock_decide(st.clock.last_emitted_us, pkt.pts_us, pkt.dur_us);
         match dec {
@@ -282,21 +262,63 @@ fn stage_handle_packet(
             end_us:   end_us,
         });
     }
+}
 
+fn stage_finish_packet_tail(st: StageState&, pkt: const PacketSpan&, out_fx: StageEffect[:], count: i64&) {
     if pkt_is_eos(pkt) {
         if stage_all_eos(st) {
             st.phase = StagePhase.Eos;
         }
-    } else {
-        let rem, need_more = stage_track_low_water_rem(st, pkt.track);
-        if need_more {
-            let _ = stage_emit(out_fx, count, StageEffect.NeedBytes {
-                track:     pkt.track,
-                file_off:  (pkt.off as! u64) + pkt.len,
-                min_bytes: rem,
-            });
-        }
+        return;
     }
+    let rem, need_more = stage_track_low_water_rem(st, pkt.track);
+    if need_more {
+        let _ = stage_emit(out_fx, count, StageEffect.NeedBytes {
+            track:     pkt.track,
+            file_off:  (pkt.off as! u64) + pkt.len,
+            min_bytes: rem,
+        });
+    }
+}
+
+fn stage_handle_packet(
+    st:     StageState&,
+    pkt:    PacketSpan,
+    out_fx: StageEffect[:],
+    count:  i64&,
+) {
+    // Defense(EpochGate): reject packets tagged from a prior seek or track-switch epoch.
+    // Cost: if removed, pre-seek or old-track frames corrupt output after Seek or SwitchTrack.
+    if pkt.epoch != st.discontinuity_epoch {
+        return;
+    }
+    if pkt_is_discontinuity(pkt) {
+        st.discontinuity_epoch += 1;
+        let _ = stage_emit(out_fx, count, StageEffect.FlushDecoder { track: pkt.track });
+        return;
+    }
+    if !stage_apply_packet_track(st, pkt) {
+        st.fault_count += 1;
+        let _ = stage_emit(out_fx, count, StageEffect.Fault { status: StageStatus.DemuxError });
+        return;
+    }
+    if pkt.track == TrackRole.Video && pkt_is_keyframe(pkt) {
+        stage_record_keyframe(st, pkt.pts_us, pkt.off);
+    }
+    if st.ab_enabled && pkt.track == TrackRole.Video && pkt.pts_us >= st.ab_b_us {
+        stage_emit_ab_loop_seek(st, out_fx, count);
+        return;
+    }
+    if st.phase == StagePhase.Seeking && !st.seek_flushed {
+        return;
+    }
+    if st.phase == StagePhase.Seeking || st.phase == StagePhase.Recovering {
+        st.phase = if st.clock.paused { StagePhase.Paused } else { StagePhase.Playing };
+    }
+    st.decoded_packets += 1;
+    let _ = stage_emit(out_fx, count, StageEffect.DecodePacket { pkt: pkt });
+    stage_emit_packet_output(st, pkt, out_fx, count);
+    stage_finish_packet_tail(st, pkt, out_fx, count);
 }
 
 fn stage_handle_seek(
@@ -380,6 +402,23 @@ fn stage_handle_switch_track(
     }
 }
 
+fn stage_cmd_set_ab_loop(
+    st:     StageState&,
+    a_us:   i64,
+    b_us:   i64,
+    out_fx: StageEffect[:],
+    count:  i64&,
+) {
+    if a_us < 0 || a_us >= b_us {
+        st.fault_count += 1;
+        let _ = stage_emit(out_fx, count, StageEffect.Fault { status: StageStatus.InvalidArg });
+        return;
+    }
+    st.ab_enabled = true;
+    st.ab_a_us = a_us;
+    st.ab_b_us = b_us;
+}
+
 fn stage_handle_cmd(st: StageState&, cmd: StageCmd, out_fx: StageEffect[:], count: i64&) {
     match cmd {
         Play => {
@@ -404,14 +443,7 @@ fn stage_handle_cmd(st: StageState&, cmd: StageCmd, out_fx: StageEffect[:], coun
             }
         },
         SetAbLoop ab => {
-            if ab.a_us < 0 || ab.a_us >= ab.b_us {
-                st.fault_count += 1;
-                let _ = stage_emit(out_fx, count, StageEffect.Fault { status: StageStatus.InvalidArg });
-                return;
-            }
-            st.ab_enabled = true;
-            st.ab_a_us = ab.a_us;
-            st.ab_b_us = ab.b_us;
+            stage_cmd_set_ab_loop(st, ab.a_us, ab.b_us, out_fx, count);
         },
         ClearAbLoop => {
             st.ab_enabled = false;
@@ -436,6 +468,32 @@ fn stage_mark_track_fault(tr: TrackWatermark&) -> u32 {
     return tr.fault_streak;
 }
 
+fn stage_track_low_water(st: const StageState&, track: TrackRole) -> u32 {
+    match track {
+        Video => { return st.video.low_water; },
+        Audio => { return st.audio.low_water; },
+        Subtitle => { return st.sub.low_water; },
+    }
+}
+
+fn stage_handle_corrupted(st: StageState&, track: TrackRole, out_fx: StageEffect[:], count: i64&) {
+    st.fault_count += 1;
+    var streak: u32 = 0;
+    match track {
+        Video => { streak = stage_mark_track_fault(st.video); },
+        Audio => { streak = stage_mark_track_fault(st.audio); },
+        Subtitle => { streak = stage_mark_track_fault(st.sub); },
+    }
+    st.discontinuity_epoch += 1;
+    let _ = stage_emit(out_fx, count, StageEffect.FlushDecoder { track: track });
+    let _ = stage_emit(out_fx, count, StageEffect.Fault { status: StageStatus.DemuxError });
+    st.phase = if streak >= STAGE_MAX_FAULTS {
+        StagePhase.Faulted
+    } else {
+        StagePhase.Recovering
+    };
+}
+
 fn stage_handle_fault(
     st:     StageState&,
     track:  TrackRole,
@@ -446,16 +504,10 @@ fn stage_handle_fault(
     match code {
         Ok => {},
         NeedMoreInput => {
-            var min_b: u32 = STAGE_DEFAULT_LOW_WATER;
-            match track {
-                Video => { min_b = st.video.low_water; },
-                Audio => { min_b = st.audio.low_water; },
-                Subtitle => { min_b = st.sub.low_water; },
-            }
             let _ = stage_emit(out_fx, count, StageEffect.NeedBytes {
                 track:     track,
                 file_off:  0,
-                min_bytes: min_b,
+                min_bytes: stage_track_low_water(st, track),
             });
         },
         End => {
@@ -469,21 +521,7 @@ fn stage_handle_fault(
             }
         },
         InvalidHeader, Corrupted => {
-            st.fault_count += 1;
-            var streak: u32 = 0;
-            match track {
-                Video => { streak = stage_mark_track_fault(st.video); },
-                Audio => { streak = stage_mark_track_fault(st.audio); },
-                Subtitle => { streak = stage_mark_track_fault(st.sub); },
-            }
-            st.discontinuity_epoch += 1;
-            let _ = stage_emit(out_fx, count, StageEffect.FlushDecoder { track: track });
-            let _ = stage_emit(out_fx, count, StageEffect.Fault { status: StageStatus.DemuxError });
-            st.phase = if streak >= STAGE_MAX_FAULTS {
-                StagePhase.Faulted
-            } else {
-                StagePhase.Recovering
-            };
+            stage_handle_corrupted(st, track, out_fx, count);
         },
     }
 }

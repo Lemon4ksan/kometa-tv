@@ -96,7 +96,7 @@ Cost: removing allows out-of-bounds memory loads or writes inside AVX2 kernels.
 
 ### `stage/step.goose`
 
-[`stage/step.goose:204`](../stage/step.goose#L204) (`EpochGate`)
+[`stage/step.goose:290`](../stage/step.goose#L290) (`EpochGate`)
 
 reject packets tagged from a prior seek or track-switch epoch.
 
@@ -149,7 +149,7 @@ Cost: removing allows worker threads to observe stale pointers or lengths.
 
 ### `stage/clock_rule.goose`
 
-[`stage/clock_rule.goose:112`](../stage/clock_rule.goose#L112) (`stage/clock_rule.goose`)
+[`stage/clock_rule.goose:148`](../stage/clock_rule.goose#L148) (`stage/clock_rule.goose`)
 
 emitted `media_us` never moves backward on a tick.
 
