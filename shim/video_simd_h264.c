@@ -3911,7 +3911,7 @@ void ktv_h264_mt_bind_dpb(
     int64_t id,
     ktv_bytes_rw pool_y, ktv_bytes_rw pool_u, ktv_bytes_rw pool_v, ktv_i32_ro col_mvs_i32,
     int64_t num_slots, int64_t y_bytes, int64_t c_bytes, int64_t n4) {
-    if (id < 0 || id >= KTV_H264_MT_MAX_CTX || !g_h264_mt_ctxs[id].in_use) return;
+    if (id < 0 || id >= KTV_H264_MT_MAX_CTX) return;
     if (num_slots <= 0 || num_slots > 17 || y_bytes <= 0 || c_bytes <= 0 || n4 < 0) return;
     int64_t py = 0, pc = 0, cm = 0, cn4 = 0;
     if (!ktv_mul_i64_ok(num_slots, y_bytes, &py) ||
@@ -3921,22 +3921,26 @@ void ktv_h264_mt_bind_dpb(
     if (!pool_y.data || !pool_u.data || !pool_v.data) return;
     if (pool_y.len < py || pool_u.len < pc || pool_v.len < pc) return;
     if (cm > 0 && (!col_mvs_i32.data || col_mvs_i32.len < cm)) return;
+    ktv_h264_mt_spin_lock();
     ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
-    c->pool_y = pool_y.data;
-    c->pool_u = pool_u.data;
-    c->pool_v = pool_v.data;
-    c->pool_y_len = pool_y.len;
-    c->pool_u_len = pool_u.len;
-    c->pool_v_len = pool_v.len;
-    c->col_mvs_i32 = col_mvs_i32.data;
-    c->col_mvs_len = col_mvs_i32.len;
-    c->num_slots = num_slots;
-    c->y_bytes = y_bytes;
-    c->c_bytes = c_bytes;
-    c->n4 = n4;
-    // Invariant(H264MtDpbFence): issue release fence after publishing DPB pointers, lengths, and n4 into the MT context slot.
-    // Cost: removing allows worker threads to observe stale pointers or lengths.
-    __atomic_thread_fence(__ATOMIC_RELEASE);
+    if (c->in_use) {
+        c->pool_y = pool_y.data;
+        c->pool_u = pool_u.data;
+        c->pool_v = pool_v.data;
+        c->pool_y_len = pool_y.len;
+        c->pool_u_len = pool_u.len;
+        c->pool_v_len = pool_v.len;
+        c->col_mvs_i32 = col_mvs_i32.data;
+        c->col_mvs_len = col_mvs_i32.len;
+        c->num_slots = num_slots;
+        c->y_bytes = y_bytes;
+        c->c_bytes = c_bytes;
+        c->n4 = n4;
+        // Invariant(H264MtDpbFence): issue release fence after publishing DPB pointers, lengths, and n4 into the MT context slot.
+        // Cost: removing allows worker threads to observe stale pointers or lengths.
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+    }
+    ktv_h264_mt_spin_unlock();
 }
 
 int32_t ktv_h264_mt_pull_slot(
