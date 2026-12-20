@@ -184,7 +184,7 @@ fn av1_decode_ac_hi_br(
     let base: i64 = if y_flag { 14 } else { 7 };
     // Invariant(av1_decode_ac_hi_br): clamp mag63 into 0..6 so base + m stays inside the 21-entry coef_br_tok stride.
     // Cost: removing indexes past the current context band into the next plane table.
-    let m:    i64 = if mag63 > 12 { 6 } else { (mag63 + 1) >> 1 };
+    let m: i64 = if mag63 > 12 { 6 } else { (mag63 + 1) >> 1 };
     let hi_c = ((tx_ctx_lo * 2 + chroma) * 21 + base + m) * 4;
     return av1_msac_decode_hi_tok_at(ts.msac, src, ts.cdf.coef_br_tok[..], hi_c);
 }
