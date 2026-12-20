@@ -140,7 +140,7 @@ spinlock on g_h264_mt_lock.
 
 Cost: removing lets concurrent decoders allocate or clear the same slot.
 
-[`shim/video_simd_h264.c:3937`](../shim/video_simd_h264.c#L3937) (`H264MtDpbFence`)
+[`shim/video_simd_h264.c:3939`](../shim/video_simd_h264.c#L3939) (`H264MtDpbFence`)
 
 issue release fence after publishing DPB pointers, lengths, and n4 into the MT
 context slot.

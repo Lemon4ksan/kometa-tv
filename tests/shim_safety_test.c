@@ -1117,8 +1117,12 @@ static void test_h264_kernels(void) {
     assert(ktv_h264_mt_commit_slot(hctx, 0, (ktv_bytes_ro){hdst_y, 8}, (ktv_bytes_ro){hdst_u, sizeof(hdst_u)}, (ktv_bytes_ro){hdst_v, sizeof(hdst_v)}) == 0);
     int64_t hctx2 = ktv_h264_mt_alloc_ctx();
     assert(hctx2 >= 0);
+    ktv_h264_mt_bind_dpb(hctx2, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 2 * 16 * 4}, 0, 64 * 64, 32 * 32, 16);
+    ktv_h264_mt_bind_dpb(hctx2, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 2 * 16 * 4}, 18, 64 * 64, 32 * 32, 16);
+    ktv_h264_mt_bind_dpb(hctx2, (ktv_bytes_rw){pool_y, 8}, pu_h, pv_h, (ktv_i32_ro){col_src, 2 * 16 * 4}, 2, 64 * 64, 32 * 32, 16);
     ktv_h264_mt_bind_dpb(hctx2, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 2 * 16 * 4}, 2, INT64_MAX, 32 * 32, 16);
     ktv_h264_mt_bind_dpb(hctx2, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 2 * 16 * 4}, 2, 64 * 64, 32 * 32, INT64_MAX);
+    ktv_h264_mt_bind_dpb(hctx2, py_h, pu_h, pv_h, (ktv_i32_ro){NULL, 0}, 2, 64 * 64, 32 * 32, 16);
     assert(ktv_h264_mt_pull_slot(hctx2, 0, (ktv_bytes_rw){hdst_y, sizeof(hdst_y)}, (ktv_bytes_rw){hdst_u, sizeof(hdst_u)}, (ktv_bytes_rw){hdst_v, sizeof(hdst_v)}, (ktv_i32_rw){col_dst, 64}) == 0);
     ktv_h264_mt_free_ctx(hctx2);
 
@@ -1127,7 +1131,10 @@ static void test_h264_kernels(void) {
     ktv_h264_mt_free_ctx(-1);
     ktv_h264_mt_free_ctx(9999);
     ktv_h264_mt_bind_dpb(-1, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 128}, 2, 64 * 64, 32 * 32, 16);
+    ktv_h264_mt_bind_dpb(8, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 128}, 2, 64 * 64, 32 * 32, 16);
     ktv_h264_mt_bind_dpb(hctx, py_h, pu_h, pv_h, (ktv_i32_ro){col_src, 128}, 2, 64 * 64, 32 * 32, 16);
+    assert(ktv_h264_mt_pull_slot(hctx, 0, (ktv_bytes_rw){hdst_y, sizeof(hdst_y)}, (ktv_bytes_rw){hdst_u, sizeof(hdst_u)}, (ktv_bytes_rw){hdst_v, sizeof(hdst_v)}, (ktv_i32_rw){col_dst, 64}) == 0);
+    assert(ktv_h264_mt_commit_slot(hctx, 0, (ktv_bytes_ro){hdst_y, sizeof(hdst_y)}, (ktv_bytes_ro){hdst_u, sizeof(hdst_u)}, (ktv_bytes_ro){hdst_v, sizeof(hdst_v)}) == 0);
     ktv_h264_mt_begin_job(-1, 0);
     ktv_h264_mt_begin_job(hctx, -1);
     ktv_h264_mt_begin_job(hctx, 99);
