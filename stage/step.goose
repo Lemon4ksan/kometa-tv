@@ -106,7 +106,7 @@ fn stage_append_track(
             if tr.buffered_bytes < tr.low_water && !tr.eos {
                 let _ = stage_emit(out_fx, count, StageEffect.NeedBytes {
                     track:     track,
-                    file_off:  off as! u64,
+                    file_off:  off,
                     min_bytes: tr.low_water - tr.buffered_bytes,
                 });
             }
@@ -114,7 +114,7 @@ fn stage_append_track(
     } else if tr.buffered_bytes < tr.low_water && !tr.eos {
         let _ = stage_emit(out_fx, count, StageEffect.NeedBytes {
             track:     track,
-            file_off:  off as! u64,
+            file_off:  off,
             min_bytes: tr.low_water - tr.buffered_bytes,
         });
     }
@@ -224,7 +224,7 @@ fn stage_handle_packet(
     }
 
     if pkt.track == TrackRole.Video && pkt_is_keyframe(pkt) {
-        stage_record_keyframe(st, pkt.pts_us, pkt.off as! u64);
+        stage_record_keyframe(st, pkt.pts_us, pkt.off);
     }
 
     if st.ab_enabled && pkt.track == TrackRole.Video && pkt.pts_us >= st.ab_b_us {
@@ -292,7 +292,7 @@ fn stage_handle_packet(
         if need_more {
             let _ = stage_emit(out_fx, count, StageEffect.NeedBytes {
                 track:     pkt.track,
-                file_off:  (pkt.off as! u64) + (pkt.len as! u64),
+                file_off:  (pkt.off as! u64) + pkt.len,
                 min_bytes: rem,
             });
         }

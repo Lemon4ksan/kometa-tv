@@ -36,7 +36,7 @@ Stage module data flow ([`stage/ir.goose:6`](../stage/ir.goose#L6))
 
 ### `app/main.goose`
 
-[`app/main.goose:558`](../app/main.goose#L558) (`TextureBounds`)
+[`app/main.goose:559`](../app/main.goose#L559) (`TextureBounds`)
 
 reject frame dimensions outside 1..8192 and short RGBA buffers before rotation
 or GPU upload.
@@ -107,7 +107,7 @@ SwitchTrack.
 
 ### `app/main.goose`
 
-[`app/main.goose:1419`](../app/main.goose#L1419) (`WorkerQueue`)
+[`app/main.goose:1420`](../app/main.goose#L1420) (`WorkerQueue`)
 
 while paused and not must_deliver, block in qget until a VideoCmd wakes the
 worker.
@@ -159,7 +159,7 @@ Cost: if removed, audio clock stalls or negative jumps rewind video pacing.
 
 ### `app/main.goose`
 
-[`app/main.goose:4969`](../app/main.goose#L4969) (`Win32Shell`)
+[`app/main.goose:4970`](../app/main.goose#L4970) (`Win32Shell`)
 
 poll native OLE drag hover outside Raven because goose-raven exposes no drop
 target hook.
@@ -167,7 +167,7 @@ target hook.
 Cost: removing disables visual drop feedback over the standby and video
 viewport.
 
-[`app/main.goose:4995`](../app/main.goose#L4995) (`FrameWait`)
+[`app/main.goose:4996`](../app/main.goose#L4996) (`FrameWait`)
 
 drop wait_s to 2 ms during seek drags and 6 ms while playing instead of 30 ms
 idle sleep.

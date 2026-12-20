@@ -9,6 +9,7 @@ import kometa_tv from "..";
 import mt from "../mt";
 import ui from "../ui";
 import kometa from "github.com/Lemon4ksan/kometa-fm@v0.1.0";
+import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
 import audio from "github.com/Lemon4ksan/goose-audio@v0.1.0";
 import raven from "github.com/Lemon4ksan/goose-raven@v0.6.1";
 

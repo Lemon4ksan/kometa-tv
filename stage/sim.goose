@@ -38,13 +38,13 @@ fn sim_hash_effect(h: u64&, fx: StageEffect) {
         NeedBytes nb => {
             sim_hash_u64(h, 1);
             sim_hash_u64(h, nb.file_off);
-            sim_hash_u64(h, nb.min_bytes as! u64);
+            sim_hash_u64(h, nb.min_bytes);
         },
         DecodePacket dp => {
             sim_hash_u64(h, 2);
-            sim_hash_u64(h, dp.pkt.off as! u64);
+            sim_hash_u64(h, dp.pkt.off);
             sim_hash_u64(h, dp.pkt.pts_us as! u64);
-            sim_hash_u64(h, dp.pkt.epoch as! u64);
+            sim_hash_u64(h, dp.pkt.epoch);
         },
         PresentFrame pf => {
             sim_hash_u64(h, 3);
@@ -65,12 +65,12 @@ fn sim_hash_effect(h: u64&, fx: StageEffect) {
         },
         EmitSubtitle es => {
             sim_hash_u64(h, 7);
-            sim_hash_u64(h, es.cue_idx as! u64);
+            sim_hash_u64(h, es.cue_idx);
             sim_hash_u64(h, es.start_us as! u64);
         },
         SwitchAudioTrack sw => {
             sim_hash_u64(h, 8);
-            sim_hash_u64(h, sw.index as! u64);
+            sim_hash_u64(h, sw.index);
             sim_hash_u64(h, sw.resync_pts_us as! u64);
         },
         RecoverFallbackClock rf => {

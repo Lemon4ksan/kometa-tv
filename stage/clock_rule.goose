@@ -69,7 +69,7 @@ fn clock_advance_wall(clk: SyncClockState&, wall_ns: u64) {
     };
     guard delta_us > 0 else { return; }
     let sp: i64 = stage_clamp_speed(clk.speed_milli);
-    if sp == (STAGE_SPEED_DEFAULT_MILLI as! i64) {
+    if sp == STAGE_SPEED_DEFAULT_MILLI {
         clk.wall_pos_us = stage_sat_add_i64(clk.wall_pos_us, delta_us);
         return;
     }
