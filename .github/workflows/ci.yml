@@ -36,7 +36,10 @@ jobs:
             tools/stamp_win32_exe.py \
             tools/package_dist.py \
             tools/diff_oracle.py \
-            tools/bench_vs_ref.py
+            tools/bench_vs_ref.py \
+            tools/logbook.py
+      - name: Verify codebase internals logbook
+        run: python tools/logbook.py --check
       - name: Verify generated Win32 assets are up to date
         run: |
           python tools/gen_win32_assets.py --out-dir app

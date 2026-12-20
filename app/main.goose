@@ -556,6 +556,8 @@ fn upload_display_texture_fields(
     w:        i32,
     h:        i32,
 ) {
+    // Defense(TextureBounds): reject frame dimensions outside 1..8192 and short RGBA buffers before rotation or GPU upload.
+    // Cost: removing allows oversized allocations or out-of-bounds reads during rotation.
     guard w > 0 && h > 0 && w <= 8192 && h <= 8192 else { return; }
     let w64: i64 = w;
     let h64: i64 = h;
@@ -1415,6 +1417,8 @@ fn try_qput_video_frame(
 }
 
 fn worker_wait_frame_queue(s: kometa_av::AvSession&, ctrl: kometa_av::VideoWorkerCtrl&, must_deliver: bool) -> bool {
+    // Invariant(WorkerQueue): while paused and not must_deliver, block in qget until a VideoCmd wakes the worker.
+    // Cost: removing spins the video worker on a full frame queue.
     if !must_deliver && !ctrl.playing {
         let cmd = qget<kometa_av::VideoCmd>();
         drain_telemetry_cmds(s);
@@ -4963,6 +4967,8 @@ fn run_frame_loop(
         st.hud_st.now_us = now_us;
 
         sync_canvas_state(win, st);
+        // Quirk(Win32Shell): poll native OLE drag hover outside Raven because goose-raven exposes no drop target hook.
+        // Cost: removing disables visual drop feedback over the standby and video viewport.
         st.hud_st.drop_active = ktv_shell_drop_hover() != 0;
         if consume_dropped_files(pl, st.hud_st, now_us) {
             st.pending_track_switch = true;
@@ -4987,6 +4993,8 @@ fn run_frame_loop(
         render_player_frame(dl, lay, st, aw, title, sub_text[..]);
         let _ = raven::submit_display_list(win, dl);
         let _ = raven::gfx_draw_frame();
+        // Quirk(FrameWait): drop wait_s to 2 ms during seek drags and 6 ms while playing instead of 30 ms idle sleep.
+        // Cost: removing adds visible seek scrub latency and jerky frame pacing.
         let wait_s = if st.hud_st.dragging_seek || st.seeking_exact { 0.002 } else if st.hud_st.paused { 0.03 } else { 0.006 };
         let _ = raven::gfx_wait_frame(wait_s);
     }

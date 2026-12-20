@@ -42,11 +42,15 @@ fn av1_read_mv_residual(ts: Av1TileState&, src: const u8[:], mv: Av1Mv&, use_fp:
     var dx: i32 = 0;
     if (j & AV1_MV_JOINT_V) != 0 { dy = av1_read_mv_component(ts, src, 0, use_fp, use_hp); }
     if (j & AV1_MV_JOINT_H) != 0 { dx = av1_read_mv_component(ts, src, 1, use_fp, use_hp); }
+    // Invariant(av1_read_mv_residual): clamp accumulated MV components into i16 range -32768..32767 after adding residual deltas.
+    // Cost: removing wraps motion vectors across signs and corrupts inter prediction.
     mv.y = av1_iclip(mv.y + dy, -32768, 32767) as! i16;
     mv.x = av1_iclip(mv.x + dx, -32768, 32767) as! i16;
 }
 
 fn av1_findoddzero(buf: const u8[:], off: i64, cnt: i32) -> bool {
+    // Defense(OddZeroBounds): reject empty counts or offsets whose last even index exceeds buf.len before scanning.
+    // Cost: removing reads past the end of the source slice on truncated inputs.
     guard cnt > 0 && off >= 0 && off + ((cnt as! i64) - 1) * 2 < buf.len else { return false; }
     for n in 0..cnt {
         if buf[off + n * 2] == 0 { return true; }
@@ -1390,6 +1394,8 @@ fn av1_update_inter_side(
     let cnt: i64 = sz4;
     if cnt <= 0 { return; }
     let po = pal_off + o;
+    // Defense(EdgeBlockCap): cap off + cnt at 32 and verify pal_uv slice length before filling superblock edge arrays.
+    // Cost: removing overflows the 32-slot edge arrays or pal_uv during inter updates.
     guard o >= 0 && o + cnt <= 32 && po >= 0 && po <= pal_uv.len else { return; }
     let puv = pal_uv[po..];
     guard cnt <= puv.len else { return; }

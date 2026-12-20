@@ -182,7 +182,9 @@ fn av1_decode_ac_hi_br(
     mag63:     i32,
 ) -> i32 {
     let base: i64 = if y_flag { 14 } else { 7 };
-    let m:    i64 = if mag63 > 12 { 6 } else { (mag63 + 1) >> 1 };
+    // Invariant(av1_decode_ac_hi_br): clamp mag63 into 0..6 so base + m stays inside the 21-entry coef_br_tok stride.
+    // Cost: removing indexes past the current context band into the next plane table.
+    let m: i64 = if mag63 > 12 { 6 } else { (mag63 + 1) >> 1 };
     let hi_c = ((tx_ctx_lo * 2 + chroma) * 21 + base + m) * 4;
     return av1_msac_decode_hi_tok_at(ts.msac, src, ts.cdf.coef_br_tok[..], hi_c);
 }
@@ -243,6 +245,8 @@ checkfree inline fn av1_ac_2d_ctx(
     lo_sub:     const u8[:],
     hi_mag_out: i32&,
 ) -> i64 {
+    // Defense(SliceBounds): validate minimum lengths on levels, stride, and offset lookup slices before 2D AC context reads.
+    // Cost: removing exposes bounds traps on malformed or undersized tile context slices.
     guard lv.len >= 65 && stride >= 4 && stride <= 32 && lo_sub.len >= 25 else {
         hi_mag_out = 0;
         return 0;
@@ -355,6 +359,8 @@ fn av1_decode_ac_tokens_2d(
     let cdf2d = ts.cdf.coef_base_tok_2d[..];
     let lo_tbl = AV1_LO_CTX_OFFSETS[..];
     let cdf_base = tx_ctx * 104;
+    // Defense(TableRange): verify scan, level, coefficient, lookup, and CDF slice bounds before entering the 2D AC loop.
+    // Cost: removing triggers bounds faults when truncated or bad shift values reach AC decode.
     guard levels.len >= 1280 && cf.len >= 1024 && stride >= 4 && stride <= 32 && lo_off >= 0 && lo_off <= lo_tbl.len && cdf_base >= 0 && cdf_base <= cdf2d.len else { return rc_cur; }
     let lo_sub = lo_tbl[lo_off..];
     let cdf_sub = cdf2d[cdf_base..];
