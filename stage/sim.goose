@@ -169,186 +169,194 @@ fn sim_step_and_check(
     }
 }
 
+struct SimCtx {
+    rng:         u64                     = 0,
+    st:          StageState              = StageState { .. },
+    rep:         SimReport               = SimReport { .. },
+    fx_buf:      StageEffect[SIM_FX_CAP] = [StageEffect.Fault { status: StageStatus.Ok }; SIM_FX_CAP],
+    now_ns:      u64                     = 1_000_000,
+    audio_hw_us: i64                     = 0,
+    next_pts_us: i64                     = 0,
+    next_off:    u32                     = 0,
+    closed:      bool                    = false,
+}
+
+fn sim_run_one_step(ctx: SimCtx&) {
+    let r = sim_next_u64(ctx.rng);
+    let op = r % 12;
+    ctx.now_ns += 16_667_000 + ((r >> 8) % 20_000_000);
+
+    if op == 0 || op == 1 {
+        // Asymmetric MSE video/audio append, sometimes overflowing or empty EOS.
+        let is_vid = ((r >> 16) & 1) == 0;
+        let track = if is_vid { TrackRole.Video } else { TrackRole.Audio };
+        let seg_len: u32 = if ((r >> 20) % 16) == 0 {
+            STAGE_MAX_BUF_BYTES
+        } else {
+            32_768 + (((r >> 24) % 98_304) as! u32)
+        };
+        let base = if ((r >> 32) % 8) == 0 && ctx.next_pts_us > 50_000 { ctx.next_pts_us - 40_000 } else { ctx.next_pts_us };
+        sim_step_and_check(
+            ctx.st, ctx.rep,
+            StageInput.AppendSegment { track: track, off: ctx.next_off, len: seg_len, base_pts_us: base, now_ns: ctx.now_ns, eos: false },
+            ctx.fx_buf[..], ctx.closed, false, false, false, false,
+        );
+        ctx.next_off += 4096;
+    } else if op == 2 || op == 3 || op == 4 {
+        // Normal, stale-epoch, or truncated/non-monotonic DTS packets.
+        let stale = ((r >> 17) % 7) == 0;
+        let bad_dts = ((r >> 21) % 9) == 0;
+        let is_kf = ((r >> 25) % 4) == 0;
+        let ep = if stale && ctx.st.discontinuity_epoch > 0 { ctx.st.discontinuity_epoch - 1 } else { ctx.st.discontinuity_epoch };
+        let dts = if bad_dts { -500 } else { ctx.next_pts_us };
+        let fl: u8 = if is_kf { PKT_FLAG_KEYFRAME } else { 0 };
+        let pkt = PacketSpan {
+            track:     if ((r >> 28) % 3) == 0 { TrackRole.Audio } else { TrackRole.Video },
+            container: ctx.st.container,
+            codec:     if ((r >> 28) % 3) == 0 { CodecTag.Aac } else { CodecTag.H264 },
+            off:       ctx.next_off,
+            len:       16_384,
+            pts_us:    ctx.next_pts_us,
+            dts_us:    dts,
+            dur_us:    33_333,
+            epoch:     ep,
+            flags:     fl,
+        };
+        sim_step_and_check(ctx.st, ctx.rep, StageInput.PacketReady { pkt: pkt }, ctx.fx_buf[..], ctx.closed, false, false, false, false);
+        if !bad_dts && !stale {
+            ctx.next_pts_us += 33_333;
+        }
+        ctx.next_off += 1024;
+    } else if op == 5 || op == 6 {
+        // Clock skew, +/-10s jump, stall, valid->invalid->valid, and speed clamp extremes.
+        let mode = (r >> 19) % 5;
+        var a_valid = true;
+        if mode == 0 {
+            a_valid = false;
+        } else if mode == 1 {
+            ctx.audio_hw_us += 10_000_000;
+        } else if mode == 2 {
+            ctx.audio_hw_us = if ctx.audio_hw_us > 1_000_000 { ctx.audio_hw_us - 1_000_000 } else { -100 };
+        } else {
+            ctx.audio_hw_us += 25_000;
+        }
+        let raw_sp: u16 = match ((r >> 27) % 4) {
+            0 => 100,
+            1 => 8000,
+            2 => 1500,
+            _ => 1000,
+        };
+        sim_step_and_check(
+            ctx.st, ctx.rep,
+            StageInput.ClockTick { audio_hw_us: ctx.audio_hw_us, audio_valid: a_valid, wall_ns: ctx.now_ns, speed_milli: raw_sp },
+            ctx.fx_buf[..], ctx.closed, false, false, true, false,
+        );
+    } else if op == 7 {
+        let tgt = ((r >> 15) % 130_000_000) as! i64;
+        let seek_t = if ((r >> 33) & 1) == 0 { tgt } else { -5000 };
+        ctx.rep.seeks += 1;
+        sim_step_and_check(
+            ctx.st, ctx.rep,
+            StageInput.Seek { target_us: seek_t, accurate: ((r >> 34) & 1) == 0, now_ns: ctx.now_ns },
+            ctx.fx_buf[..], ctx.closed, false, true, false, false,
+        );
+        ctx.next_pts_us = if seek_t > 0 { seek_t } else { 0 };
+    } else if op == 8 {
+        let sw_role = match ((r >> 18) % 3) {
+            0 => TrackRole.Video,
+            1 => TrackRole.Audio,
+            _ => TrackRole.Subtitle,
+        };
+        ctx.rep.switches += 1;
+        sim_step_and_check(
+            ctx.st, ctx.rep,
+            StageInput.SwitchTrack { track: sw_role, index: ((r >> 22) % 4) as! u16, target_pts_us: ctx.next_pts_us },
+            ctx.fx_buf[..], ctx.closed, false, false, false, false,
+        );
+    } else if op == 9 {
+        let fcode = if ((r >> 16) & 1) == 0 { DemuxStatusTag.Corrupted } else { DemuxStatusTag.NeedMoreInput };
+        sim_step_and_check(
+            ctx.st, ctx.rep,
+            StageInput.StreamFault { track: TrackRole.Video, code: fcode },
+            ctx.fx_buf[..], ctx.closed, false, false, false, false,
+        );
+    } else if op == 10 {
+        let cmd_sel = (r >> 14) % 5;
+        if cmd_sel == 0 {
+            sim_step_and_check(
+                ctx.st, ctx.rep,
+                StageInput.PlaybackCmd { cmd: StageCmd.SetAbLoop { a_us: 50_000, b_us: 50_000 } },
+                ctx.fx_buf[..], ctx.closed, false, false, false, false,
+            );
+        } else if cmd_sel == 1 {
+            sim_step_and_check(
+                ctx.st, ctx.rep,
+                StageInput.PlaybackCmd { cmd: StageCmd.Pause },
+                ctx.fx_buf[..], ctx.closed, false, false, false, false,
+            );
+        } else if cmd_sel == 2 {
+            sim_step_and_check(
+                ctx.st, ctx.rep,
+                StageInput.PlaybackCmd { cmd: StageCmd.Play },
+                ctx.fx_buf[..], ctx.closed, false, false, false, false,
+            );
+        } else if cmd_sel == 3 {
+            sim_step_and_check(
+                ctx.st, ctx.rep,
+                StageInput.PlaybackCmd { cmd: StageCmd.Close },
+                ctx.fx_buf[..], ctx.closed, false, false, false, false,
+            );
+            ctx.closed = true;
+        } else {
+            sim_step_and_check(
+                ctx.st, ctx.rep,
+                StageInput.OpenStream {
+                    container:   ContainerTag.Mp4,
+                    video_codec: CodecTag.Av1,
+                    audio_codec: CodecTag.Opus,
+                    duration_us: 60_000_000,
+                    now_ns:      ctx.now_ns,
+                },
+                ctx.fx_buf[..], ctx.closed, true, false, false, false,
+            );
+            ctx.closed = false;
+            ctx.next_pts_us = 0;
+            ctx.audio_hw_us = 0;
+        }
+    } else {
+        let fmt = if ((r >> 12) & 1) == 0 { PlaylistFormat.M3u8 } else { PlaylistFormat.Xmltv };
+        sim_step_and_check(
+            ctx.st, ctx.rep,
+            StageInput.PlaylistText { kind: fmt, off: 0, len: 128 },
+            ctx.fx_buf[..], ctx.closed, false, false, false, true,
+        );
+    }
+}
+
 // Runs a deterministic fault simulation for `seed` across `total_steps` events.
 fn run_sim(seed: u64, total_steps: i64) -> SimReport {
-    var rng = seed;
-    var st = StageState { .. };
-    var rep = SimReport { .. };
-    var fx_buf:      StageEffect[SIM_FX_CAP] = [StageEffect.Fault { status: StageStatus.Ok }; SIM_FX_CAP];
-    var now_ns:      u64                     = 1_000_000;
-    var audio_hw_us: i64                     = 0;
-    var next_pts_us: i64                     = 0;
-    var next_off:    u32                     = 0;
-    var closed = false;
+    var ctx = SimCtx { rng: seed, .. };
 
     let open_in = StageInput.OpenStream {
-        container:   if (sim_next_u64(rng) & 1) == 0 { ContainerTag.Mp4 } else { ContainerTag.Webm },
+        container:   if (sim_next_u64(ctx.rng) & 1) == 0 { ContainerTag.Mp4 } else { ContainerTag.Webm },
         video_codec: CodecTag.H264,
         audio_codec: CodecTag.Aac,
         duration_us: 120_000_000,
-        now_ns:      now_ns,
+        now_ns:      ctx.now_ns,
     };
-    sim_step_and_check(st, rep, open_in, fx_buf[..], false, true, false, false, false);
+    sim_step_and_check(ctx.st, ctx.rep, open_in, ctx.fx_buf[..], false, true, false, false, false);
 
     // Explicitly exercise PlaylistText Unsupported rejection early on every seed.
     let pl_fmt = if (seed & 1) == 0 { PlaylistFormat.M3u8 } else { PlaylistFormat.Xmltv };
     sim_step_and_check(
-        st, rep,
+        ctx.st, ctx.rep,
         StageInput.PlaylistText { kind: pl_fmt, off: 0, len: 64 },
-        fx_buf[..], false, false, false, false, true,
+        ctx.fx_buf[..], false, false, false, false, true,
     );
 
     let steps_to_run = if total_steps > 0 { total_steps } else { 1 };
     for _ in steps_to_run {
-        let r = sim_next_u64(rng);
-        let op = r % 12;
-        now_ns += 16_667_000 + ((r >> 8) % 20_000_000);
-
-        if op == 0 || op == 1 {
-            // Asymmetric MSE video/audio append, sometimes overflowing or empty EOS.
-            let is_vid = ((r >> 16) & 1) == 0;
-            let track = if is_vid { TrackRole.Video } else { TrackRole.Audio };
-            let seg_len: u32 = if ((r >> 20) % 16) == 0 {
-                STAGE_MAX_BUF_BYTES
-            } else {
-                32_768 + (((r >> 24) % 98_304) as! u32)
-            };
-            let base = if ((r >> 32) % 8) == 0 && next_pts_us > 50_000 { next_pts_us - 40_000 } else { next_pts_us };
-            sim_step_and_check(
-                st, rep,
-                StageInput.AppendSegment { track: track, off: next_off, len: seg_len, base_pts_us: base, now_ns: now_ns, eos: false },
-                fx_buf[..], closed, false, false, false, false,
-            );
-            next_off += 4096;
-        } else if op == 2 || op == 3 || op == 4 {
-            // Normal, stale-epoch, or truncated/non-monotonic DTS packets.
-            let stale = ((r >> 17) % 7) == 0;
-            let bad_dts = ((r >> 21) % 9) == 0;
-            let is_kf = ((r >> 25) % 4) == 0;
-            let ep = if stale && st.discontinuity_epoch > 0 { st.discontinuity_epoch - 1 } else { st.discontinuity_epoch };
-            let dts = if bad_dts { -500 } else { next_pts_us };
-            let fl: u8 = if is_kf { PKT_FLAG_KEYFRAME } else { 0 };
-            let pkt = PacketSpan {
-                track:     if ((r >> 28) % 3) == 0 { TrackRole.Audio } else { TrackRole.Video },
-                container: st.container,
-                codec:     if ((r >> 28) % 3) == 0 { CodecTag.Aac } else { CodecTag.H264 },
-                off:       next_off,
-                len:       16_384,
-                pts_us:    next_pts_us,
-                dts_us:    dts,
-                dur_us:    33_333,
-                epoch:     ep,
-                flags:     fl,
-            };
-            sim_step_and_check(st, rep, StageInput.PacketReady { pkt: pkt }, fx_buf[..], closed, false, false, false, false);
-            if !bad_dts && !stale {
-                next_pts_us += 33_333;
-            }
-            next_off += 1024;
-        } else if op == 5 || op == 6 {
-            // Clock skew, +/-10s jump, stall, valid->invalid->valid, and speed clamp extremes.
-            let mode = (r >> 19) % 5;
-            var a_valid = true;
-            if mode == 0 {
-                a_valid = false;
-            } else if mode == 1 {
-                audio_hw_us += 10_000_000;
-            } else if mode == 2 {
-                audio_hw_us = if audio_hw_us > 1_000_000 { audio_hw_us - 1_000_000 } else { -100 };
-            } else {
-                audio_hw_us += 25_000;
-            }
-            let raw_sp: u16 = match ((r >> 27) % 4) {
-                0 => 100,
-                1 => 8000,
-                2 => 1500,
-                _ => 1000,
-            };
-            sim_step_and_check(
-                st, rep,
-                StageInput.ClockTick { audio_hw_us: audio_hw_us, audio_valid: a_valid, wall_ns: now_ns, speed_milli: raw_sp },
-                fx_buf[..], closed, false, false, true, false,
-            );
-        } else if op == 7 {
-            let tgt = ((r >> 15) % 130_000_000) as! i64;
-            let seek_t = if ((r >> 33) & 1) == 0 { tgt } else { -5000 };
-            rep.seeks += 1;
-            sim_step_and_check(
-                st, rep,
-                StageInput.Seek { target_us: seek_t, accurate: ((r >> 34) & 1) == 0, now_ns: now_ns },
-                fx_buf[..], closed, false, true, false, false,
-            );
-            next_pts_us = if seek_t > 0 { seek_t } else { 0 };
-        } else if op == 8 {
-            let sw_role = match ((r >> 18) % 3) {
-                0 => TrackRole.Video,
-                1 => TrackRole.Audio,
-                _ => TrackRole.Subtitle,
-            };
-            rep.switches += 1;
-            sim_step_and_check(
-                st, rep,
-                StageInput.SwitchTrack { track: sw_role, index: ((r >> 22) % 4) as! u16, target_pts_us: next_pts_us },
-                fx_buf[..], closed, false, false, false, false,
-            );
-        } else if op == 9 {
-            let fcode = if ((r >> 16) & 1) == 0 { DemuxStatusTag.Corrupted } else { DemuxStatusTag.NeedMoreInput };
-            sim_step_and_check(
-                st, rep,
-                StageInput.StreamFault { track: TrackRole.Video, code: fcode },
-                fx_buf[..], closed, false, false, false, false,
-            );
-        } else if op == 10 {
-            let cmd_sel = (r >> 14) % 5;
-            if cmd_sel == 0 {
-                sim_step_and_check(
-                    st, rep,
-                    StageInput.PlaybackCmd { cmd: StageCmd.SetAbLoop { a_us: 50_000, b_us: 50_000 } },
-                    fx_buf[..], closed, false, false, false, false,
-                );
-            } else if cmd_sel == 1 {
-                sim_step_and_check(
-                    st, rep,
-                    StageInput.PlaybackCmd { cmd: StageCmd.Pause },
-                    fx_buf[..], closed, false, false, false, false,
-                );
-            } else if cmd_sel == 2 {
-                sim_step_and_check(
-                    st, rep,
-                    StageInput.PlaybackCmd { cmd: StageCmd.Play },
-                    fx_buf[..], closed, false, false, false, false,
-                );
-            } else if cmd_sel == 3 {
-                sim_step_and_check(
-                    st, rep,
-                    StageInput.PlaybackCmd { cmd: StageCmd.Close },
-                    fx_buf[..], closed, false, false, false, false,
-                );
-                closed = true;
-            } else {
-                sim_step_and_check(
-                    st, rep,
-                    StageInput.OpenStream {
-                        container:   ContainerTag.Mp4,
-                        video_codec: CodecTag.Av1,
-                        audio_codec: CodecTag.Opus,
-                        duration_us: 60_000_000,
-                        now_ns:      now_ns,
-                    },
-                    fx_buf[..], closed, true, false, false, false,
-                );
-                closed = false;
-                next_pts_us = 0;
-                audio_hw_us = 0;
-            }
-        } else {
-            let fmt = if ((r >> 12) & 1) == 0 { PlaylistFormat.M3u8 } else { PlaylistFormat.Xmltv };
-            sim_step_and_check(
-                st, rep,
-                StageInput.PlaylistText { kind: fmt, off: 0, len: 128 },
-                fx_buf[..], closed, false, false, false, true,
-            );
-        }
+        sim_run_one_step(ctx);
     }
-    return rep;
+    return ctx.rep;
 }

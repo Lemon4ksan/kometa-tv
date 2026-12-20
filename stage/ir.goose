@@ -278,16 +278,16 @@ fn stage_find_keyframe(st: const StageState&, target_us: i64) -> i64, u64 {
         return 0, 0;
     }
     var best_pts: i64 = st.keyframes[0].pts_us;
-    var best_off: u64 = st.keyframes[0].file_off;
+    var best_idx: i64 = 0;
     for i in n {
         let slot = st.keyframes[i];
         if slot.pts_us <= target_us && slot.pts_us >= best_pts {
             best_pts = slot.pts_us;
-            best_off = slot.file_off;
+            best_idx = i;
         }
     }
     if best_pts > target_us {
         return 0, 0;
     }
-    return best_pts, best_off;
+    return best_pts, st.keyframes[best_idx].file_off;
 }
