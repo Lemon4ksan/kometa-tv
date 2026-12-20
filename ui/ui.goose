@@ -8,7 +8,6 @@ import std;
 import av from "../av";
 import kometa_tv from "..";
 import kometa from "github.com/Lemon4ksan/kometa-fm@v0.1.0";
-import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
 import raven from "github.com/Lemon4ksan/goose-raven@v0.6.1";
 
 import .icons;

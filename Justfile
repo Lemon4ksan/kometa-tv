@@ -61,6 +61,12 @@ fmt-check:
 lint:
     ruff check tools/
 
+logbook:
+    python tools/logbook.py
+
+logbook-check:
+    python tools/logbook.py --check
+
 oracle *args:
     python tools/diff_oracle.py {{ args }}
 

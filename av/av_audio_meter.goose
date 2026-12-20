@@ -6,7 +6,6 @@ namespace kometa_av;
 
 import std;
 import kometa from "github.com/Lemon4ksan/kometa-fm@v0.1.0";
-import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
 
 const METER_FFT_SIZE:        i64 = 1024;
 const METER_FFT_MASK:        i64 = 1023;

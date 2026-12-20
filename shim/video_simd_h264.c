@@ -14,6 +14,8 @@
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
+// Quirk(Avx2PerFn): apply target("avx2") per kernel instead of -mavx2 globally so baseline x64 CPUs stay safe.
+// Cost: removing emits AVX2 instructions in scalar paths and crashes older CPUs.
 #define H264_TARGET_AVX2 __attribute__((target("avx2")))
 #define H264_TARGET_SSE2 __attribute__((target("sse2")))
 #else
@@ -62,6 +64,8 @@ static inline uint64_t h264_load_u64(const uint8_t *p) {
 }
 
 static inline int64_t h264_clamp_coord_add(int64_t base, int64_t delta, int64_t limit) {
+    // Defense(SignedOverflow): compare base against limit - delta and -delta before addition to avoid signed i64 overflow.
+    // Cost: removing triggers undefined signed overflow on extreme motion vectors.
     if (delta >= 0 && base > limit - delta) return limit - 1;
     if (delta < 0 && base < -delta) return 0;
     int64_t v = base + delta;
@@ -582,6 +586,8 @@ void ktv_h264_mc_luma(
     int64_t ix, int64_t iy, int64_t dx, int64_t dy, int64_t w, int64_t h) {
     if (!dst.data || !ref_plane.data) return;
     if (w < 4 || w > 16 || h < 4 || h > 16 || dx < 0 || dx > 3 || dy < 0 || dy > 3) return;
+    // Defense(PlaneBounds): require non-null planes, valid block sizes, and ktv_plane_bounds_ok before SIMD or scalar MC.
+    // Cost: removing allows out-of-bounds memory loads or writes inside AVX2 kernels.
     if (!ktv_plane_bounds_ok(dst.len, dst_off, dst_str, w, h)) return;
     if (!ktv_plane_bounds_ok(ref_plane.len, 0, ref_str, ref_w, ref_h)) return;
     int use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
@@ -3870,6 +3876,8 @@ static ktv_h264_mt_ctx g_h264_mt_ctxs[KTV_H264_MT_MAX_CTX];
 static volatile int32_t g_h264_mt_lock = 0;
 
 static inline void ktv_h264_mt_spin_lock(void) {
+    // Invariant(H264MtLock): serialize MT context table allocation and free via acquire/release atomic spinlock on g_h264_mt_lock.
+    // Cost: removing lets concurrent decoders allocate or clear the same slot.
     while (__atomic_exchange_n(&g_h264_mt_lock, 1, __ATOMIC_ACQUIRE) != 0) {}
 }
 
@@ -3926,6 +3934,8 @@ void ktv_h264_mt_bind_dpb(
     c->y_bytes = y_bytes;
     c->c_bytes = c_bytes;
     c->n4 = n4;
+    // Invariant(H264MtDpbFence): issue release fence after publishing DPB pointers, lengths, and n4 into the MT context slot.
+    // Cost: removing allows worker threads to observe stale pointers or lengths.
     __atomic_thread_fence(__ATOMIC_RELEASE);
 }
 
