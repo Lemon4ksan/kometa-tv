@@ -1,9 +1,6 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/kometa_tv.svg">
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/kometa_tv-light.svg">
-    <img alt="kometa-tv" src=".github/assets/kometa_tv-light.svg" width="60">
-  </picture>
+  <img src=".github/assets/kometa_tv.svg#gh-dark-mode-only" alt="kometa-tv" width="60">
+  <img src=".github/assets/kometa_tv-light.svg#gh-light-mode-only" alt="kometa-tv" width="60">
 </p>
 <h1 align="center">kometa-tv</h1>
 <p align="center">
@@ -27,11 +24,8 @@
 `kometa_video` and `kometa_tv` stay video-only for embedders such as [`anser`](https://github.com/anser-web/anser). The A/V engine (`av/`) and desktop player (`app/main.goose`) pair them with [`kometa-fm`](https://github.com/Lemon4ksan/kometa-fm) for audio decoding, clock sync, and audio metering.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/bench-1080p-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/bench-1080p-light.svg">
-    <img alt="kometa-tv vs ffmpeg 9.0.2 at 1080p" src=".github/assets/bench-1080p-light.svg" width="760">
-  </picture>
+  <img src=".github/assets/bench-1080p-dark.svg#gh-dark-mode-only" alt="kometa-tv vs ffmpeg 9.0.2 at 1080p" width="760">
+  <img src=".github/assets/bench-1080p-light.svg#gh-light-mode-only" alt="kometa-tv vs ffmpeg 9.0.2 at 1080p" width="760">
 </p>
 
 ## Quick start
