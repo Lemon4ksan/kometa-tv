@@ -1,6 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/kometa_tv.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/kometa_tv-light.svg">
     <img alt="kometa-tv" src=".github/assets/kometa_tv-light.svg" width="60">
   </picture>
 </p>
@@ -28,6 +29,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/bench-1080p-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/bench-1080p-light.svg">
     <img alt="kometa-tv vs ffmpeg 9.0.2 at 1080p" src=".github/assets/bench-1080p-light.svg" width="760">
   </picture>
 </p>
@@ -104,4 +106,6 @@ See [docs/architecture.md](docs/architecture.md), [docs/internals.md](docs/inter
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Copyright (c) 2026 Lemon4ksan (Komolov Arsenii).
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+Copyright (c) 2026 Lemon4ksan (Komolov Arsenii).
