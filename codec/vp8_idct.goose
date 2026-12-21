@@ -149,7 +149,7 @@ fn vp8_idct_add(
 }
 
 // Fast-path 4x4 residual addition when only coefficient[0] (DC) is non-zero.
-fn vp8_dc_only_add(
+inline fn vp8_dc_only_add(
     recon:     u8[:],
     recon_off: i64,
     pred:      const u8[:],

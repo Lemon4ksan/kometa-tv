@@ -100,6 +100,103 @@ extern fn ktv_vp9_build_inter_sb_unscaled_u8(
     avg:        i32,
 ) = "ktv_vp9_build_inter_sb_unscaled_u8";
 
+extern fn ktv_vp9_mt_inv_txfm_add_u8(
+    id:       i64,
+    tc:       i32,
+    plane:    i64,
+    ssx:      i32,
+    ssy:      i32,
+    x:        i64,
+    y:        i64,
+    inp:      const i32[:],
+    tx_size:  i32,
+    tx_type:  i32,
+    lossless: i32,
+    eob:      i32,
+) = "ktv_vp9_mt_inv_txfm_add_u8";
+
+extern fn ktv_vp9_mt_inv_txfm_add(
+    id:       i64,
+    tc:       i32,
+    plane:    i64,
+    ssx:      i32,
+    ssy:      i32,
+    x:        i64,
+    y:        i64,
+    inp:      const i32[:],
+    tx_size:  i32,
+    tx_type:  i32,
+    lossless: i32,
+    eob:      i32,
+    bd:       i32,
+) = "ktv_vp9_mt_inv_txfm_add";
+
+extern fn ktv_vp9_mt_pred_intra_basic_u8(
+    id:        i64,
+    tc:        i32,
+    plane:     i64,
+    ssx:       i32,
+    ssy:       i32,
+    x:         i64,
+    y:         i64,
+    bs:        i64,
+    mode:      i32,
+    have_top:  i32,
+    have_left: i32,
+) = "ktv_vp9_mt_pred_intra_basic_u8";
+
+extern fn ktv_vp9_mt_pred_intra_basic(
+    id:        i64,
+    tc:        i32,
+    plane:     i64,
+    ssx:       i32,
+    ssy:       i32,
+    x:         i64,
+    y:         i64,
+    bs:        i64,
+    mode:      i32,
+    have_top:  i32,
+    have_left: i32,
+    bd:        i32,
+) = "ktv_vp9_mt_pred_intra_basic";
+
+extern fn ktv_vp9_mt_copy_intra_border_u8(
+    id:    i64,
+    tc:    i32,
+    plane: i64,
+    ssx:   i32,
+    ssy:   i32,
+    x:     i64,
+    y:     i64,
+    bw:    i64,
+    bh:    i64,
+    mode:  i32,
+    flags: i32,
+    dir:   i32,
+    above: u8[:],
+    left:  u8[:],
+    blk:   u8[:],
+) = "ktv_vp9_mt_copy_intra_border_u8";
+
+extern fn ktv_vp9_mt_copy_intra_border(
+    id:    i64,
+    tc:    i32,
+    plane: i64,
+    ssx:   i32,
+    ssy:   i32,
+    x:     i64,
+    y:     i64,
+    bw:    i64,
+    bh:    i64,
+    mode:  i32,
+    flags: i32,
+    dir:   i32,
+    above: u16[:],
+    left:  u16[:],
+    blk:   u16[:],
+    bd:    i32,
+) = "ktv_vp9_mt_copy_intra_border";
+
 struct Vp9SlotMeta {
     valid:       bool = false,
     bit_depth:   i32  = 8,
@@ -147,6 +244,11 @@ root struct Vp9TileWork {
     tok_cache:    u8[1024]         = [0; 1024],
     lf_masks_u16: u16[>..]         = [],
     mt_ctx_id:    i64              = -1,
+    mt_tile_col:  i32              = -1,
+    mt_zero_copy: bool             = false,
+    zc_blk8:      u8[4096]         = [0; 4096],
+    zc_blk16:     u16[4096]        = [0; 4096],
+    use_simd:     i32              = -1,
 }
 
 fn vp9_resize_zero_i32(buf: i32[>..]&, n: i64, val: i32) {
@@ -422,58 +524,60 @@ checkfree inline fn vp9_select_band(tx_size: i32) -> const u8[:] {
 }
 
 checkfree fn vp9_read_coef_cat_rare(
-    rng_in: u32,
-    val_in: u64,
-    bc_in:  i32,
-    pos_in: i64,
-    ov_in:  i64,
-    src:    const u8[:],
-    full:   const u8[:],
-    fo:     i64,
-    bd:     i32,
-) -> i32, u8, u32, u64, i32, i64, i64 {
-    guard fo >= 0 && fo <= full.len - 11 else { return 5, 4, rng_in, val_in, bc_in, pos_in, ov_in; }
-    var range = rng_in;
-    var value = val_in;
-    var bit_count = bc_in;
-    var pos = pos_in;
-    var overread = ov_in;
-    var res: i32 = 0;
-    var tc:  u8  = 5;
-    if read_bool_local(range, value, bit_count, pos, overread, src, full[fo + 6]) == 0 {
-        tc = 4;
-        if read_bool_local(range, value, bit_count, pos, overread, src, full[fo + 7]) != 0 {
-            res = 7 + read_cat_bits_local(range, value, bit_count, pos, overread, src, VP9_CAT2_PROB[..], 2);
-        } else {
-            res = 5 + read_cat_bits_local(range, value, bit_count, pos, overread, src, VP9_CAT1_PROB[..], 1);
-        }
-        return res, tc, range, value, bit_count, pos, overread;
-    }
-    if read_bool_local(range, value, bit_count, pos, overread, src, full[fo + 8]) == 0 {
-        if read_bool_local(range, value, bit_count, pos, overread, src, full[fo + 9]) != 0 {
-            res = 19 + read_cat_bits_local(range, value, bit_count, pos, overread, src, VP9_CAT4_PROB[..], 4);
-        } else {
-            res = 11 + read_cat_bits_local(range, value, bit_count, pos, overread, src, VP9_CAT3_PROB[..], 3);
-        }
-    } else if read_bool_local(range, value, bit_count, pos, overread, src, full[fo + 10]) != 0 {
-        var lead: i32 = 0;
-        let extra_bits = bd - 8;
-        for _ in extra_bits {
-            lead = (lead << 1) | read_bool_local(range, value, bit_count, pos, overread, src, 255);
-        }
-        res = 67 + ((lead << 14) | read_cat_bits_local(range, value, bit_count, pos, overread, src, VP9_CAT6_PROB[..], 14));
-    } else {
-        res = 35 + read_cat_bits_local(range, value, bit_count, pos, overread, src, VP9_CAT5_PROB[..], 5);
-    }
-    return res, tc, range, value, bit_count, pos, overread;
-}
-
-checkfree inline fn vp9_read_coef_cat_val(
     range:     u32&,
     value:     u64&,
     bit_count: i32&,
-    pos:       i64&,
-    overread:  i64&,
+    pos_ov:    i64&,
+    src:       const u8[:],
+    full:      const u8[:],
+    fo:        i64,
+    bd:        i32,
+    tc_out:    u8&,
+) -> i32 {
+    guard fo >= 0 && fo <= full.len - 11 else { tc_out = 4; return 5; }
+    var r = range;
+    var v = value;
+    var b = bit_count;
+    var p = pos_ov;
+    var res: i32 = 0;
+    var tc:  u8  = 5;
+    if read_bool_local_p(r, v, b, p, src, full[fo + 6]) == 0 {
+        tc = 4;
+        if read_bool_local_p(r, v, b, p, src, full[fo + 7]) != 0 {
+            res = 7 + read_cat_bits_local_p(r, v, b, p, src, VP9_CAT2_PROB[..], 2);
+        } else {
+            res = 5 + read_cat_bits_local_p(r, v, b, p, src, VP9_CAT1_PROB[..], 1);
+        }
+        range = r; value = v; bit_count = b; pos_ov = p;
+        tc_out = tc;
+        return res;
+    }
+    if read_bool_local_p(r, v, b, p, src, full[fo + 8]) == 0 {
+        if read_bool_local_p(r, v, b, p, src, full[fo + 9]) != 0 {
+            res = 19 + read_cat_bits_local_p(r, v, b, p, src, VP9_CAT4_PROB[..], 4);
+        } else {
+            res = 11 + read_cat_bits_local_p(r, v, b, p, src, VP9_CAT3_PROB[..], 3);
+        }
+    } else if read_bool_local_p(r, v, b, p, src, full[fo + 10]) != 0 {
+        var lead: i32 = 0;
+        let extra_bits = bd - 8;
+        for _ in extra_bits {
+            lead = (lead << 1) | read_bool_local_p(r, v, b, p, src, 255);
+        }
+        res = 67 + ((lead << 14) | read_cat_bits_local_p(r, v, b, p, src, VP9_CAT6_PROB[..], 14));
+    } else {
+        res = 35 + read_cat_bits_local_p(r, v, b, p, src, VP9_CAT5_PROB[..], 5);
+    }
+    range = r; value = v; bit_count = b; pos_ov = p;
+    tc_out = tc;
+    return res;
+}
+
+checkfree fn vp9_read_coef_cat_val(
+    range:     u32&,
+    value:     u64&,
+    bit_count: i32&,
+    pos_ov:    i64&,
     src:       const u8[:],
     full:      const u8[:],
     fo:        i64,
@@ -481,46 +585,52 @@ checkfree inline fn vp9_read_coef_cat_val(
     tc_out:    u8&,
 ) -> i32 {
     guard fo >= 0 && fo <= full.len - 11 else { return 2; }
-    if read_bool_local(range, value, bit_count, pos, overread, src, full[fo + 3]) == 0 {
-        if read_bool_local(range, value, bit_count, pos, overread, src, full[fo + 4]) != 0 {
+    var r = range;
+    var v = value;
+    var b = bit_count;
+    var p = pos_ov;
+    if read_bool_local_p(r, v, b, p, src, full[fo + 3]) == 0 {
+        if read_bool_local_p(r, v, b, p, src, full[fo + 4]) != 0 {
             tc_out = 3;
-            return 3 + read_bool_local(range, value, bit_count, pos, overread, src, full[fo + 5]);
+            let res = 3 + read_bool_local_p(r, v, b, p, src, full[fo + 5]);
+            range = r; value = v; bit_count = b; pos_ov = p;
+            return res;
         }
+        range = r; value = v; bit_count = b; pos_ov = p;
         tc_out = 2;
         return 2;
     }
-    let val, tc, nr, nv, nbc, np, nov = vp9_read_coef_cat_rare(range, value, bit_count, pos, overread, src, full, fo, bd);
-    range = nr;
-    value = nv;
-    bit_count = nbc;
-    pos = np;
-    overread = nov;
-    tc_out = tc;
-    return val;
+    let res = vp9_read_coef_cat_rare(r, v, b, p, src, full, fo, bd, tc_out);
+    range = r; value = v; bit_count = b; pos_ov = p;
+    return res;
 }
 
 checkfree inline fn vp9_read_nonzero_coef_nocnt(
     full:      const u8[:],
     fo:        i64,
     dqv:       i32,
+    dq1:       i32,
     dq_shift:  i32,
     bd:        i32,
     range:     u32&,
     value:     u64&,
     bit_count: i32&,
-    pos:       i64&,
-    overread:  i64&,
+    pos_ov:    i64&,
     src:       const u8[:],
     tc_out:    u8&,
 ) -> i32 {
     guard fo >= 0 && fo <= full.len - 11 else { return 0; }
-    var val: i32 = 1;
     tc_out = 1;
-    if read_bool_local(range, value, bit_count, pos, overread, src, full[fo + 2]) != 0 {
-        val = vp9_read_coef_cat_val(range, value, bit_count, pos, overread, src, full, fo, bd, tc_out);
+    if read_bool_local_p(range, value, bit_count, pos_ov, src, full[fo + 2]) == 0 {
+        return if read_bit_fast_local_p(range, value, bit_count, pos_ov, src) != 0 { -dq1 } else { dq1 };
     }
-    let qv = (((val as! i64) * dqv) >> dq_shift) as! i32;
-    return if read_bool_local(range, value, bit_count, pos, overread, src, 128) != 0 { -qv } else { qv };
+    let val = vp9_read_coef_cat_val(range, value, bit_count, pos_ov, src, full, fo, bd, tc_out);
+    let qv = if dq_shift == 0 {
+        ((val as! i64) * dqv) as! i32
+    } else {
+        (((val as! i64) * dqv) >> dq_shift) as! i32
+    };
+    return if read_bit_fast_local_p(range, value, bit_count, pos_ov, src) != 0 { -qv } else { qv };
 }
 
 checkfree inline fn vp9_read_nonzero_coef_cnt(
@@ -529,134 +639,172 @@ checkfree inline fn vp9_read_nonzero_coef_cnt(
     eob_off:   i64,
     fo:        i64,
     dqv:       i32,
+    dq1:       i32,
     dq_shift:  i32,
     bd:        i32,
     range:     u32&,
     value:     u64&,
     bit_count: i32&,
-    pos:       i64&,
-    overread:  i64&,
+    pos_ov:    i64&,
     src:       const u8[:],
     tc_out:    u8&,
 ) -> i32 {
     guard eob_off >= 0 && eob_off < 576 && fo >= 0 && fo <= full.len - 11 && counts.coef.len >= 2304 else { return 0; }
-    var val: i32 = 1;
     tc_out = 1;
-    if read_bool_local(range, value, bit_count, pos, overread, src, full[fo + 2]) != 0 {
-        counts.coef[eob_off * 4 + VP9_TWO_TOKEN] += 1;
-        val = vp9_read_coef_cat_val(range, value, bit_count, pos, overread, src, full, fo, bd, tc_out);
-    } else {
+    if read_bool_local_p(range, value, bit_count, pos_ov, src, full[fo + 2]) == 0 {
         counts.coef[eob_off * 4 + VP9_ONE_TOKEN] += 1;
+        return if read_bit_fast_local_p(range, value, bit_count, pos_ov, src) != 0 { -dq1 } else { dq1 };
     }
-    let qv = (((val as! i64) * dqv) >> dq_shift) as! i32;
-    return if read_bool_local(range, value, bit_count, pos, overread, src, 128) != 0 { -qv } else { qv };
+    counts.coef[eob_off * 4 + VP9_TWO_TOKEN] += 1;
+    let val = vp9_read_coef_cat_val(range, value, bit_count, pos_ov, src, full, fo, bd, tc_out);
+    let qv = if dq_shift == 0 {
+        ((val as! i64) * dqv) as! i32
+    } else {
+        (((val as! i64) * dqv) >> dq_shift) as! i32
+    };
+    return if read_bit_fast_local_p(range, value, bit_count, pos_ov, src) != 0 { -qv } else { qv };
 }
 
+// Assumes `w.dqcoeff[0..max_eob]` and `w.tok_cache[0..max_eob]` start zeroed on entry;
+// caller cleans dirty positions after `vp9_slot_inv_txfm_add`.
 checkfree inline fn vp9_decode_coefs_dc_nocnt(
-    w:        Vp9TileWork&,
-    tx_size:  i32,
-    tx_type:  i32,
-    max_eob:  i64,
-    dq_dc:    i32,
-    dq_shift: i32,
-    bd:       i32,
-    base_eo:  i64,
-    fo0:      i64,
-    lr:       u32&,
-    lv:       u64&,
-    lbc:      i32&,
-    lp:       i64&,
-    lov:      i64&,
-    src:      const u8[:],
-    ctx_out:  i64&,
-    eo_out:   i64&,
+    full_coef: const u8[:],
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
+    dq_dc:     i32,
+    dq_dc1:    i32,
+    dq_shift:  i32,
+    bd:        i32,
+    base_eo:   i64,
+    fo0:       i64,
+    lr:        u32&,
+    lv:        u64&,
+    lbc:       i32&,
+    lpo:       i64&,
+    src:       const u8[:],
+    eo_out:    i64&,
 ) -> i32 {
+    guard full_coef.len >= 6336 && tok_cache.len >= 1024 && dqcoeff.len >= 1024 else { return 1; }
     var tc0: u8 = 1;
-    let sq0 = vp9_read_nonzero_coef_nocnt(w.full_coef[..], fo0, dq_dc, dq_shift, bd, lr, lv, lbc, lp, lov, src, tc0);
-    let ctx1: i64 = tc0;
-    let eo1:  i64 = base_eo + 6 + ctx1;
-    guard eo1 >= 0 && eo1 < 576 && w.full_coef.len >= 6336 else { return 1; }
-    if read_bool_local(lr, lv, lbc, lp, lov, src, w.full_coef[eo1 * 11]) == 0 {
-        if tx_type != VP9_DCT_DCT { simd_zero_i32(w.dqcoeff[0..max_eob]); }
-        w.dqcoeff[0] = sq0;
+    let sq0 = vp9_read_nonzero_coef_nocnt(full_coef, fo0, dq_dc, dq_dc1, dq_shift, bd, lr, lv, lbc, lpo, src, tc0);
+    let eo1: i64 = base_eo + 6 + tc0;
+    guard eo1 >= 0 && eo1 < 576 else { return 1; }
+    if read_bool_local_p(lr, lv, lbc, lpo, src, full_coef[eo1 * 11]) == 0 {
+        dqcoeff[0] = sq0;
         return 1;
     }
-    simd_zero_i32(w.dqcoeff[0..max_eob]);
-    simd_zero_u8(w.tok_cache[0..max_eob]);
-    w.tok_cache[0] = tc0;
-    w.dqcoeff[0] = sq0;
-    ctx_out = ctx1;
+    tok_cache[0] = tc0;
+    dqcoeff[0] = sq0;
     eo_out = eo1;
     return -1;
 }
 
-checkfree inline fn vp9_coef_next_eo(
+checkfree inline fn vp9_next_coef_eo(
     tok_cache: const u8[:],
     nb:        const i16[:],
     band_tbl:  const u8[:],
     base_eo:   i64,
     c:         i64,
 ) -> i64 {
+    guard tok_cache.len >= 1024 && c >= 0 && c < band_tbl.len else { return -1; }
     let nbi = c * 2;
-    guard tok_cache.len >= 1024 && c >= 0 && nbi + 1 < nb.len && c < band_tbl.len else { return -1; }
+    guard nbi >= 0 && nbi <= nb.len - 2 else { return -1; }
     let nb0 = (nb[nbi] as! i64) & 1023;
     let nb1 = (nb[nbi + 1] as! i64) & 1023;
-    let t0:  i64 = tok_cache[nb0];
-    let t1:  i64 = tok_cache[nb1];
-    let ctx: i64 = (1 + t0 + t1) >> 1;
+    let ctx: i64 = (1 + tok_cache[nb0] + tok_cache[nb1]) >> 1;
     let bv:  i64 = band_tbl[c];
-    let eo = base_eo + bv * 6 + ctx;
-    return if eo >= 0 && eo < 576 { eo } else { -1 };
+    let next_eo = base_eo + bv * 6 + ctx;
+    return if next_eo >= 0 && next_eo < 576 { next_eo } else { -1 };
 }
 
-checkfree inline fn vp9_decode_coefs_step_nocnt(
+checkfree inline fn vp9_store_coef_nz_nocnt(
     full_coef: const u8[:],
     tok_cache: u8[:],
     dqcoeff:   i32[:],
     scan:      const i16[:],
-    nb:        const i16[:],
-    band_tbl:  const u8[:],
     ci:        i64,
-    max_eob:   i64,
+    fo:        i64,
     dq_ac:     i32,
+    dq_ac1:    i32,
     dq_shift:  i32,
     bd:        i32,
-    base_eo:   i64,
-    eo:        i64&,
-    lr:        u32&,
-    lv:        u64&,
-    lbc:       i32&,
-    lp:        i64&,
-    lov:       i64&,
+    r:         u32&,
+    v:         u64&,
+    b:         i32&,
+    p:         i64&,
     src:       const u8[:],
-) -> i32 {
-    let cur_eo = eo;
-    guard cur_eo >= 0 && cur_eo < 576 else { return -1; }
-    guard ci >= 0 && ci < scan.len && full_coef.len >= 6336 else { return -1; }
-    guard tok_cache.len >= 1024 && dqcoeff.len >= 1024 else { return -1; }
-    let fo = cur_eo * 11;
-    let nz = read_bool_local(lr, lv, lbc, lp, lov, src, full_coef[fo + 1]);
-    if nz != 0 {
-        var tc: u8 = 1;
-        let sq = vp9_read_nonzero_coef_nocnt(full_coef, fo, dq_ac, dq_shift, bd, lr, lv, lbc, lp, lov, src, tc);
-        let sc = (scan[ci] as! i64) & 1023;
-        tok_cache[sc] = tc;
-        dqcoeff[sc] = sq;
-    }
-    let c = ci + 1;
-    if c >= max_eob { return 0; }
-    let next_eo = vp9_coef_next_eo(tok_cache, nb, band_tbl, base_eo, c);
-    eo = next_eo;
-    if nz != 0 {
-        guard next_eo >= 0 && next_eo < 576 else { return 0; }
-        if read_bool_local(lr, lv, lbc, lp, lov, src, full_coef[next_eo * 11]) == 0 {
-            return 0;
-        }
-    }
-    return 1;
+) {
+    guard tok_cache.len >= 1024 && dqcoeff.len >= 1024 && ci >= 0 && ci < scan.len else { return; }
+    var tc: u8 = 1;
+    let sq = vp9_read_nonzero_coef_nocnt(full_coef, fo, dq_ac, dq_ac1, dq_shift, bd, r, v, b, p, src, tc);
+    let sc = (scan[ci] as! i64) & 1023;
+    tok_cache[sc] = tc;
+    dqcoeff[sc] = sq;
 }
 
-checkfree inline fn vp9_decode_coefs_loop_nocnt(
+checkfree inline fn vp9_coefs_loop_ok(
+    full_coef: const u8[:],
+    tok_cache: const u8[:],
+    dqcoeff:   const i32[:],
+    scan:      const i16[:],
+    nb:        const i16[:],
+    band_tbl:  const u8[:],
+    max_eob:   i64,
+    base_eo:   i64,
+    eo_in:     i64,
+) -> bool {
+    guard max_eob > 0 && max_eob <= 1024 && full_coef.len >= 6336 && eo_in >= 0 && eo_in < 576 else { return false; }
+    guard tok_cache.len >= 1024 && dqcoeff.len >= 1024 && base_eo >= 0 && base_eo <= 540 else { return false; }
+    return scan.len >= max_eob && nb.len >= 2 && nb.len >= max_eob * 2 && band_tbl.len >= max_eob;
+}
+
+checkfree inline fn vp9_next_and_eob_nocnt(
+    full_coef: const u8[:],
+    tok_cache: const u8[:],
+    nb:        const i16[:],
+    band_tbl:  const u8[:],
+    base_eo:   i64,
+    c:         i64,
+    nz:        i32,
+    r:         u32&,
+    v:         u64&,
+    b:         i32&,
+    p:         i64&,
+    src:       const u8[:],
+) -> i64 {
+    let next_eo = vp9_next_coef_eo(tok_cache, nb, band_tbl, base_eo, c);
+    if next_eo < 0 || next_eo >= 576 || full_coef.len < 6336 { return -1; }
+    if nz != 0 && read_bool_local_p(r, v, b, p, src, full_coef[next_eo * 11]) == 0 { return -1; }
+    return next_eo;
+}
+
+checkfree inline fn vp9_coef_step_nocnt(
+    full_coef: const u8[:],
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
+    scan:      const i16[:],
+    ci:        i64,
+    eo:        i64,
+    dq_ac:     i32,
+    dq_ac1:    i32,
+    dq_shift:  i32,
+    bd:        i32,
+    r:         u32&,
+    v:         u64&,
+    b:         i32&,
+    p:         i64&,
+    src:       const u8[:],
+) -> i32 {
+    guard eo >= 0 && eo < 576 && full_coef.len >= 6336 else { return 0; }
+    let fo = eo * 11;
+    let nz = read_bool_local_p(r, v, b, p, src, full_coef[fo + 1]);
+    if nz != 0 {
+        vp9_store_coef_nz_nocnt(full_coef, tok_cache, dqcoeff, scan, ci, fo, dq_ac, dq_ac1, dq_shift, bd, r, v, b, p, src);
+    }
+    return nz;
+}
+
+checkfree fn vp9_decode_coefs_loop_nocnt(
     full_coef: const u8[:],
     tok_cache: u8[:],
     dqcoeff:   i32[:],
@@ -664,6 +812,7 @@ checkfree inline fn vp9_decode_coefs_loop_nocnt(
     tx_type:   i32,
     max_eob:   i64,
     dq_ac:     i32,
+    dq_ac1:    i32,
     dq_shift:  i32,
     bd:        i32,
     base_eo:   i64,
@@ -671,29 +820,31 @@ checkfree inline fn vp9_decode_coefs_loop_nocnt(
     lr:        u32&,
     lv:        u64&,
     lbc:       i32&,
-    lp:        i64&,
-    lov:       i64&,
+    lpo:       i64&,
     src:       const u8[:],
 ) -> i64 {
     let scan = vp9_select_scan(tx_size, tx_type);
     let nb = vp9_select_nb(tx_size, tx_type);
     let band_tbl = vp9_select_band(tx_size);
+    guard vp9_coefs_loop_ok(full_coef, tok_cache, dqcoeff, scan, nb, band_tbl, max_eob, base_eo, eo_in) else { return 1; }
     var c:  i64 = 1;
     var eo: i64 = eo_in;
+    var r = lr; var v = lv; var b = lbc; var p = lpo;
     for ci in 1..max_eob {
-        let act = vp9_decode_coefs_step_nocnt(
-            full_coef, tok_cache, dqcoeff, scan, nb, band_tbl, ci, max_eob, dq_ac, dq_shift, bd, base_eo,
-            eo, lr, lv, lbc, lp, lov, src,
-        );
-        if act < 0 { break; }
+        let nz = vp9_coef_step_nocnt(full_coef, tok_cache, dqcoeff, scan, ci, eo, dq_ac, dq_ac1, dq_shift, bd, r, v, b, p, src);
         c = ci + 1;
-        if act == 0 { break; }
+        if c >= max_eob { break; }
+        eo = vp9_next_and_eob_nocnt(full_coef, tok_cache, nb, band_tbl, base_eo, c, nz, r, v, b, p, src);
+        if eo < 0 { break; }
     }
+    lr = r; lv = v; lbc = b; lpo = p;
     return c;
 }
 
 checkfree fn vp9_decode_coefs_tx_nocnt(
-    w:         Vp9TileWork&,
+    full_coef: const u8[:],
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
     tx_size:   i32,
     tx_type:   i32,
     pl:        i64,
@@ -707,11 +858,10 @@ checkfree fn vp9_decode_coefs_tx_nocnt(
     range:     u32&,
     value:     u64&,
     bit_count: i32&,
-    pos:       i64&,
-    overread:  i64&,
+    pos_ov:    i64&,
     src:       const u8[:],
 ) -> i32 {
-    guard max_eob >= 0 && max_eob <= 1024 && w.full_coef.len >= 6336 else { return 0; }
+    guard max_eob >= 0 && max_eob <= 1024 && full_coef.len >= 6336 && tok_cache.len >= 1024 && dqcoeff.len >= 1024 else { return 0; }
     let base_eo:  i64 = ((tx_size as! i64) * 4 + pl * 2 + rf) * 36;
     let eob_off0: i64 = base_eo + ctx_in;
     guard eob_off0 >= 0 && eob_off0 < 576 else { return 0; }
@@ -719,149 +869,155 @@ checkfree fn vp9_decode_coefs_tx_nocnt(
     var lr = range;
     var lv = value;
     var lbc = bit_count;
-    var lp = pos;
-    var lov = overread;
-    if read_bool_local(lr, lv, lbc, lp, lov, src, w.full_coef[fo0]) == 0 {
-        range = lr; value = lv; bit_count = lbc; pos = lp; overread = lov;
+    var lpo = pos_ov;
+    if read_bool_local_p(lr, lv, lbc, lpo, src, full_coef[fo0]) == 0 {
+        range = lr; value = lv; bit_count = lbc; pos_ov = lpo;
         return 0;
     }
-    var ctx: i64 = 0;
-    var eo:  i64 = base_eo + 6;
-    if read_bool_local(lr, lv, lbc, lp, lov, src, w.full_coef[fo0 + 1]) != 0 {
+    var eo: i64 = base_eo + 6;
+    let dq_dc1 = if dq_shift == 0 { dq_dc } else { ((dq_dc as! i64) >> dq_shift) as! i32 };
+    if read_bool_local_p(lr, lv, lbc, lpo, src, full_coef[fo0 + 1]) != 0 {
         let fast = vp9_decode_coefs_dc_nocnt(
-            w, tx_size, tx_type, max_eob, dq_dc, dq_shift, bd, base_eo, fo0,
-            lr, lv, lbc, lp, lov, src, ctx, eo,
+            full_coef, tok_cache, dqcoeff, dq_dc, dq_dc1, dq_shift, bd, base_eo, fo0, lr, lv, lbc, lpo, src, eo,
         );
         if fast >= 0 {
-            range = lr; value = lv; bit_count = lbc; pos = lp; overread = lov;
+            range = lr; value = lv; bit_count = lbc; pos_ov = lpo;
             return fast;
         }
-    } else {
-        simd_zero_i32(w.dqcoeff[0..max_eob]);
-        simd_zero_u8(w.tok_cache[0..max_eob]);
     }
+    let dq_ac1 = if dq_shift == 0 { dq_ac } else { ((dq_ac as! i64) >> dq_shift) as! i32 };
     let c = vp9_decode_coefs_loop_nocnt(
-        w.full_coef[..], w.tok_cache[..], w.dqcoeff[..],
-        tx_size, tx_type, max_eob, dq_ac, dq_shift, bd, base_eo, eo,
-        lr, lv, lbc, lp, lov, src,
+        full_coef, tok_cache, dqcoeff,
+        tx_size, tx_type, max_eob, dq_ac, dq_ac1, dq_shift, bd, base_eo, eo,
+        lr, lv, lbc, lpo, src,
     );
-    range = lr; value = lv; bit_count = lbc; pos = lp; overread = lov;
+    range = lr; value = lv; bit_count = lbc; pos_ov = lpo;
     return c as! i32;
 }
 
 checkfree inline fn vp9_decode_coefs_dc_cnt(
-    w:        Vp9TileWork&,
-    counts:   Vp9FrameCounts&,
-    tx_size:  i32,
-    tx_type:  i32,
-    max_eob:  i64,
-    dq_dc:    i32,
-    dq_shift: i32,
-    bd:       i32,
-    base_eo:  i64,
-    eob_off0: i64,
-    fo0:      i64,
-    lr:       u32&,
-    lv:       u64&,
-    lbc:      i32&,
-    lp:       i64&,
-    lov:      i64&,
-    src:      const u8[:],
-    ctx_out:  i64&,
-    eo_out:   i64&,
-) -> i32 {
-    var tc0: u8 = 1;
-    let sq0 = vp9_read_nonzero_coef_cnt(w.full_coef[..], counts, eob_off0, fo0, dq_dc, dq_shift, bd, lr, lv, lbc, lp, lov, src, tc0);
-    let ctx1: i64 = tc0;
-    let eo1:  i64 = base_eo + 6 + ctx1;
-    guard eo1 >= 0 && eo1 < 576 && w.full_coef.len >= 6336 else { return 1; }
-    guard counts.eob_branch.len >= 576 && counts.coef.len >= 2304 else { return 1; }
-    counts.eob_branch[eo1] += 1;
-    if read_bool_local(lr, lv, lbc, lp, lov, src, w.full_coef[eo1 * 11]) == 0 {
-        counts.coef[eo1 * 4 + VP9_EOB_MODEL_TOKEN] += 1;
-        if tx_type != VP9_DCT_DCT { simd_zero_i32(w.dqcoeff[0..max_eob]); }
-        w.dqcoeff[0] = sq0;
-        return 1;
-    }
-    simd_zero_i32(w.dqcoeff[0..max_eob]);
-    simd_zero_u8(w.tok_cache[0..max_eob]);
-    w.tok_cache[0] = tc0;
-    w.dqcoeff[0] = sq0;
-    ctx_out = ctx1;
-    eo_out = eo1;
-    return -1;
-}
-
-checkfree inline fn vp9_coef_eob_cnt(
-    full_coef: const u8[:],
-    counts:    Vp9FrameCounts&,
-    next_eo:   i64,
-    lr:        u32&,
-    lv:        u64&,
-    lbc:       i32&,
-    lp:        i64&,
-    lov:       i64&,
-    src:       const u8[:],
-) -> i32 {
-    guard next_eo >= 0 && next_eo < 576 && full_coef.len >= 6336 else { return 0; }
-    guard counts.eob_branch.len >= 576 && counts.coef.len >= 2304 else { return 0; }
-    counts.eob_branch[next_eo] += 1;
-    if read_bool_local(lr, lv, lbc, lp, lov, src, full_coef[next_eo * 11]) == 0 {
-        counts.coef[next_eo * 4 + VP9_EOB_MODEL_TOKEN] += 1;
-        return 0;
-    }
-    return 1;
-}
-
-checkfree inline fn vp9_decode_coefs_step_cnt(
     full_coef: const u8[:],
     tok_cache: u8[:],
     dqcoeff:   i32[:],
     counts:    Vp9FrameCounts&,
-    scan:      const i16[:],
-    nb:        const i16[:],
-    band_tbl:  const u8[:],
-    ci:        i64,
-    max_eob:   i64,
-    dq_ac:     i32,
+    dq_dc:     i32,
+    dq_dc1:    i32,
     dq_shift:  i32,
     bd:        i32,
     base_eo:   i64,
-    eo:        i64&,
+    eob_off0:  i64,
+    fo0:       i64,
     lr:        u32&,
     lv:        u64&,
     lbc:       i32&,
-    lp:        i64&,
-    lov:       i64&,
+    lpo:       i64&,
     src:       const u8[:],
+    eo_out:    i64&,
 ) -> i32 {
-    let cur_eo = eo;
-    guard cur_eo >= 0 && cur_eo < 576 else { return -1; }
-    guard ci >= 0 && ci < scan.len && full_coef.len >= 6336 else { return -1; }
-    guard tok_cache.len >= 1024 && dqcoeff.len >= 1024 else { return -1; }
-    guard counts.eob_branch.len >= 576 && counts.coef.len >= 2304 else { return -1; }
-    let fo = cur_eo * 11;
-    let nz = read_bool_local(lr, lv, lbc, lp, lov, src, full_coef[fo + 1]);
-    if nz != 0 {
-        var tc: u8 = 1;
-        let sq = vp9_read_nonzero_coef_cnt(full_coef, counts, cur_eo, fo, dq_ac, dq_shift, bd, lr, lv, lbc, lp, lov, src, tc);
-        let sc = (scan[ci] as! i64) & 1023;
-        tok_cache[sc] = tc;
-        dqcoeff[sc] = sq;
-    } else {
-        counts.coef[cur_eo * 4 + VP9_ZERO_TOKEN] += 1;
+    guard full_coef.len >= 6336 && tok_cache.len >= 1024 && dqcoeff.len >= 1024 else { return 1; }
+    var tc0: u8 = 1;
+    let sq0 = vp9_read_nonzero_coef_cnt(full_coef, counts, eob_off0, fo0, dq_dc, dq_dc1, dq_shift, bd, lr, lv, lbc, lpo, src, tc0);
+    let eo1: i64 = base_eo + 6 + tc0;
+    guard eo1 >= 0 && eo1 < 576 else { return 1; }
+    guard counts.eob_branch.len >= 576 && counts.coef.len >= 2304 else { return 1; }
+    counts.eob_branch[eo1] += 1;
+    if read_bool_local_p(lr, lv, lbc, lpo, src, full_coef[eo1 * 11]) == 0 {
+        counts.coef[eo1 * 4 + VP9_EOB_MODEL_TOKEN] += 1;
+        dqcoeff[0] = sq0;
+        return 1;
     }
-    let c = ci + 1;
-    if c >= max_eob { return 0; }
-    let next_eo = vp9_coef_next_eo(tok_cache, nb, band_tbl, base_eo, c);
-    eo = next_eo;
-    if nz != 0 {
-        return vp9_coef_eob_cnt(full_coef, counts, next_eo, lr, lv, lbc, lp, lov, src);
-    }
-    return 1;
+    tok_cache[0] = tc0;
+    dqcoeff[0] = sq0;
+    eo_out = eo1;
+    return -1;
 }
 
-checkfree inline fn vp9_decode_coefs_loop_cnt(
+checkfree inline fn vp9_store_coef_nz_cnt(
+    full_coef: const u8[:],
+    counts:    Vp9FrameCounts&,
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
+    scan:      const i16[:],
+    ci:        i64,
+    eo:        i64,
+    fo:        i64,
+    dq_ac:     i32,
+    dq_ac1:    i32,
+    dq_shift:  i32,
+    bd:        i32,
+    r:         u32&,
+    v:         u64&,
+    b:         i32&,
+    p:         i64&,
+    src:       const u8[:],
+) {
+    guard tok_cache.len >= 1024 && dqcoeff.len >= 1024 && ci >= 0 && ci < scan.len else { return; }
+    var tc: u8 = 1;
+    let sq = vp9_read_nonzero_coef_cnt(full_coef, counts, eo, fo, dq_ac, dq_ac1, dq_shift, bd, r, v, b, p, src, tc);
+    let sc = (scan[ci] as! i64) & 1023;
+    tok_cache[sc] = tc;
+    dqcoeff[sc] = sq;
+}
+
+checkfree inline fn vp9_next_and_eob_cnt(
+    full_coef: const u8[:],
+    counts:    Vp9FrameCounts&,
+    tok_cache: const u8[:],
+    nb:        const i16[:],
+    band_tbl:  const u8[:],
+    base_eo:   i64,
+    c:         i64,
+    nz:        i32,
+    r:         u32&,
+    v:         u64&,
+    b:         i32&,
+    p:         i64&,
+    src:       const u8[:],
+) -> i64 {
+    let next_eo = vp9_next_coef_eo(tok_cache, nb, band_tbl, base_eo, c);
+    if next_eo < 0 || next_eo >= 576 || full_coef.len < 6336 || counts.eob_branch.len < 576 || counts.coef.len < 2304 {
+        return -1;
+    }
+    if nz != 0 {
+        counts.eob_branch[next_eo] += 1;
+        if read_bool_local_p(r, v, b, p, src, full_coef[next_eo * 11]) == 0 {
+            counts.coef[next_eo * 4 + VP9_EOB_MODEL_TOKEN] += 1;
+            return -1;
+        }
+    }
+    return next_eo;
+}
+
+checkfree inline fn vp9_coef_step_cnt(
+    full_coef: const u8[:],
+    counts:    Vp9FrameCounts&,
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
+    scan:      const i16[:],
+    ci:        i64,
+    eo:        i64,
+    dq_ac:     i32,
+    dq_ac1:    i32,
+    dq_shift:  i32,
+    bd:        i32,
+    r:         u32&,
+    v:         u64&,
+    b:         i32&,
+    p:         i64&,
+    src:       const u8[:],
+) -> i32 {
+    guard eo >= 0 && eo < 576 && full_coef.len >= 6336 && counts.coef.len >= 2304 else { return 0; }
+    let fo = eo * 11;
+    let nz = read_bool_local_p(r, v, b, p, src, full_coef[fo + 1]);
+    if nz != 0 {
+        vp9_store_coef_nz_cnt(full_coef, counts, tok_cache, dqcoeff, scan, ci, eo, fo, dq_ac, dq_ac1, dq_shift, bd, r, v, b, p, src);
+    } else {
+        counts.coef[eo * 4 + VP9_ZERO_TOKEN] += 1;
+    }
+    return nz;
+}
+
+checkfree fn vp9_decode_coefs_loop_cnt(
     full_coef: const u8[:],
     tok_cache: u8[:],
     dqcoeff:   i32[:],
@@ -870,6 +1026,7 @@ checkfree inline fn vp9_decode_coefs_loop_cnt(
     tx_type:   i32,
     max_eob:   i64,
     dq_ac:     i32,
+    dq_ac1:    i32,
     dq_shift:  i32,
     bd:        i32,
     base_eo:   i64,
@@ -877,29 +1034,32 @@ checkfree inline fn vp9_decode_coefs_loop_cnt(
     lr:        u32&,
     lv:        u64&,
     lbc:       i32&,
-    lp:        i64&,
-    lov:       i64&,
+    lpo:       i64&,
     src:       const u8[:],
 ) -> i64 {
     let scan = vp9_select_scan(tx_size, tx_type);
     let nb = vp9_select_nb(tx_size, tx_type);
     let band_tbl = vp9_select_band(tx_size);
+    guard vp9_coefs_loop_ok(full_coef, tok_cache, dqcoeff, scan, nb, band_tbl, max_eob, base_eo, eo_in) else { return 1; }
+    guard counts.eob_branch.len >= 576 && counts.coef.len >= 2304 else { return 1; }
     var c:  i64 = 1;
     var eo: i64 = eo_in;
+    var r = lr; var v = lv; var b = lbc; var p = lpo;
     for ci in 1..max_eob {
-        let act = vp9_decode_coefs_step_cnt(
-            full_coef, tok_cache, dqcoeff, counts, scan, nb, band_tbl, ci, max_eob, dq_ac, dq_shift, bd, base_eo,
-            eo, lr, lv, lbc, lp, lov, src,
-        );
-        if act < 0 { break; }
+        let nz = vp9_coef_step_cnt(full_coef, counts, tok_cache, dqcoeff, scan, ci, eo, dq_ac, dq_ac1, dq_shift, bd, r, v, b, p, src);
         c = ci + 1;
-        if act == 0 { break; }
+        if c >= max_eob { break; }
+        eo = vp9_next_and_eob_cnt(full_coef, counts, tok_cache, nb, band_tbl, base_eo, c, nz, r, v, b, p, src);
+        if eo < 0 { break; }
     }
+    lr = r; lv = v; lbc = b; lpo = p;
     return c;
 }
 
 checkfree fn vp9_decode_coefs_tx_cnt(
-    w:         Vp9TileWork&,
+    full_coef: const u8[:],
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
     counts:    Vp9FrameCounts&,
     tx_size:   i32,
     tx_type:   i32,
@@ -914,11 +1074,10 @@ checkfree fn vp9_decode_coefs_tx_cnt(
     range:     u32&,
     value:     u64&,
     bit_count: i32&,
-    pos:       i64&,
-    overread:  i64&,
+    pos_ov:    i64&,
     src:       const u8[:],
 ) -> i32 {
-    guard max_eob >= 0 && max_eob <= 1024 && w.full_coef.len >= 6336 else { return 0; }
+    guard max_eob >= 0 && max_eob <= 1024 && full_coef.len >= 6336 && tok_cache.len >= 1024 && dqcoeff.len >= 1024 else { return 0; }
     guard counts.eob_branch.len >= 576 && counts.coef.len >= 2304 else { return 0; }
     let base_eo:  i64 = ((tx_size as! i64) * 4 + pl * 2 + rf) * 36;
     let eob_off0: i64 = base_eo + ctx_in;
@@ -928,35 +1087,32 @@ checkfree fn vp9_decode_coefs_tx_cnt(
     var lr = range;
     var lv = value;
     var lbc = bit_count;
-    var lp = pos;
-    var lov = overread;
-    if read_bool_local(lr, lv, lbc, lp, lov, src, w.full_coef[fo0]) == 0 {
+    var lpo = pos_ov;
+    if read_bool_local_p(lr, lv, lbc, lpo, src, full_coef[fo0]) == 0 {
         counts.coef[eob_off0 * 4 + VP9_EOB_MODEL_TOKEN] += 1;
-        range = lr; value = lv; bit_count = lbc; pos = lp; overread = lov;
+        range = lr; value = lv; bit_count = lbc; pos_ov = lpo;
         return 0;
     }
-    var ctx: i64 = 0;
-    var eo:  i64 = base_eo + 6;
-    if read_bool_local(lr, lv, lbc, lp, lov, src, w.full_coef[fo0 + 1]) != 0 {
+    var eo: i64 = base_eo + 6;
+    let dq_dc1 = if dq_shift == 0 { dq_dc } else { ((dq_dc as! i64) >> dq_shift) as! i32 };
+    if read_bool_local_p(lr, lv, lbc, lpo, src, full_coef[fo0 + 1]) != 0 {
         let fast = vp9_decode_coefs_dc_cnt(
-            w, counts, tx_size, tx_type, max_eob, dq_dc, dq_shift, bd, base_eo, eob_off0, fo0,
-            lr, lv, lbc, lp, lov, src, ctx, eo,
+            full_coef, tok_cache, dqcoeff, counts, dq_dc, dq_dc1, dq_shift, bd, base_eo, eob_off0, fo0, lr, lv, lbc, lpo, src, eo,
         );
         if fast >= 0 {
-            range = lr; value = lv; bit_count = lbc; pos = lp; overread = lov;
+            range = lr; value = lv; bit_count = lbc; pos_ov = lpo;
             return fast;
         }
     } else {
         counts.coef[eob_off0 * 4 + VP9_ZERO_TOKEN] += 1;
-        simd_zero_i32(w.dqcoeff[0..max_eob]);
-        simd_zero_u8(w.tok_cache[0..max_eob]);
     }
+    let dq_ac1 = if dq_shift == 0 { dq_ac } else { ((dq_ac as! i64) >> dq_shift) as! i32 };
     let c = vp9_decode_coefs_loop_cnt(
-        w.full_coef[..], w.tok_cache[..], w.dqcoeff[..],
-        counts, tx_size, tx_type, max_eob, dq_ac, dq_shift, bd, base_eo, eo,
-        lr, lv, lbc, lp, lov, src,
+        full_coef, tok_cache, dqcoeff,
+        counts, tx_size, tx_type, max_eob, dq_ac, dq_ac1, dq_shift, bd, base_eo, eo,
+        lr, lv, lbc, lpo, src,
     );
-    range = lr; value = lv; bit_count = lbc; pos = lp; overread = lov;
+    range = lr; value = lv; bit_count = lbc; pos_ov = lpo;
     return c as! i32;
 }
 
@@ -977,19 +1133,18 @@ checkfree inline fn vp9_decode_coefs_tx(
     range:      u32&,
     value:      u64&,
     bit_count:  i32&,
-    pos:        i64&,
-    overread:   i64&,
+    pos_ov:     i64&,
     src:        const u8[:],
 ) -> i32 {
     if update_cnt {
         return vp9_decode_coefs_tx_cnt(
-            w, counts, tx_size, tx_type, pl, rf, max_eob, dq_dc, dq_ac, dq_shift, bd,
-            ctx_in, range, value, bit_count, pos, overread, src,
+            w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], counts, tx_size, tx_type, pl, rf, max_eob, dq_dc, dq_ac, dq_shift, bd,
+            ctx_in, range, value, bit_count, pos_ov, src,
         );
     }
     return vp9_decode_coefs_tx_nocnt(
-        w, tx_size, tx_type, pl, rf, max_eob, dq_dc, dq_ac, dq_shift, bd,
-        ctx_in, range, value, bit_count, pos, overread, src,
+        w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], tx_size, tx_type, pl, rf, max_eob, dq_dc, dq_ac, dq_shift, bd,
+        ctx_in, range, value, bit_count, pos_ov, src,
     );
 }
 
@@ -1008,8 +1163,7 @@ checkfree inline fn vp9_decode_coefs_local(
     rng:           u32&,
     val:           u64&,
     bc:            i32&,
-    pos:           i64&,
-    ov:            i64&,
+    pos_ov:        i64&,
     src:           const u8[:],
 ) -> i32 {
     let pl:       i64 = if plane > 0 { 1 } else { 0 };
@@ -1018,7 +1172,7 @@ checkfree inline fn vp9_decode_coefs_local(
     let dq_shift: i32 = if tx_size == VP9_TX_32X32 { 1 } else { 0 };
     return vp9_decode_coefs_tx(
         w, counts, update_counts, tx_size, tx_type, pl, rf, max_eob, dq_dc, dq_ac, dq_shift, bd,
-        ctx_in, rng, val, bc, pos, ov, src,
+        ctx_in, rng, val, bc, pos_ov, src,
     );
 }
 
@@ -1032,37 +1186,173 @@ checkfree inline fn vp9_ctx_off_left(plane: i64, mi_row: i32, ssy: i32, y: i64) 
     return plane * 16 + ((mr << 1) >> ssy) + y;
 }
 
-checkfree inline fn vp9_sum_block_ctx(w: const Vp9TileWork&, ao: i64, lo: i64, nb: i64) -> i64 {
+checkfree fn vp9_sum_ctx_slow(above_ctx: const u8[:], left_ctx: const u8[:], ao: i64, lo: i64, nb: i64) -> i64 {
     let ao_end = ao + nb;
     let lo_end = lo + nb;
-    guard nb > 0 && ao >= 0 && ao_end >= ao && ao_end <= w.above_ctx.len else { return 0; }
-    guard lo >= 0 && lo_end >= lo && lo_end <= w.left_ctx.len else { return 0; }
+    guard nb > 0 && ao >= 0 && ao_end >= ao && ao_end <= above_ctx.len else { return 0; }
+    guard lo >= 0 && lo_end >= lo && lo_end <= left_ctx.len else { return 0; }
     var ca: i64 = 0;
     var cl: i64 = 0;
     for i in ao..ao_end {
-        if w.above_ctx[i] != 0 { ca = 1; break; }
+        if above_ctx[i] != 0 { ca = 1; break; }
     }
     for i in lo..lo_end {
-        if w.left_ctx[i] != 0 { cl = 1; break; }
+        if left_ctx[i] != 0 { cl = 1; break; }
     }
     return ca + cl;
 }
 
-checkfree inline fn vp9_store_block_ctx(w: Vp9TileWork&, ao: i64, lo: i64, nb: i64, x: i64, y: i64, max_w: i64, max_h: i64, nz: u8) {
+checkfree inline fn vp9_sum_ctx_8(ab: const u8[:], lf: const u8[:]) -> i64 {
+    guard ab.len >= 8 && lf.len >= 8 else { return 0; }
+    let ua = ab[0] | ab[1] | ab[2] | ab[3] | ab[4] | ab[5] | ab[6] | ab[7];
+    let ul = lf[0] | lf[1] | lf[2] | lf[3] | lf[4] | lf[5] | lf[6] | lf[7];
+    return (if ua != 0 { 1 } else { 0 }) + (if ul != 0 { 1 } else { 0 });
+}
+
+checkfree inline fn vp9_sum_ctx_4(ab: const u8[:], lf: const u8[:]) -> i64 {
+    guard ab.len >= 4 && lf.len >= 4 else { return 0; }
+    let ca = if (ab[0] | ab[1] | ab[2] | ab[3]) != 0 { 1 } else { 0 };
+    let cl = if (lf[0] | lf[1] | lf[2] | lf[3]) != 0 { 1 } else { 0 };
+    return ca + cl;
+}
+
+checkfree inline fn vp9_sum_ctx_2(ab: const u8[:], lf: const u8[:]) -> i64 {
+    guard ab.len >= 2 && lf.len >= 2 else { return 0; }
+    return (if (ab[0] | ab[1]) != 0 { 1 } else { 0 }) + (if (lf[0] | lf[1]) != 0 { 1 } else { 0 });
+}
+
+checkfree inline fn vp9_sum_ctx_pow2(above_ctx: const u8[:], left_ctx: const u8[:], ao: i64, lo: i64, nb: i64) -> i64 {
     let ao_end = ao + nb;
     let lo_end = lo + nb;
-    guard nb > 0 && ao >= 0 && ao_end >= ao && ao_end <= w.above_ctx.len else { return; }
-    guard lo >= 0 && lo_end >= lo && lo_end <= w.left_ctx.len else { return; }
-    var xk = x;
-    for i in ao..ao_end {
-        w.above_ctx[i] = if xk < max_w { nz } else { 0 };
-        xk += 1;
+    guard nb > 0 && ao >= 0 && ao_end >= ao && ao_end <= above_ctx.len && lo >= 0 && lo_end >= lo && lo_end <= left_ctx.len else {
+        return 0;
     }
-    var yk = y;
-    for i in lo..lo_end {
-        w.left_ctx[i] = if yk < max_h { nz } else { 0 };
-        yk += 1;
+    let ab = above_ctx[ao..ao_end];
+    let lf = left_ctx[lo..lo_end];
+    if nb == 2 { return vp9_sum_ctx_2(ab, lf); }
+    if nb == 4 { return vp9_sum_ctx_4(ab, lf); }
+    return vp9_sum_ctx_8(ab, lf);
+}
+
+checkfree inline fn vp9_sum_ctx_slice(above_ctx: const u8[:], left_ctx: const u8[:], ao: i64, lo: i64, nb: i64) -> i64 {
+    if nb == 1 {
+        guard ao >= 0 && ao < above_ctx.len && lo >= 0 && lo < left_ctx.len else { return 0; }
+        return (if above_ctx[ao] != 0 { 1 } else { 0 }) + (if left_ctx[lo] != 0 { 1 } else { 0 });
     }
+    if nb == 2 || nb == 4 || nb == 8 {
+        return vp9_sum_ctx_pow2(above_ctx, left_ctx, ao, lo, nb);
+    }
+    return vp9_sum_ctx_slow(above_ctx, left_ctx, ao, lo, nb);
+}
+
+checkfree inline fn vp9_store_ctx_clipped(dst: u8[:], start: i64, end: i64, pos: i64, limit: i64, nz: u8) {
+    guard start >= 0 && end >= start && end <= dst.len else { return; }
+    var k = pos;
+    for i in start..end {
+        dst[i] = if k < limit { nz } else { 0 };
+        k += 1;
+    }
+}
+
+checkfree fn vp9_store_ctx_slow(above_ctx: u8[:], left_ctx: u8[:], ao: i64, lo: i64, nb: i64, x: i64, y: i64, max_w: i64, max_h: i64, nz: u8) {
+    let ao_end = ao + nb;
+    let lo_end = lo + nb;
+    guard nb > 0 && ao >= 0 && ao_end >= ao && ao_end <= above_ctx.len else { return; }
+    guard lo >= 0 && lo_end >= lo && lo_end <= left_ctx.len else { return; }
+    if nz == 0 || (x + nb <= max_w && y + nb <= max_h) {
+        for i in ao..ao_end { above_ctx[i] = nz; }
+        for i in lo..lo_end { left_ctx[i] = nz; }
+        return;
+    }
+    vp9_store_ctx_clipped(above_ctx, ao, ao_end, x, max_w, nz);
+    vp9_store_ctx_clipped(left_ctx, lo, lo_end, y, max_h, nz);
+}
+
+checkfree inline fn vp9_store_ctx_uniform_n(ab: u8[:], lf: u8[:], nb: i64, nz: u8) {
+    guard ab.len >= nb && lf.len >= nb else { return; }
+    if nb == 2 {
+        ab[0] = nz; ab[1] = nz;
+        lf[0] = nz; lf[1] = nz;
+        return;
+    }
+    if nb == 4 {
+        ab[0] = nz; ab[1] = nz; ab[2] = nz; ab[3] = nz;
+        lf[0] = nz; lf[1] = nz; lf[2] = nz; lf[3] = nz;
+        return;
+    }
+    if nb == 8 {
+        ab[0] = nz; ab[1] = nz; ab[2] = nz; ab[3] = nz;
+        ab[4] = nz; ab[5] = nz; ab[6] = nz; ab[7] = nz;
+        lf[0] = nz; lf[1] = nz; lf[2] = nz; lf[3] = nz;
+        lf[4] = nz; lf[5] = nz; lf[6] = nz; lf[7] = nz;
+    }
+}
+
+checkfree inline fn vp9_store_ctx_one(above_ctx: u8[:], left_ctx: u8[:], ao: i64, lo: i64, x: i64, y: i64, max_w: i64, max_h: i64, nz: u8) {
+    guard ao >= 0 && ao < above_ctx.len && lo >= 0 && lo < left_ctx.len else { return; }
+    above_ctx[ao] = if x < max_w { nz } else { 0 };
+    left_ctx[lo] = if y < max_h { nz } else { 0 };
+}
+
+checkfree inline fn vp9_store_ctx_slice(above_ctx: u8[:], left_ctx: u8[:], ao: i64, lo: i64, nb: i64, x: i64, y: i64, max_w: i64, max_h: i64, nz: u8) {
+    if nb == 1 {
+        vp9_store_ctx_one(above_ctx, left_ctx, ao, lo, x, y, max_w, max_h, nz);
+        return;
+    }
+    if (nb == 2 || nb == 4 || nb == 8) && (nz == 0 || (x + nb <= max_w && y + nb <= max_h)) {
+        let ao_end = ao + nb;
+        let lo_end = lo + nb;
+        guard ao >= 0 && ao_end >= ao && ao_end <= above_ctx.len && lo >= 0 && lo_end >= lo && lo_end <= left_ctx.len else { return; }
+        vp9_store_ctx_uniform_n(above_ctx[ao..ao_end], left_ctx[lo..lo_end], nb, nz);
+        return;
+    }
+    vp9_store_ctx_slow(above_ctx, left_ctx, ao, lo, nb, x, y, max_w, max_h, nz);
+}
+
+checkfree inline fn vp9_sum_block_ctx(w: const Vp9TileWork&, ao: i64, lo: i64, nb: i64) -> i64 {
+    return vp9_sum_ctx_slice(w.above_ctx[..], w.left_ctx[..], ao, lo, nb);
+}
+
+checkfree inline fn vp9_store_block_ctx(w: Vp9TileWork&, ao: i64, lo: i64, nb: i64, x: i64, y: i64, max_w: i64, max_h: i64, nz: u8) {
+    vp9_store_ctx_slice(w.above_ctx[..], w.left_ctx[..], ao, lo, nb, x, y, max_w, max_h, nz);
+}
+
+checkfree fn vp9_clear_dirty_coefs_multi(dqcoeff: i32[:], tok_cache: u8[:], tx_size: i32, tx_type: i32, eob: i32) {
+    if tx_size == 0 {
+        guard dqcoeff.len >= 16 && tok_cache.len >= 16 else { return; }
+        for k in 16 {
+            dqcoeff[k] = 0;
+            tok_cache[k] = 0;
+        }
+        return;
+    }
+    if eob <= 64 {
+        let scan = vp9_select_scan(tx_size, tx_type);
+        let lim: i64 = eob;
+        if scan.len >= lim && dqcoeff.len >= 1024 && tok_cache.len >= 1024 {
+            for ci in 0..lim {
+                let sc = (scan[ci] as! i64) & 1023;
+                dqcoeff[sc] = 0;
+                tok_cache[sc] = 0;
+            }
+            return;
+        }
+    }
+    let max_eob: i64 = 16 << ((tx_size & 3) << 1);
+    guard max_eob >= 0 && max_eob <= dqcoeff.len && max_eob <= tok_cache.len else { return; }
+    for k in 0..max_eob {
+        dqcoeff[k] = 0;
+        tok_cache[k] = 0;
+    }
+}
+
+checkfree inline fn vp9_clear_dirty_coefs(w: Vp9TileWork&, tx_size: i32, tx_type: i32, eob: i32) {
+    if eob <= 0 { return; }
+    if eob == 1 {
+        w.dqcoeff[0] = 0;
+        return;
+    }
+    vp9_clear_dirty_coefs_multi(w.dqcoeff[..], w.tok_cache[..], tx_size, tx_type, eob);
 }
 
 checkfree inline fn vp9_decode_block_tokens_local(
@@ -1082,8 +1372,7 @@ checkfree inline fn vp9_decode_block_tokens_local(
     rng:          u32&,
     val:          u64&,
     bc:           i32&,
-    pos:          i64&,
-    ov:           i64&,
+    pos_ov:       i64&,
     src:          const u8[:],
 ) -> i32 {
     let ssx = vp9_plane_ssx(plane, hdr.subsampling_x);
@@ -1097,7 +1386,7 @@ checkfree inline fn vp9_decode_block_tokens_local(
     let dq_ac = if plane == 0 { hdr.y_dequant[si + 1] } else { hdr.uv_dequant[si + 1] };
     let eob = vp9_decode_coefs_local(
         w, counts, !hdr.frame_parallel_decoding, plane, tx_size, tx_type, vp9_is_inter_mi(mi), dq_dc, dq_ac, hdr.bit_depth, init_ctx,
-        rng, val, bc, pos, ov, src,
+        rng, val, bc, pos_ov, src,
     );
     vp9_store_block_ctx(w, ao, lo, nb, x, y, max_w, max_h, if eob > 0 { 1 } else { 0 });
     return eob;
@@ -1138,10 +1427,40 @@ inline fn vp9_slot_base(w: const Vp9TileWork&, slot: i64, cap: i64) -> i64 {
     return if w.mt_ctx_id >= 0 { 0 } else { slot * cap };
 }
 
+fn vp9_slot_predict_intra_u8_zc(
+    w:         Vp9TileWork&,
+    plane:     i64,
+    ssx:       i32,
+    ssy:       i32,
+    x0:        i64,
+    y0:        i64,
+    tx_size:   i32,
+    mode:      i32,
+    have_top:  bool,
+    have_left: bool,
+    have_tr:   bool,
+) {
+    let bs: i64 = 4 << tx_size;
+    let ht: i32 = if have_top { 1 } else { 0 };
+    let hl: i32 = if have_left { 1 } else { 0 };
+    if simd_enabled() && (mode == VP9_DC_PRED || mode == VP9_V_PRED || mode == VP9_H_PRED || mode == VP9_TM_PRED) {
+        ktv_vp9_mt_pred_intra_basic_u8(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, x0, y0, bs, mode, ht, hl);
+        return;
+    }
+    var above: u8[65] = [0; 65];
+    var left:  u8[32] = [0; 32];
+    let flags: i32 = ht | (hl << 1) | (if have_tr { 4 } else { 0 });
+    ktv_vp9_mt_copy_intra_border_u8(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, x0, y0, bs, bs, mode, flags, 0, above[..], left[..], w.zc_blk8[0..0]);
+    vp9_predict_intra_fallback_u8(w.zc_blk8[..], 0, bs, bs, above[..], left[..], mode, have_top, have_left);
+    ktv_vp9_mt_copy_intra_border_u8(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, x0, y0, bs, bs, mode, flags, 1, above[0..0], left[0..0], w.zc_blk8[..]);
+}
+
 fn vp9_slot_predict_intra_u8(
     w:         Vp9TileWork&,
     slot:      i64,
     plane:     i64,
+    ssx:       i32,
+    ssy:       i32,
     off:       i64,
     stride:    i64,
     x0:        i64,
@@ -1154,27 +1473,64 @@ fn vp9_slot_predict_intra_u8(
     have_left: bool,
     have_tr:   bool,
 ) {
+    if w.mt_zero_copy {
+        vp9_slot_predict_intra_u8_zc(w, plane, ssx, ssy, x0, y0, tx_size, mode, have_top, have_left, have_tr);
+        return;
+    }
     if plane == 0 {
         let s0 = vp9_slot_base(w, slot, w.y8_slot_cap);
-        if s0 >= 0 && w.y8_slot_cap >= 0 && s0 + w.y8_slot_cap <= w.pool_y8.len {
-            vp9_predict_intra_block(w.pool_y8[s0..s0 + w.y8_slot_cap], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr);
+        let yc = w.y8_slot_cap;
+        if s0 >= 0 && yc >= 0 && yc <= w.pool_y8.len && s0 <= w.pool_y8.len - yc {
+            vp9_predict_intra_block(w.pool_y8[s0..s0 + yc], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr);
         }
         return;
     }
-    let s0 = vp9_slot_base(w, slot, w.uv8_slot_cap);
+    let uvc = w.uv8_slot_cap;
+    let s0 = vp9_slot_base(w, slot, uvc);
     if plane == 1 {
-        if s0 >= 0 && w.uv8_slot_cap >= 0 && s0 + w.uv8_slot_cap <= w.pool_u8.len {
-            vp9_predict_intra_block(w.pool_u8[s0..s0 + w.uv8_slot_cap], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr);
+        if s0 >= 0 && uvc >= 0 && uvc <= w.pool_u8.len && s0 <= w.pool_u8.len - uvc {
+            vp9_predict_intra_block(w.pool_u8[s0..s0 + uvc], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr);
         }
-    } else if s0 >= 0 && w.uv8_slot_cap >= 0 && s0 + w.uv8_slot_cap <= w.pool_v8.len {
-        vp9_predict_intra_block(w.pool_v8[s0..s0 + w.uv8_slot_cap], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr);
+    } else if s0 >= 0 && uvc >= 0 && uvc <= w.pool_v8.len && s0 <= w.pool_v8.len - uvc {
+        vp9_predict_intra_block(w.pool_v8[s0..s0 + uvc], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr);
     }
+}
+
+fn vp9_slot_predict_intra_u16_zc(
+    w:         Vp9TileWork&,
+    plane:     i64,
+    ssx:       i32,
+    ssy:       i32,
+    x0:        i64,
+    y0:        i64,
+    tx_size:   i32,
+    mode:      i32,
+    have_top:  bool,
+    have_left: bool,
+    have_tr:   bool,
+    bd:        i32,
+) {
+    let bs: i64 = 4 << tx_size;
+    let ht: i32 = if have_top { 1 } else { 0 };
+    let hl: i32 = if have_left { 1 } else { 0 };
+    if simd_enabled() && (mode == VP9_DC_PRED || mode == VP9_V_PRED || mode == VP9_H_PRED || mode == VP9_TM_PRED) {
+        ktv_vp9_mt_pred_intra_basic(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, x0, y0, bs, mode, ht, hl, bd);
+        return;
+    }
+    var above: u16[65] = [0; 65];
+    var left:  u16[32] = [0; 32];
+    let flags: i32 = ht | (hl << 1) | (if have_tr { 4 } else { 0 });
+    ktv_vp9_mt_copy_intra_border(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, x0, y0, bs, bs, mode, flags, 0, above[..], left[..], w.zc_blk16[0..0], bd);
+    vp9_predict_intra_fallback_u16(w.zc_blk16[..], 0, bs, bs, above[..], left[..], mode, have_top, have_left, bd);
+    ktv_vp9_mt_copy_intra_border(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, x0, y0, bs, bs, mode, flags, 1, above[0..0], left[0..0], w.zc_blk16[..], bd);
 }
 
 fn vp9_slot_predict_intra_u16(
     w:         Vp9TileWork&,
     slot:      i64,
     plane:     i64,
+    ssx:       i32,
+    ssy:       i32,
     off:       i64,
     stride:    i64,
     x0:        i64,
@@ -1188,27 +1544,35 @@ fn vp9_slot_predict_intra_u16(
     have_tr:   bool,
     bd:        i32,
 ) {
+    if w.mt_zero_copy {
+        vp9_slot_predict_intra_u16_zc(w, plane, ssx, ssy, x0, y0, tx_size, mode, have_top, have_left, have_tr, bd);
+        return;
+    }
     if plane == 0 {
-        let s0 = vp9_slot_base(w, slot, w.y_slot_cap);
-        if s0 >= 0 && w.y_slot_cap >= 0 && s0 + w.y_slot_cap <= w.pool_y.len {
-            vp9_predict_intra_block_u16(w.pool_y[s0..s0 + w.y_slot_cap], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr, bd);
+        let yc = w.y_slot_cap;
+        let s0 = vp9_slot_base(w, slot, yc);
+        if s0 >= 0 && yc >= 0 && yc <= w.pool_y.len && s0 <= w.pool_y.len - yc {
+            vp9_predict_intra_block_u16(w.pool_y[s0..s0 + yc], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr, bd);
         }
         return;
     }
-    let s0 = vp9_slot_base(w, slot, w.uv_slot_cap);
+    let uvc = w.uv_slot_cap;
+    let s0 = vp9_slot_base(w, slot, uvc);
     if plane == 1 {
-        if s0 >= 0 && w.uv_slot_cap >= 0 && s0 + w.uv_slot_cap <= w.pool_u.len {
-            vp9_predict_intra_block_u16(w.pool_u[s0..s0 + w.uv_slot_cap], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr, bd);
+        if s0 >= 0 && uvc >= 0 && uvc <= w.pool_u.len && s0 <= w.pool_u.len - uvc {
+            vp9_predict_intra_block_u16(w.pool_u[s0..s0 + uvc], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr, bd);
         }
-    } else if s0 >= 0 && w.uv_slot_cap >= 0 && s0 + w.uv_slot_cap <= w.pool_v.len {
-        vp9_predict_intra_block_u16(w.pool_v[s0..s0 + w.uv_slot_cap], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr, bd);
+    } else if s0 >= 0 && uvc >= 0 && uvc <= w.pool_v.len && s0 <= w.pool_v.len - uvc {
+        vp9_predict_intra_block_u16(w.pool_v[s0..s0 + uvc], off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr, bd);
     }
 }
 
-fn vp9_slot_predict_intra(
+inline fn vp9_slot_predict_intra(
     w:         Vp9TileWork&,
     slot:      i64,
     plane:     i64,
+    ssx:       i32,
+    ssy:       i32,
     off:       i64,
     stride:    i64,
     x0:        i64,
@@ -1223,16 +1587,20 @@ fn vp9_slot_predict_intra(
     bd:        i32,
 ) {
     if bd == 8 {
-        vp9_slot_predict_intra_u8(w, slot, plane, off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr);
+        vp9_slot_predict_intra_u8(w, slot, plane, ssx, ssy, off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr);
         return;
     }
-    vp9_slot_predict_intra_u16(w, slot, plane, off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr, bd);
+    vp9_slot_predict_intra_u16(w, slot, plane, ssx, ssy, off, stride, x0, y0, fw, fh, tx_size, mode, have_top, have_left, have_tr, bd);
 }
 
 fn vp9_slot_inv_txfm_add_u8(
     w:        Vp9TileWork&,
     slot:     i64,
     plane:    i64,
+    ssx:      i32,
+    ssy:      i32,
+    x0:       i64,
+    y0:       i64,
     off:      i64,
     stride:   i64,
     tx_size:  i32,
@@ -1240,20 +1608,26 @@ fn vp9_slot_inv_txfm_add_u8(
     lossless: bool,
     eob:      i32,
 ) {
+    if w.mt_zero_copy {
+        ktv_vp9_mt_inv_txfm_add_u8(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, x0, y0, w.dqcoeff[..], tx_size, tx_type, if lossless { 1 } else { 0 }, eob);
+        return;
+    }
     if plane == 0 {
-        let s0 = vp9_slot_base(w, slot, w.y8_slot_cap);
-        if s0 >= 0 && w.y8_slot_cap >= 0 && s0 + w.y8_slot_cap <= w.pool_y8.len {
-            vp9_inv_txfm_add(w.pool_y8[s0..s0 + w.y8_slot_cap], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob);
+        let yc = w.y8_slot_cap;
+        let s0 = vp9_slot_base(w, slot, yc);
+        if s0 >= 0 && yc >= 0 && yc <= w.pool_y8.len && s0 <= w.pool_y8.len - yc {
+            vp9_inv_txfm_add(w.pool_y8[s0..s0 + yc], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob);
         }
         return;
     }
-    let s0 = vp9_slot_base(w, slot, w.uv8_slot_cap);
+    let uvc = w.uv8_slot_cap;
+    let s0 = vp9_slot_base(w, slot, uvc);
     if plane == 1 {
-        if s0 >= 0 && w.uv8_slot_cap >= 0 && s0 + w.uv8_slot_cap <= w.pool_u8.len {
-            vp9_inv_txfm_add(w.pool_u8[s0..s0 + w.uv8_slot_cap], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob);
+        if s0 >= 0 && uvc >= 0 && uvc <= w.pool_u8.len && s0 <= w.pool_u8.len - uvc {
+            vp9_inv_txfm_add(w.pool_u8[s0..s0 + uvc], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob);
         }
-    } else if s0 >= 0 && w.uv8_slot_cap >= 0 && s0 + w.uv8_slot_cap <= w.pool_v8.len {
-        vp9_inv_txfm_add(w.pool_v8[s0..s0 + w.uv8_slot_cap], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob);
+    } else if s0 >= 0 && uvc >= 0 && uvc <= w.pool_v8.len && s0 <= w.pool_v8.len - uvc {
+        vp9_inv_txfm_add(w.pool_v8[s0..s0 + uvc], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob);
     }
 }
 
@@ -1261,6 +1635,10 @@ fn vp9_slot_inv_txfm_add_u16_slot(
     w:        Vp9TileWork&,
     slot:     i64,
     plane:    i64,
+    ssx:      i32,
+    ssy:      i32,
+    x0:       i64,
+    y0:       i64,
     off:      i64,
     stride:   i64,
     tx_size:  i32,
@@ -1269,27 +1647,37 @@ fn vp9_slot_inv_txfm_add_u16_slot(
     eob:      i32,
     bd:       i32,
 ) {
+    if w.mt_zero_copy {
+        ktv_vp9_mt_inv_txfm_add(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, x0, y0, w.dqcoeff[..], tx_size, tx_type, if lossless { 1 } else { 0 }, eob, bd);
+        return;
+    }
     if plane == 0 {
-        let s0 = vp9_slot_base(w, slot, w.y_slot_cap);
-        if s0 >= 0 && w.y_slot_cap >= 0 && s0 + w.y_slot_cap <= w.pool_y.len {
-            vp9_inv_txfm_add_u16(w.pool_y[s0..s0 + w.y_slot_cap], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob, bd);
+        let yc = w.y_slot_cap;
+        let s0 = vp9_slot_base(w, slot, yc);
+        if s0 >= 0 && yc >= 0 && yc <= w.pool_y.len && s0 <= w.pool_y.len - yc {
+            vp9_inv_txfm_add_u16(w.pool_y[s0..s0 + yc], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob, bd);
         }
         return;
     }
-    let s0 = vp9_slot_base(w, slot, w.uv_slot_cap);
+    let uvc = w.uv_slot_cap;
+    let s0 = vp9_slot_base(w, slot, uvc);
     if plane == 1 {
-        if s0 >= 0 && w.uv_slot_cap >= 0 && s0 + w.uv_slot_cap <= w.pool_u.len {
-            vp9_inv_txfm_add_u16(w.pool_u[s0..s0 + w.uv_slot_cap], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob, bd);
+        if s0 >= 0 && uvc >= 0 && uvc <= w.pool_u.len && s0 <= w.pool_u.len - uvc {
+            vp9_inv_txfm_add_u16(w.pool_u[s0..s0 + uvc], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob, bd);
         }
-    } else if s0 >= 0 && w.uv_slot_cap >= 0 && s0 + w.uv_slot_cap <= w.pool_v.len {
-        vp9_inv_txfm_add_u16(w.pool_v[s0..s0 + w.uv_slot_cap], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob, bd);
+    } else if s0 >= 0 && uvc >= 0 && uvc <= w.pool_v.len && s0 <= w.pool_v.len - uvc {
+        vp9_inv_txfm_add_u16(w.pool_v[s0..s0 + uvc], off, stride, w.dqcoeff[..], tx_size, tx_type, lossless, eob, bd);
     }
 }
 
-fn vp9_slot_inv_txfm_add(
+inline fn vp9_slot_inv_txfm_add(
     w:        Vp9TileWork&,
     slot:     i64,
     plane:    i64,
+    ssx:      i32,
+    ssy:      i32,
+    x0:       i64,
+    y0:       i64,
     off:      i64,
     stride:   i64,
     tx_size:  i32,
@@ -1299,10 +1687,10 @@ fn vp9_slot_inv_txfm_add(
     bd:       i32,
 ) {
     if bd == 8 {
-        vp9_slot_inv_txfm_add_u8(w, slot, plane, off, stride, tx_size, tx_type, lossless, eob);
+        vp9_slot_inv_txfm_add_u8(w, slot, plane, ssx, ssy, x0, y0, off, stride, tx_size, tx_type, lossless, eob);
         return;
     }
-    vp9_slot_inv_txfm_add_u16_slot(w, slot, plane, off, stride, tx_size, tx_type, lossless, eob, bd);
+    vp9_slot_inv_txfm_add_u16_slot(w, slot, plane, ssx, ssy, x0, y0, off, stride, tx_size, tx_type, lossless, eob, bd);
 }
 
 fn vp9_recon_intra_tx(
@@ -1323,8 +1711,7 @@ fn vp9_recon_intra_tx(
     rng:          u32&,
     val:          u64&,
     bc:           i32&,
-    pos:          i64&,
-    ov:           i64&,
+    pos_ov:       i64&,
     src:          const u8[:],
 ) {
     let ssx = vp9_plane_ssx(plane, hdr.subsampling_x);
@@ -1344,7 +1731,7 @@ fn vp9_recon_intra_tx(
     let off = y0 * stride + x0;
     let txw: i64 = 1 << tx_size;
     vp9_slot_predict_intra(
-        w, cur_slot, plane, off, stride, x0, y0, fw, fh, tx_size, mode,
+        w, cur_slot, plane, ssx, ssy, off, stride, x0, y0, fw, fh, tx_size, mode,
         row != 0 || ctx.above_idx >= 0,
         col != 0 || ctx.left_idx >= 0,
         col + txw < n4_w,
@@ -1355,12 +1742,12 @@ fn vp9_recon_intra_tx(
         var lr = rng;
         var lv = val;
         var lbc = bc;
-        var lp = pos;
-        var lov = ov;
-        let eob = vp9_decode_block_tokens_local(w, hdr, counts, ctx, mi, plane, tx_size, tx_type, col, row, max_w, max_h, aligned_cols, lr, lv, lbc, lp, lov, src);
-        rng = lr; val = lv; bc = lbc; pos = lp; ov = lov;
+        var lpo = pos_ov;
+        let eob = vp9_decode_block_tokens_local(w, hdr, counts, ctx, mi, plane, tx_size, tx_type, col, row, max_w, max_h, aligned_cols, lr, lv, lbc, lpo, src);
+        rng = lr; val = lv; bc = lbc; pos_ov = lpo;
         if eob > 0 {
-            vp9_slot_inv_txfm_add(w, cur_slot, plane, off, stride, tx_size, tx_type, hdr.lossless, eob, hdr.bit_depth);
+            vp9_slot_inv_txfm_add(w, cur_slot, plane, ssx, ssy, x0, y0, off, stride, tx_size, tx_type, hdr.lossless, eob, hdr.bit_depth);
+            vp9_clear_dirty_coefs(w, tx_size, tx_type, eob);
         }
     }
 }
@@ -1426,7 +1813,7 @@ fn vp9_slot_predict_inter(
 ) {
     let r0 = ref_s * cap;
     let d0 = cur_s * cap;
-    guard cap >= 0 && r0 >= 0 && d0 >= 0 && r0 + cap <= pbuf.len && d0 + cap <= pbuf.len else { return; }
+    guard cap >= 0 && cap <= pbuf.len && r0 >= 0 && r0 <= pbuf.len - cap && d0 >= 0 && d0 <= pbuf.len - cap else { return; }
     let doff: i64 = (ys + y_blk) * dstride + (xs + x_blk);
     vp9_predict_inter_plane_u16(
         pbuf[r0..r0 + cap], rstride, ref_w, ref_h,
@@ -1437,7 +1824,7 @@ fn vp9_slot_predict_inter(
     );
 }
 
-fn vp9_slot_predict_mt_plane(
+inline fn vp9_slot_predict_mt_plane(
     w:        Vp9TileWork&,
     plane:    i64,
     slot_idx: i64,
@@ -1463,15 +1850,28 @@ fn vp9_slot_predict_mt_plane(
     let py0:   i64 = ys + yb + ((mv.row << (1 - ssy)) >> 4);
     let doff:  i64 = (ys + yb) * dstride + (xs + xb);
     let avg_i: i32 = if avg { 1 } else { 0 };
+    if w.mt_zero_copy {
+        let dx: i64 = xs + xb;
+        let dy: i64 = ys + yb;
+        if avg {
+            ktv_vp9_mt_copy_intra_border(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, dx, dy, pw, ph, 0, 0, 2, w.zc_blk16[0..0], w.zc_blk16[0..0], w.zc_blk16[..], bd);
+        }
+        ktv_vp9_mt_predict_inter_ref(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.zc_blk16[..], 0, pw, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i, bd);
+        ktv_vp9_mt_copy_intra_border(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, dx, dy, pw, ph, 0, 0, 1, w.zc_blk16[0..0], w.zc_blk16[0..0], w.zc_blk16[..], bd);
+        return;
+    }
     if plane == 0 {
-        guard w.y_slot_cap >= 0 && w.y_slot_cap <= w.pool_y.len else { return; }
-        ktv_vp9_mt_predict_inter_ref(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_y[0..w.y_slot_cap], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i, bd);
+        let yc = w.y_slot_cap;
+        guard yc >= 0 && yc <= w.pool_y.len else { return; }
+        ktv_vp9_mt_predict_inter_ref(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_y[0..yc], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i, bd);
     } else if plane == 1 {
-        guard w.uv_slot_cap >= 0 && w.uv_slot_cap <= w.pool_u.len else { return; }
-        ktv_vp9_mt_predict_inter_ref(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_u[0..w.uv_slot_cap], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i, bd);
+        let uvc = w.uv_slot_cap;
+        guard uvc >= 0 && uvc <= w.pool_u.len else { return; }
+        ktv_vp9_mt_predict_inter_ref(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_u[0..uvc], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i, bd);
     } else {
-        guard w.uv_slot_cap >= 0 && w.uv_slot_cap <= w.pool_v.len else { return; }
-        ktv_vp9_mt_predict_inter_ref(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_v[0..w.uv_slot_cap], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i, bd);
+        let uvc = w.uv_slot_cap;
+        guard uvc >= 0 && uvc <= w.pool_v.len else { return; }
+        ktv_vp9_mt_predict_inter_ref(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_v[0..uvc], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i, bd);
     }
 }
 
@@ -1504,7 +1904,7 @@ fn vp9_slot_predict_inter_u8(
 ) {
     let r0 = ref_s * cap;
     let d0 = cur_s * cap;
-    guard cap >= 0 && r0 >= 0 && d0 >= 0 && r0 + cap <= pbuf.len && d0 + cap <= pbuf.len else { return; }
+    guard cap >= 0 && cap <= pbuf.len && r0 >= 0 && r0 <= pbuf.len - cap && d0 >= 0 && d0 <= pbuf.len - cap else { return; }
     let doff: i64 = (ys + y_blk) * dstride + (xs + x_blk);
     vp9_predict_inter_plane(
         pbuf[r0..r0 + cap], rstride, ref_w, ref_h,
@@ -1515,7 +1915,7 @@ fn vp9_slot_predict_inter_u8(
     );
 }
 
-fn vp9_slot_predict_mt_plane_u8(
+inline fn vp9_slot_predict_mt_plane_u8(
     w:        Vp9TileWork&,
     plane:    i64,
     slot_idx: i64,
@@ -1540,15 +1940,28 @@ fn vp9_slot_predict_mt_plane_u8(
     let py0:   i64 = ys + yb + ((mv.row << (1 - ssy)) >> 4);
     let doff:  i64 = (ys + yb) * dstride + (xs + xb);
     let avg_i: i32 = if avg { 1 } else { 0 };
+    if w.mt_zero_copy {
+        let dx: i64 = xs + xb;
+        let dy: i64 = ys + yb;
+        if avg {
+            ktv_vp9_mt_copy_intra_border_u8(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, dx, dy, pw, ph, 0, 0, 2, w.zc_blk8[0..0], w.zc_blk8[0..0], w.zc_blk8[..]);
+        }
+        ktv_vp9_mt_predict_inter_ref_u8(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.zc_blk8[..], 0, pw, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i);
+        ktv_vp9_mt_copy_intra_border_u8(w.mt_ctx_id, w.mt_tile_col, plane, ssx, ssy, dx, dy, pw, ph, 0, 0, 1, w.zc_blk8[0..0], w.zc_blk8[0..0], w.zc_blk8[..]);
+        return;
+    }
     if plane == 0 {
-        guard w.y8_slot_cap >= 0 && w.y8_slot_cap <= w.pool_y8.len else { return; }
-        ktv_vp9_mt_predict_inter_ref_u8(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_y8[0..w.y8_slot_cap], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i);
+        let yc = w.y8_slot_cap;
+        guard yc >= 0 && yc <= w.pool_y8.len else { return; }
+        ktv_vp9_mt_predict_inter_ref_u8(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_y8[0..yc], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i);
     } else if plane == 1 {
-        guard w.uv8_slot_cap >= 0 && w.uv8_slot_cap <= w.pool_u8.len else { return; }
-        ktv_vp9_mt_predict_inter_ref_u8(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_u8[0..w.uv8_slot_cap], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i);
+        let uvc = w.uv8_slot_cap;
+        guard uvc >= 0 && uvc <= w.pool_u8.len else { return; }
+        ktv_vp9_mt_predict_inter_ref_u8(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_u8[0..uvc], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i);
     } else {
-        guard w.uv8_slot_cap >= 0 && w.uv8_slot_cap <= w.pool_v8.len else { return; }
-        ktv_vp9_mt_predict_inter_ref_u8(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_v8[0..w.uv8_slot_cap], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i);
+        let uvc = w.uv8_slot_cap;
+        guard uvc >= 0 && uvc <= w.pool_v8.len else { return; }
+        ktv_vp9_mt_predict_inter_ref_u8(w.mt_ctx_id, plane, slot_idx, ref_w, ref_h, w.pool_v8[0..uvc], doff, dstride, px0, py0, flt, subpel_x, subpel_y, pw, ph, avg_i);
     }
 }
 
@@ -1699,6 +2112,74 @@ inline fn vp9_inter_fast_slot_status(
     return 1;
 }
 
+inline fn vp9_build_inter_sb_fast_u8(
+    w:        Vp9TileWork&,
+    slot_idx: i64,
+    cur_s:    i64,
+    ys_d:     i64,
+    uvs_d:    i64,
+    ys_r:     i64,
+    uvs_r:    i64,
+    hdr:      const Vp9FrameHeader&,
+    ctx:      const Vp9MiContext&,
+    mi:       const Vp9ModeInfo&,
+    bw:       i64,
+    bh:       i64,
+    mv:       const Vp9Mv&,
+    avg_flag: i32,
+) {
+    if w.mt_zero_copy {
+        let zc_cur: i64 = -((w.mt_tile_col as! i64) + 1);
+        ktv_vp9_build_inter_sb_unscaled_u8(
+            w.mt_ctx_id, slot_idx, zc_cur, w.y8_slot_cap, w.uv8_slot_cap,
+            w.pool_y8[0..0], w.pool_u8[0..0], w.pool_v8[0..0],
+            ys_d, uvs_d, ys_r, uvs_r, hdr.width, hdr.height, hdr.subsampling_x, hdr.subsampling_y,
+            ctx.mi_col * 8, ctx.mi_row * 8, bw * 8, bh * 8, mv.col, mv.row, mi.interp_filter, avg_flag,
+        );
+        return;
+    }
+    ktv_vp9_build_inter_sb_unscaled_u8(
+        w.mt_ctx_id, slot_idx, cur_s, w.y8_slot_cap, w.uv8_slot_cap,
+        w.pool_y8[..], w.pool_u8[..], w.pool_v8[..],
+        ys_d, uvs_d, ys_r, uvs_r, hdr.width, hdr.height, hdr.subsampling_x, hdr.subsampling_y,
+        ctx.mi_col * 8, ctx.mi_row * 8, bw * 8, bh * 8, mv.col, mv.row, mi.interp_filter, avg_flag,
+    );
+}
+
+inline fn vp9_build_inter_sb_fast_u16(
+    w:        Vp9TileWork&,
+    slot_idx: i64,
+    cur_s:    i64,
+    ys_d:     i64,
+    uvs_d:    i64,
+    ys_r:     i64,
+    uvs_r:    i64,
+    hdr:      const Vp9FrameHeader&,
+    ctx:      const Vp9MiContext&,
+    mi:       const Vp9ModeInfo&,
+    bw:       i64,
+    bh:       i64,
+    mv:       const Vp9Mv&,
+    avg_flag: i32,
+) {
+    if w.mt_zero_copy {
+        let zc_cur: i64 = -((w.mt_tile_col as! i64) + 1);
+        ktv_vp9_build_inter_sb_unscaled(
+            w.mt_ctx_id, slot_idx, zc_cur, w.y_slot_cap, w.uv_slot_cap,
+            w.pool_y[0..0], w.pool_u[0..0], w.pool_v[0..0],
+            ys_d, uvs_d, ys_r, uvs_r, hdr.width, hdr.height, hdr.subsampling_x, hdr.subsampling_y,
+            ctx.mi_col * 8, ctx.mi_row * 8, bw * 8, bh * 8, mv.col, mv.row, mi.interp_filter, avg_flag, hdr.bit_depth,
+        );
+        return;
+    }
+    ktv_vp9_build_inter_sb_unscaled(
+        w.mt_ctx_id, slot_idx, cur_s, w.y_slot_cap, w.uv_slot_cap,
+        w.pool_y[..], w.pool_u[..], w.pool_v[..],
+        ys_d, uvs_d, ys_r, uvs_r, hdr.width, hdr.height, hdr.subsampling_x, hdr.subsampling_y,
+        ctx.mi_col * 8, ctx.mi_row * 8, bw * 8, bh * 8, mv.col, mv.row, mi.interp_filter, avg_flag, hdr.bit_depth,
+    );
+}
+
 fn vp9_build_inter_sb_fast(
     w:       Vp9TileWork&,
     cur_s:   i64,
@@ -1718,23 +2199,12 @@ fn vp9_build_inter_sb_fast(
     let uvs_d = vp9_slot_stride(w, cur_s, 1);
     let ys_r = vp9_slot_stride(w, slot_idx, 0);
     let uvs_r = vp9_slot_stride(w, slot_idx, 1);
+    let avg_flag: i32 = if ref_idx == 1 { 1 } else { 0 };
     if hdr.bit_depth == 8 {
-        ktv_vp9_build_inter_sb_unscaled_u8(
-            w.mt_ctx_id, slot_idx, cur_s, w.y8_slot_cap, w.uv8_slot_cap,
-            w.pool_y8[..], w.pool_u8[..], w.pool_v8[..],
-            ys_d, uvs_d, ys_r, uvs_r, hdr.width, hdr.height, hdr.subsampling_x, hdr.subsampling_y,
-            ctx.mi_col * 8, ctx.mi_row * 8, bw * 8, bh * 8,
-            mv.col, mv.row, mi.interp_filter, if ref_idx == 1 { 1 } else { 0 },
-        );
-        return 1;
+        vp9_build_inter_sb_fast_u8(w, slot_idx, cur_s, ys_d, uvs_d, ys_r, uvs_r, hdr, ctx, mi, bw, bh, mv, avg_flag);
+    } else {
+        vp9_build_inter_sb_fast_u16(w, slot_idx, cur_s, ys_d, uvs_d, ys_r, uvs_r, hdr, ctx, mi, bw, bh, mv, avg_flag);
     }
-    ktv_vp9_build_inter_sb_unscaled(
-        w.mt_ctx_id, slot_idx, cur_s, w.y_slot_cap, w.uv_slot_cap,
-        w.pool_y[..], w.pool_u[..], w.pool_v[..],
-        ys_d, uvs_d, ys_r, uvs_r, hdr.width, hdr.height, hdr.subsampling_x, hdr.subsampling_y,
-        ctx.mi_col * 8, ctx.mi_row * 8, bw * 8, bh * 8,
-        mv.col, mv.row, mi.interp_filter, if ref_idx == 1 { 1 } else { 0 }, hdr.bit_depth,
-    );
     return 1;
 }
 
@@ -1760,6 +2230,25 @@ fn vp9_build_inter_ref_planes(
     return true;
 }
 
+inline fn vp9_build_inter_one_ref(
+    w:       Vp9TileWork&,
+    cur_s:   i64,
+    hdr:     const Vp9FrameHeader&,
+    ctx:     const Vp9MiContext&,
+    mi:      const Vp9ModeInfo&,
+    bw:      i64,
+    bh:      i64,
+    r:       i64,
+    fast_ok: bool,
+) -> bool {
+    if fast_ok {
+        let st = vp9_build_inter_sb_fast(w, cur_s, hdr, ctx, mi, bw, bh, r);
+        if st == 1 { return true; }
+        if st < 0 { return false; }
+    }
+    return vp9_build_inter_ref_planes(w, cur_s, hdr, ctx, mi, bw, bh, r);
+}
+
 fn vp9_build_inter_sb(
     w:     Vp9TileWork&,
     cur_s: i64,
@@ -1770,14 +2259,10 @@ fn vp9_build_inter_sb(
     bh:    i64,
 ) -> bool {
     let nref: i64 = if vp9_has_second_ref(mi) { 2 } else { 1 };
-    let fast_ok = simd_enabled() && mi.sb_type >= VP9_BS_8X8;
+    let simd_ok = if w.use_simd >= 0 { w.use_simd != 0 } else { simd_enabled() };
+    let fast_ok = simd_ok && mi.sb_type >= VP9_BS_8X8;
     for r in nref {
-        if fast_ok {
-            let st = vp9_build_inter_sb_fast(w, cur_s, hdr, ctx, mi, bw, bh, r);
-            if st == 1 { continue; }
-            if st < 0 { return false; }
-        }
-        if !vp9_build_inter_ref_planes(w, cur_s, hdr, ctx, mi, bw, bh, r) { return false; }
+        if !vp9_build_inter_one_ref(w, cur_s, hdr, ctx, mi, bw, bh, r, fast_ok) { return false; }
     }
     return true;
 }
@@ -1820,8 +2305,7 @@ fn vp9_recon_intra_sb(
     var rng = d.range;
     var val = d.value;
     var bc = d.bit_count;
-    var pos = d.pos;
-    var ov = d.overread_bytes;
+    var pos_ov = pack_pos_ov(d.pos, d.overread_bytes);
     for plane in 3 {
         var tx:   i32 = 0;
         var n4_w: i64 = 0;
@@ -1833,7 +2317,7 @@ fn vp9_recon_intra_sb(
         while r < mh {
             var c: i64 = 0;
             while c < mw {
-                vp9_recon_intra_tx(w, cur_s, hdr, counts, ctx, mi, plane, tx, r, c, n4_w, mw, mh, aligned_cols, rng, val, bc, pos, ov, src);
+                vp9_recon_intra_tx(w, cur_s, hdr, counts, ctx, mi, plane, tx, r, c, n4_w, mw, mh, aligned_cols, rng, val, bc, pos_ov, src);
                 c += step;
             }
             r += step;
@@ -1842,10 +2326,364 @@ fn vp9_recon_intra_sb(
     if mi.skip == 0 {
         d.range = rng;
         d.value = val;
-        d.bit_count = bc;
-        d.pos = pos;
-        d.overread_bytes = ov;
+        d.bit_count = bc; unpack_pos_ov(pos_ov, d.pos, d.overread_bytes);
     }
+}
+
+inline fn vp9_tx_apply_and_clear_u8(
+    dst_plane: u8[:],
+    mt_id:     i64,
+    mt_tc:     i32,
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
+    stride:    i64,
+    lossless:  bool,
+    plane:     i64,
+    ssx:       i32,
+    ssy:       i32,
+    tx:        i32,
+    px:        i64,
+    row_y:     i64,
+    eob:       i32,
+) {
+    if mt_id >= 0 {
+        ktv_vp9_mt_inv_txfm_add_u8(mt_id, mt_tc, plane, ssx, ssy, px, row_y, dqcoeff, tx, VP9_DCT_DCT, if lossless { 1 } else { 0 }, eob);
+    } else {
+        vp9_inv_txfm_add(dst_plane, row_y * stride + px, stride, dqcoeff, tx, VP9_DCT_DCT, lossless, eob);
+    }
+    if eob == 1 {
+        if dqcoeff.len > 0 { dqcoeff[0] = 0; }
+    } else {
+        vp9_clear_dirty_coefs_multi(dqcoeff, tok_cache, tx, VP9_DCT_DCT, eob);
+    }
+}
+
+inline fn vp9_recon_inter_tx_u8(
+    dst_plane: u8[:],
+    mt_id:     i64,
+    mt_tc:     i32,
+    full_coef: const u8[:],
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
+    above_ctx: u8[:],
+    left_ctx:  u8[:],
+    stride:    i64,
+    lossless:  bool,
+    counts:    Vp9FrameCounts&,
+    upd_cnt:   bool,
+    plane:     i64,
+    ssx:       i32,
+    ssy:       i32,
+    tx:        i32,
+    pl:        i64,
+    max_eob:   i64,
+    dq_dc:     i32,
+    dq_ac:     i32,
+    dq_shift:  i32,
+    x0_base:   i64,
+    row_y:     i64,
+    ao:        i64,
+    lo:        i64,
+    step:      i64,
+    c:         i64,
+    r:         i64,
+    mw:        i64,
+    mh:        i64,
+    lr:        u32&,
+    lv:        u64&,
+    lbc:       i32&,
+    lpo:       i64&,
+    src:       const u8[:],
+) -> i32 {
+    let ctx_sum = vp9_sum_ctx_slice(above_ctx, left_ctx, ao, lo, step);
+    let eob = if upd_cnt {
+        vp9_decode_coefs_tx_cnt(full_coef, tok_cache, dqcoeff, counts, tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_shift, 8, ctx_sum, lr, lv, lbc, lpo, src)
+    } else {
+        vp9_decode_coefs_tx_nocnt(full_coef, tok_cache, dqcoeff, tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_shift, 8, ctx_sum, lr, lv, lbc, lpo, src)
+    };
+    vp9_store_ctx_slice(above_ctx, left_ctx, ao, lo, step, c, r, mw, mh, if eob > 0 { 1 } else { 0 });
+    if eob > 0 {
+        vp9_tx_apply_and_clear_u8(dst_plane, mt_id, mt_tc, tok_cache, dqcoeff, stride, lossless, plane, ssx, ssy, tx, x0_base + c * 4, row_y, eob);
+    }
+    return eob;
+}
+
+fn vp9_recon_inter_plane_u8(
+    dst_plane:    u8[:],
+    mt_id:        i64,
+    mt_tc:        i32,
+    full_coef:    const u8[:],
+    tok_cache:    u8[:],
+    dqcoeff:      i32[:],
+    above_ctx:    u8[:],
+    left_ctx:     u8[:],
+    stride:       i64,
+    hdr:          const Vp9FrameHeader&,
+    counts:       Vp9FrameCounts&,
+    ctx:          const Vp9MiContext&,
+    mi:           const Vp9ModeInfo&,
+    plane:        i64,
+    bw:           i64,
+    bh:           i64,
+    aligned_cols: i64,
+    rng:          u32&,
+    val:          u64&,
+    bc:           i32&,
+    pos_ov:       i64&,
+    src:          const u8[:],
+) -> i32 {
+    let ssx = vp9_plane_ssx(plane, hdr.subsampling_x);
+    let ssy = vp9_plane_ssy(plane, hdr.subsampling_y);
+    var tx: i32 = 0; var n4_w: i64 = 0; var mw: i64 = 0; var mh: i64 = 0;
+    vp9_plane_tx_bounds(hdr, ctx, mi, plane, bw, bh, tx, n4_w, mw, mh);
+    let x0_base:  i64  = (ctx.mi_col * 8) >> ssx;
+    let y0_base:  i64  = (ctx.mi_row * 8) >> ssy;
+    let step:     i64  = 1 << tx;
+    let pl:       i64  = if plane > 0 { 1 } else { 0 };
+    let upd_cnt:  bool = !hdr.frame_parallel_decoding;
+    let max_eob:  i64  = 16 << ((tx & 3) << 1);
+    let dq_shift: i32  = if tx == VP9_TX_32X32 { 1 } else { 0 };
+    let si:       i64  = ((mi.segment_id as! i64) & 7) * 2;
+    let dq_dc = if plane == 0 { hdr.y_dequant[si] } else { hdr.uv_dequant[si] };
+    let dq_ac = if plane == 0 { hdr.y_dequant[si + 1] } else { hdr.uv_dequant[si + 1] };
+    let ao_base = vp9_ctx_off_above(plane, aligned_cols, ctx.mi_col, ssx, 0);
+    let lo_base = vp9_ctx_off_left(plane, ctx.mi_row, ssy, 0);
+    var tot: i32 = 0;
+    var lr = rng; var lv = val; var lbc = bc; var lpo = pos_ov;
+    var r: i64 = 0;
+    while r < mh {
+        let lo = lo_base + r;
+        let row_y = y0_base + r * 4;
+        var c: i64 = 0;
+        while c < mw {
+            tot += vp9_recon_inter_tx_u8(
+                dst_plane, mt_id, mt_tc, full_coef, tok_cache, dqcoeff, above_ctx, left_ctx,
+                stride, hdr.lossless, counts, upd_cnt, plane, ssx, ssy, tx, pl, max_eob,
+                dq_dc, dq_ac, dq_shift, x0_base, row_y, ao_base + c, lo, step, c, r, mw, mh,
+                lr, lv, lbc, lpo, src,
+            );
+            c += step;
+        }
+        r += step;
+    }
+    rng = lr; val = lv; bc = lbc; pos_ov = lpo;
+    return tot;
+}
+
+inline fn vp9_tx_apply_and_clear_u16(
+    dst_plane: u16[:],
+    mt_id:     i64,
+    mt_tc:     i32,
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
+    stride:    i64,
+    lossless:  bool,
+    bd:        i32,
+    plane:     i64,
+    ssx:       i32,
+    ssy:       i32,
+    tx:        i32,
+    px:        i64,
+    row_y:     i64,
+    eob:       i32,
+) {
+    if mt_id >= 0 {
+        ktv_vp9_mt_inv_txfm_add(mt_id, mt_tc, plane, ssx, ssy, px, row_y, dqcoeff, tx, VP9_DCT_DCT, if lossless { 1 } else { 0 }, eob, bd);
+    } else {
+        vp9_inv_txfm_add_u16(dst_plane, row_y * stride + px, stride, dqcoeff, tx, VP9_DCT_DCT, lossless, eob, bd);
+    }
+    if eob == 1 {
+        if dqcoeff.len > 0 { dqcoeff[0] = 0; }
+    } else {
+        vp9_clear_dirty_coefs_multi(dqcoeff, tok_cache, tx, VP9_DCT_DCT, eob);
+    }
+}
+
+inline fn vp9_recon_inter_tx_u16(
+    dst_plane: u16[:],
+    mt_id:     i64,
+    mt_tc:     i32,
+    full_coef: const u8[:],
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
+    above_ctx: u8[:],
+    left_ctx:  u8[:],
+    stride:    i64,
+    lossless:  bool,
+    bd:        i32,
+    counts:    Vp9FrameCounts&,
+    upd_cnt:   bool,
+    plane:     i64,
+    ssx:       i32,
+    ssy:       i32,
+    tx:        i32,
+    pl:        i64,
+    max_eob:   i64,
+    dq_dc:     i32,
+    dq_ac:     i32,
+    dq_shift:  i32,
+    x0_base:   i64,
+    row_y:     i64,
+    ao:        i64,
+    lo:        i64,
+    step:      i64,
+    c:         i64,
+    r:         i64,
+    mw:        i64,
+    mh:        i64,
+    lr:        u32&,
+    lv:        u64&,
+    lbc:       i32&,
+    lpo:       i64&,
+    src:       const u8[:],
+) -> i32 {
+    let ctx_sum = vp9_sum_ctx_slice(above_ctx, left_ctx, ao, lo, step);
+    let eob = if upd_cnt {
+        vp9_decode_coefs_tx_cnt(full_coef, tok_cache, dqcoeff, counts, tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_shift, bd, ctx_sum, lr, lv, lbc, lpo, src)
+    } else {
+        vp9_decode_coefs_tx_nocnt(full_coef, tok_cache, dqcoeff, tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_shift, bd, ctx_sum, lr, lv, lbc, lpo, src)
+    };
+    vp9_store_ctx_slice(above_ctx, left_ctx, ao, lo, step, c, r, mw, mh, if eob > 0 { 1 } else { 0 });
+    if eob > 0 {
+        vp9_tx_apply_and_clear_u16(dst_plane, mt_id, mt_tc, tok_cache, dqcoeff, stride, lossless, bd, plane, ssx, ssy, tx, x0_base + c * 4, row_y, eob);
+    }
+    return eob;
+}
+
+fn vp9_recon_inter_plane_u16(
+    dst_plane:    u16[:],
+    mt_id:        i64,
+    mt_tc:        i32,
+    full_coef:    const u8[:],
+    tok_cache:    u8[:],
+    dqcoeff:      i32[:],
+    above_ctx:    u8[:],
+    left_ctx:     u8[:],
+    stride:       i64,
+    hdr:          const Vp9FrameHeader&,
+    counts:       Vp9FrameCounts&,
+    ctx:          const Vp9MiContext&,
+    mi:           const Vp9ModeInfo&,
+    plane:        i64,
+    bw:           i64,
+    bh:           i64,
+    aligned_cols: i64,
+    rng:          u32&,
+    val:          u64&,
+    bc:           i32&,
+    pos_ov:       i64&,
+    src:          const u8[:],
+) -> i32 {
+    let ssx = vp9_plane_ssx(plane, hdr.subsampling_x);
+    let ssy = vp9_plane_ssy(plane, hdr.subsampling_y);
+    var tx: i32 = 0; var n4_w: i64 = 0; var mw: i64 = 0; var mh: i64 = 0;
+    vp9_plane_tx_bounds(hdr, ctx, mi, plane, bw, bh, tx, n4_w, mw, mh);
+    let x0_base:  i64  = (ctx.mi_col * 8) >> ssx;
+    let y0_base:  i64  = (ctx.mi_row * 8) >> ssy;
+    let step:     i64  = 1 << tx;
+    let pl:       i64  = if plane > 0 { 1 } else { 0 };
+    let upd_cnt:  bool = !hdr.frame_parallel_decoding;
+    let max_eob:  i64  = 16 << ((tx & 3) << 1);
+    let dq_shift: i32  = if tx == VP9_TX_32X32 { 1 } else { 0 };
+    let si:       i64  = ((mi.segment_id as! i64) & 7) * 2;
+    let dq_dc = if plane == 0 { hdr.y_dequant[si] } else { hdr.uv_dequant[si] };
+    let dq_ac = if plane == 0 { hdr.y_dequant[si + 1] } else { hdr.uv_dequant[si + 1] };
+    let ao_base = vp9_ctx_off_above(plane, aligned_cols, ctx.mi_col, ssx, 0);
+    let lo_base = vp9_ctx_off_left(plane, ctx.mi_row, ssy, 0);
+    var tot: i32 = 0;
+    var lr = rng; var lv = val; var lbc = bc; var lpo = pos_ov;
+    var r: i64 = 0;
+    while r < mh {
+        let lo = lo_base + r;
+        let row_y = y0_base + r * 4;
+        var c: i64 = 0;
+        while c < mw {
+            tot += vp9_recon_inter_tx_u16(
+                dst_plane, mt_id, mt_tc, full_coef, tok_cache, dqcoeff, above_ctx, left_ctx,
+                stride, hdr.lossless, hdr.bit_depth, counts, upd_cnt, plane, ssx, ssy, tx, pl, max_eob,
+                dq_dc, dq_ac, dq_shift, x0_base, row_y, ao_base + c, lo, step, c, r, mw, mh,
+                lr, lv, lbc, lpo, src,
+            );
+            c += step;
+        }
+        r += step;
+    }
+    rng = lr; val = lv; bc = lbc; pos_ov = lpo;
+    return tot;
+}
+
+inline fn vp9_recon_inter_plane_8(
+    w:            Vp9TileWork&,
+    cur_s:        i64,
+    stride:       i64,
+    hdr:          const Vp9FrameHeader&,
+    counts:       Vp9FrameCounts&,
+    ctx:          const Vp9MiContext&,
+    mi:           const Vp9ModeInfo&,
+    plane:        i64,
+    bw:           i64,
+    bh:           i64,
+    aligned_cols: i64,
+    rng:          u32&,
+    val:          u64&,
+    bc:           i32&,
+    pos_ov:       i64&,
+    src:          const u8[:],
+) -> i32 {
+    if w.mt_zero_copy {
+        return vp9_recon_inter_plane_u8(w.pool_y8[0..0], w.mt_ctx_id, w.mt_tile_col, w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], w.above_ctx[..], w.left_ctx[..], stride, hdr, counts, ctx, mi, plane, bw, bh, aligned_cols, rng, val, bc, pos_ov, src);
+    }
+    if plane == 0 {
+        let yc = w.y8_slot_cap;
+        let s0 = vp9_slot_base(w, cur_s, yc);
+        guard s0 >= 0 && yc >= 0 && yc <= w.pool_y8.len && s0 <= w.pool_y8.len - yc else { return 0; }
+        return vp9_recon_inter_plane_u8(w.pool_y8[s0..s0 + yc], -1, -1, w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], w.above_ctx[..], w.left_ctx[..], stride, hdr, counts, ctx, mi, 0, bw, bh, aligned_cols, rng, val, bc, pos_ov, src);
+    }
+    let uvc = w.uv8_slot_cap;
+    let s0 = vp9_slot_base(w, cur_s, uvc);
+    if plane == 1 {
+        guard s0 >= 0 && uvc >= 0 && uvc <= w.pool_u8.len && s0 <= w.pool_u8.len - uvc else { return 0; }
+        return vp9_recon_inter_plane_u8(w.pool_u8[s0..s0 + uvc], -1, -1, w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], w.above_ctx[..], w.left_ctx[..], stride, hdr, counts, ctx, mi, 1, bw, bh, aligned_cols, rng, val, bc, pos_ov, src);
+    }
+    guard s0 >= 0 && uvc >= 0 && uvc <= w.pool_v8.len && s0 <= w.pool_v8.len - uvc else { return 0; }
+    return vp9_recon_inter_plane_u8(w.pool_v8[s0..s0 + uvc], -1, -1, w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], w.above_ctx[..], w.left_ctx[..], stride, hdr, counts, ctx, mi, 2, bw, bh, aligned_cols, rng, val, bc, pos_ov, src);
+}
+
+inline fn vp9_recon_inter_plane_16(
+    w:            Vp9TileWork&,
+    cur_s:        i64,
+    stride:       i64,
+    hdr:          const Vp9FrameHeader&,
+    counts:       Vp9FrameCounts&,
+    ctx:          const Vp9MiContext&,
+    mi:           const Vp9ModeInfo&,
+    plane:        i64,
+    bw:           i64,
+    bh:           i64,
+    aligned_cols: i64,
+    rng:          u32&,
+    val:          u64&,
+    bc:           i32&,
+    pos_ov:       i64&,
+    src:          const u8[:],
+) -> i32 {
+    if w.mt_zero_copy {
+        return vp9_recon_inter_plane_u16(w.pool_y[0..0], w.mt_ctx_id, w.mt_tile_col, w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], w.above_ctx[..], w.left_ctx[..], stride, hdr, counts, ctx, mi, plane, bw, bh, aligned_cols, rng, val, bc, pos_ov, src);
+    }
+    if plane == 0 {
+        let yc = w.y_slot_cap;
+        let s0 = vp9_slot_base(w, cur_s, yc);
+        guard s0 >= 0 && yc >= 0 && yc <= w.pool_y.len && s0 <= w.pool_y.len - yc else { return 0; }
+        return vp9_recon_inter_plane_u16(w.pool_y[s0..s0 + yc], -1, -1, w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], w.above_ctx[..], w.left_ctx[..], stride, hdr, counts, ctx, mi, 0, bw, bh, aligned_cols, rng, val, bc, pos_ov, src);
+    }
+    let uvc = w.uv_slot_cap;
+    let s0 = vp9_slot_base(w, cur_s, uvc);
+    if plane == 1 {
+        guard s0 >= 0 && uvc >= 0 && uvc <= w.pool_u.len && s0 <= w.pool_u.len - uvc else { return 0; }
+        return vp9_recon_inter_plane_u16(w.pool_u[s0..s0 + uvc], -1, -1, w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], w.above_ctx[..], w.left_ctx[..], stride, hdr, counts, ctx, mi, 1, bw, bh, aligned_cols, rng, val, bc, pos_ov, src);
+    }
+    guard s0 >= 0 && uvc >= 0 && uvc <= w.pool_v.len && s0 <= w.pool_v.len - uvc else { return 0; }
+    return vp9_recon_inter_plane_u16(w.pool_v[s0..s0 + uvc], -1, -1, w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], w.above_ctx[..], w.left_ctx[..], stride, hdr, counts, ctx, mi, 2, bw, bh, aligned_cols, rng, val, bc, pos_ov, src);
 }
 
 fn vp9_recon_inter_plane(
@@ -1862,43 +2700,14 @@ fn vp9_recon_inter_plane(
     rng:          u32&,
     val:          u64&,
     bc:           i32&,
-    pos:          i64&,
-    ov:           i64&,
+    pos_ov:       i64&,
     src:          const u8[:],
 ) -> i32 {
-    let ssx = vp9_plane_ssx(plane, hdr.subsampling_x);
-    let ssy = vp9_plane_ssy(plane, hdr.subsampling_y);
-    var tx:   i32 = 0;
-    var n4_w: i64 = 0;
-    var mw:   i64 = 0;
-    var mh:   i64 = 0;
-    vp9_plane_tx_bounds(hdr, ctx, mi, plane, bw, bh, tx, n4_w, mw, mh);
     let stride = vp9_slot_stride(w, cur_s, plane);
-    let x0_base: i64 = (ctx.mi_col * 8) >> ssx;
-    let y0_base: i64 = (ctx.mi_row * 8) >> ssy;
-    let step:    i64 = 1 << tx;
-    var tot: i32 = 0;
-    var lr = rng;
-    var lv = val;
-    var lbc = bc;
-    var lp = pos;
-    var lov = ov;
-    var r: i64 = 0;
-    while r < mh {
-        var c: i64 = 0;
-        while c < mw {
-            let eob = vp9_decode_block_tokens_local(w, hdr, counts, ctx, mi, plane, tx, VP9_DCT_DCT, c, r, mw, mh, aligned_cols, lr, lv, lbc, lp, lov, src);
-            if eob > 0 {
-                let off = (y0_base + r * 4) * stride + x0_base + c * 4;
-                vp9_slot_inv_txfm_add(w, cur_s, plane, off, stride, tx, VP9_DCT_DCT, hdr.lossless, eob, hdr.bit_depth);
-            }
-            tot += eob;
-            c += step;
-        }
-        r += step;
+    if hdr.bit_depth == 8 {
+        return vp9_recon_inter_plane_8(w, cur_s, stride, hdr, counts, ctx, mi, plane, bw, bh, aligned_cols, rng, val, bc, pos_ov, src);
     }
-    rng = lr; val = lv; bc = lbc; pos = lp; ov = lov;
-    return tot;
+    return vp9_recon_inter_plane_16(w, cur_s, stride, hdr, counts, ctx, mi, plane, bw, bh, aligned_cols, rng, val, bc, pos_ov, src);
 }
 
 fn vp9_recon_block_pixels(
@@ -1924,22 +2733,19 @@ fn vp9_recon_block_pixels(
     var rng = d.range;
     var val = d.value;
     var bc = d.bit_count;
-    var pos = d.pos;
-    var ov = d.overread_bytes;
+    var pos_ov = pack_pos_ov(d.pos, d.overread_bytes);
     var eob_tot: i32 = 0;
     for plane in 3 {
-        eob_tot += vp9_recon_inter_plane(w, cur_s, hdr, counts, ctx, mi, plane, bw, bh, aligned_cols, rng, val, bc, pos, ov, src);
+        eob_tot += vp9_recon_inter_plane(w, cur_s, hdr, counts, ctx, mi, plane, bw, bh, aligned_cols, rng, val, bc, pos_ov, src);
     }
     d.range = rng;
     d.value = val;
-    d.bit_count = bc;
-    d.pos = pos;
-    d.overread_bytes = ov;
+    d.bit_count = bc; unpack_pos_ov(pos_ov, d.pos, d.overread_bytes);
     if mi.sb_type >= VP9_BS_8X8 && eob_tot == 0 { mi.skip = 1; }
     return true;
 }
 
-fn vp9_dec_part_ctx(w: const Vp9TileWork&, mi_row: i32, mi_col: i32, bsl: i32) -> i64 {
+checkfree inline fn vp9_dec_part_ctx(w: const Vp9TileWork&, mi_row: i32, mi_col: i32, bsl: i32) -> i64 {
     let mc: i64 = mi_col;
     let lr: i64 = mi_row & 7;
     guard mc >= 0 && mc < w.above_seg.len else { return (bsl as! i64) * 4; }
@@ -1948,17 +2754,16 @@ fn vp9_dec_part_ctx(w: const Vp9TileWork&, mi_row: i32, mi_col: i32, bsl: i32) -
     return (l * 2 + a) + bsl * 4;
 }
 
-fn vp9_dec_update_part_ctx(w: Vp9TileWork&, mi_row: i32, mi_col: i32, subsize: i32, bw: i64) {
-    guard subsize >= 0 && subsize < 13 else { return; }
+checkfree inline fn vp9_dec_update_part_ctx(w: Vp9TileWork&, mi_row: i32, mi_col: i32, subsize: i32, bw: i64) {
+    guard subsize >= 0 && subsize < 13 && w.left_seg.len >= 8 else { return; }
     let a = VP9_PART_CTX_ABOVE[subsize];
     let l = VP9_PART_CTX_LEFT[subsize];
     let mc: i64 = mi_col;
     let lr: i64 = mi_row & 7;
-    guard bw >= 0 && mc >= 0 && mc + bw <= w.above_seg.len && lr + bw <= 8 else { return; }
-    for k in bw {
-        w.above_seg[mc + k] = a;
-        w.left_seg[lr + k] = l;
-    }
+    let mc_end = mc + bw;
+    guard bw >= 0 && bw <= 8 && mc >= 0 && mc_end >= mc && mc_end <= w.above_seg.len else { return; }
+    for i in mc..mc_end { w.above_seg[i] = a; }
+    for k in bw { w.left_seg[(lr + k) & 7] = l; }
 }
 
 checkfree inline fn vp9_read_part_full(
@@ -2012,6 +2817,26 @@ fn vp9_read_partition(
     return p;
 }
 
+inline fn vp9_fill_mi_rect(mi_grid: i32[:], mi_cols: i64, mi_row: i32, mi_col: i32, x_mis: i64, y_mis: i64, cur_idx: i32) {
+    guard cur_idx >= 0 && y_mis > 0 && x_mis > 0 && (mi_row + y_mis - 1) * mi_cols + mi_col + x_mis <= mi_grid.len else { return; }
+    if x_mis == 1 && y_mis == 1 {
+        mi_grid[cur_idx] = cur_idx;
+        return;
+    }
+    if x_mis == 2 && y_mis == 2 {
+        let r1 = cur_idx + mi_cols;
+        mi_grid[cur_idx] = cur_idx;
+        mi_grid[cur_idx + 1] = cur_idx;
+        mi_grid[r1] = cur_idx;
+        mi_grid[r1 + 1] = cur_idx;
+        return;
+    }
+    for y in y_mis {
+        let ro = (mi_row + y) * mi_cols + mi_col;
+        for x in x_mis { mi_grid[ro + x] = cur_idx; }
+    }
+}
+
 inline fn vp9_fill_mi_grid(
     w:         Vp9TileWork&,
     hdr:       const Vp9FrameHeader&,
@@ -2026,12 +2851,7 @@ inline fn vp9_fill_mi_grid(
     let x_mis: i64 = if bw < hdr.mi_cols - mi_col { bw } else { hdr.mi_cols - mi_col };
     let y_mis: i64 = if bh < hdr.mi_rows - mi_row { bh } else { hdr.mi_rows - mi_row };
     let cur_idx = mi_row * hdr.mi_cols + mi_col;
-    if cur_idx >= 0 && y_mis > 0 && x_mis > 0 && (mi_row + y_mis - 1) * hdr.mi_cols + mi_col + x_mis <= w.mi_grid.len {
-        for y in y_mis {
-            let ro = (mi_row + y) * hdr.mi_cols + mi_col;
-            for x in x_mis { w.mi_grid[ro + x] = cur_idx; }
-        }
-    }
+    vp9_fill_mi_rect(w.mi_grid[..], hdr.mi_cols, mi_row, mi_col, x_mis, y_mis, cur_idx);
     ctx.cur_idx = cur_idx;
     vp9_set_mi_row_col(ctx, w.mi_grid[..], mi_row, bh as! i32, mi_col, bw as! i32);
     x_mis_out = x_mis;
@@ -2082,8 +2902,12 @@ fn vp9_decode_block(
     let pmvo = vp9_prev_mv_off(w, cur_s, prev_s);
     let pmvl = vp9_prev_mv_len(w, cur_s, prev_s);
     guard cur_idx >= 0 && cur_idx < w.mi_pool.len && n_cur_mi >= 0 else { return false; }
-    guard pmvo >= 0 && pmvl >= 0 && pmvo + pmvl <= w.pool_mv0.len && pmvo + pmvl <= w.pool_mv1.len && pmvo + pmvl <= w.pool_mv_ref.len else { return false; }
-    guard cmvo >= 0 && cmvo + n_cur_mi <= w.pool_mv0.len && cmvo + n_cur_mi <= w.pool_mv1.len && cmvo + n_cur_mi <= w.pool_mv_ref.len else { return false; }
+    guard pmvo >= 0 && pmvl >= 0 && pmvl <= w.pool_mv0.len && pmvo <= w.pool_mv0.len - pmvl &&
+        pmvl <= w.pool_mv1.len && pmvo <= w.pool_mv1.len - pmvl &&
+        pmvl <= w.pool_mv_ref.len && pmvo <= w.pool_mv_ref.len - pmvl else { return false; }
+    guard cmvo >= 0 && n_cur_mi <= w.pool_mv0.len && cmvo <= w.pool_mv0.len - n_cur_mi &&
+        n_cur_mi <= w.pool_mv1.len && cmvo <= w.pool_mv1.len - n_cur_mi &&
+        n_cur_mi <= w.pool_mv_ref.len && cmvo <= w.pool_mv_ref.len - n_cur_mi else { return false; }
     let ok_mi = vp9_read_mode_info(
         hdr, fc, counts, ctx, w.mi_pool[..], w.mi_grid[..],
         w.pool_mv0[pmvo..pmvo + pmvl], w.pool_mv1[pmvo..pmvo + pmvl], w.pool_mv_ref[pmvo..pmvo + pmvl],
@@ -2250,6 +3074,11 @@ fn vp9_decode_one_tile(
     tile_col:     i32,
     ts:           const u8[:],
 ) -> bool {
+    w.use_simd = if simd_enabled() { 1 } else { 0 };
+    for k in 1024 {
+        w.dqcoeff[k] = 0;
+        w.tok_cache[k] = 0;
+    }
     var d = Vp8BoolDecoder { .. };
     if !vp9_bool_init(d, ts) { return false; }
 

@@ -6,8 +6,10 @@ namespace kometa_video;
 extern fn ktv_vp8_predict_nxn(plane: u8[:], off: i64, stride: i64, n: i64, mode: i32) = "ktv_vp8_predict_nxn";
 
 // Writes an `n x n` horizontal edge prediction from column `-1`.
-fn vp8_pred_h(plane: u8[:], off: i64, stride: i64, n: i64) {
-    guard n > 0 && stride >= n && off >= 1 && off + (n - 1) * stride + n <= plane.len else { return; }
+inline fn vp8_pred_h(plane: u8[:], off: i64, stride: i64, n: i64) {
+    guard n > 0 && stride >= n && n <= 16 else { return; }
+    let tail = (n - 1) * stride + n;
+    guard tail >= n && tail <= plane.len && off >= 1 && off <= plane.len - tail else { return; }
     for r in n {
         let ro = off + r * stride;
         let v = plane[ro - 1];
@@ -16,8 +18,10 @@ fn vp8_pred_h(plane: u8[:], off: i64, stride: i64, n: i64) {
 }
 
 // Writes an `n x n` vertical edge prediction from row `-stride`.
-fn vp8_pred_v(plane: u8[:], off: i64, stride: i64, n: i64) {
-    guard n > 0 && stride >= n && off >= stride && off + (n - 1) * stride + n <= plane.len else { return; }
+inline fn vp8_pred_v(plane: u8[:], off: i64, stride: i64, n: i64) {
+    guard n > 0 && stride >= n && n <= 16 else { return; }
+    let tail = (n - 1) * stride + n;
+    guard tail >= n && tail <= plane.len && off >= stride && off <= plane.len - tail else { return; }
     for r in n {
         let ro = off + r * stride;
         for c in n { plane[ro + c] = plane[off - stride + c]; }
@@ -25,8 +29,10 @@ fn vp8_pred_v(plane: u8[:], off: i64, stride: i64, n: i64) {
 }
 
 // Writes an `n x n` TrueMotion (TM) prediction `clip(L + A - TL)`.
-fn vp8_pred_tm(plane: u8[:], off: i64, stride: i64, n: i64) {
-    guard n > 0 && stride >= n && off >= stride + 1 && off + (n - 1) * stride + n <= plane.len else { return; }
+inline fn vp8_pred_tm(plane: u8[:], off: i64, stride: i64, n: i64) {
+    guard n > 0 && stride >= n && n <= 16 else { return; }
+    let tail = (n - 1) * stride + n;
+    guard tail >= n && tail <= plane.len && off >= stride + 1 && off <= plane.len - tail else { return; }
     let tl: i32 = plane[off - stride - 1];
     for r in n {
         let ro = off + r * stride;
@@ -39,9 +45,10 @@ fn vp8_pred_tm(plane: u8[:], off: i64, stride: i64, n: i64) {
 }
 
 // Writes an `n x n` (`4`, `8`, or `16`) DC prediction averaging left and above neighbors.
-fn vp8_pred_dc(plane: u8[:], off: i64, stride: i64, n: i64) {
+inline fn vp8_pred_dc(plane: u8[:], off: i64, stride: i64, n: i64) {
     guard (n == 4 || n == 8 || n == 16) && stride >= n else { return; }
-    guard off >= stride + 1 && off + (n - 1) * stride + n <= plane.len else { return; }
+    let tail = (n - 1) * stride + n;
+    guard tail >= n && tail <= plane.len && off >= stride + 1 && off <= plane.len - tail else { return; }
     var sum: i32 = 0;
     for i in n {
         let li: i32 = plane[off + i * stride - 1];
@@ -56,17 +63,17 @@ fn vp8_pred_dc(plane: u8[:], off: i64, stride: i64, n: i64) {
     }
 }
 
-fn fill_4x4_cols(plane: u8[:], off: i64, stride: i64, v0: u8, v1: u8, v2: u8, v3: u8) {
+inline fn fill_4x4_cols(plane: u8[:], off: i64, stride: i64, v0: u8, v1: u8, v2: u8, v3: u8) {
+    guard stride >= 4 && 3 * stride + 4 <= plane.len && off >= 0 && off <= plane.len - (3 * stride + 4) else {
+        return;
+    }
     for r in 4 {
-        let ro = off + r * stride;
-        plane[ro] = v0;
-        plane[ro + 1] = v1;
-        plane[ro + 2] = v2;
-        plane[ro + 3] = v3;
+        write_4x4_row(plane, off + r * stride, v0, v1, v2, v3);
     }
 }
 
-fn write_4x4_row(plane: u8[:], ro: i64, v0: u8, v1: u8, v2: u8, v3: u8) {
+checkfree inline fn write_4x4_row(plane: u8[:], ro: i64, v0: u8, v1: u8, v2: u8, v3: u8) {
+    guard ro >= 0 && plane.len >= 4 && ro <= plane.len - 4 else { return; }
     plane[ro] = v0;
     plane[ro + 1] = v1;
     plane[ro + 2] = v2;
@@ -74,7 +81,9 @@ fn write_4x4_row(plane: u8[:], ro: i64, v0: u8, v1: u8, v2: u8, v3: u8) {
 }
 
 fn vp8_pred_b_ve(plane: u8[:], off: i64, stride: i64) {
-    guard off >= stride + 1 && off + 3 * stride + 4 <= plane.len && off - stride + 4 < plane.len else { return; }
+    guard stride >= 4 && 3 * stride + 4 <= plane.len && off >= stride + 1 && off <= plane.len - (3 * stride + 4) else {
+        return;
+    }
     let a = off - stride;
     let p0 = avg3_u8(plane[a - 1], plane[a], plane[a + 1]);
     let p1 = avg3_u8(plane[a], plane[a + 1], plane[a + 2]);
@@ -84,12 +93,15 @@ fn vp8_pred_b_ve(plane: u8[:], off: i64, stride: i64) {
 }
 
 fn vp8_pred_b_he(plane: u8[:], off: i64, stride: i64) {
-    guard stride >= 4 && off >= stride + 1 && off + 3 * stride + 4 <= plane.len else { return; }
-    let l0 = plane[off - stride - 1];
-    let l1 = plane[off - 1];
-    let l2 = plane[off + stride - 1];
-    let l3 = plane[off + 2 * stride - 1];
-    let l4 = plane[off + 3 * stride - 1];
+    let lbase = off - stride - 1;
+    guard stride >= 4 && 4 * stride + 1 <= plane.len && lbase >= 0 && lbase <= plane.len - (4 * stride + 1) && off <= plane.len - (3 * stride + 4) else {
+        return;
+    }
+    let l0 = plane[lbase];
+    let l1 = plane[lbase + stride];
+    let l2 = plane[lbase + 2 * stride];
+    let l3 = plane[lbase + 3 * stride];
+    let l4 = plane[lbase + 4 * stride];
     let p0 = avg3_u8(l0, l1, l2);
     let p1 = avg3_u8(l1, l2, l3);
     let p2 = avg3_u8(l2, l3, l4);
@@ -101,7 +113,7 @@ fn vp8_pred_b_he(plane: u8[:], off: i64, stride: i64) {
 }
 
 fn vp8_pred_b_ld(plane: u8[:], off: i64, stride: i64) {
-    guard stride >= 8 && off >= stride && off + 3 * stride + 4 <= plane.len && off - stride + 7 < plane.len else {
+    guard stride >= 8 && 3 * stride + 4 <= plane.len && off >= stride && off <= plane.len - (3 * stride + 4) else {
         return;
     }
     let a = off - stride;
@@ -119,7 +131,9 @@ fn vp8_pred_b_ld(plane: u8[:], off: i64, stride: i64) {
 }
 
 fn vp8_pred_b_rd(plane: u8[:], off: i64, stride: i64) {
-    guard stride >= 4 && off >= stride + 1 && off + 3 * stride + 4 <= plane.len else { return; }
+    guard stride >= 4 && 3 * stride + 4 <= plane.len && off >= stride + 1 && off <= plane.len - (3 * stride + 4) else {
+        return;
+    }
     let a = off - stride;
     let l0 = plane[off - 1];
     let l1 = plane[off + stride - 1];
@@ -140,7 +154,9 @@ fn vp8_pred_b_rd(plane: u8[:], off: i64, stride: i64) {
 }
 
 fn vp8_pred_b_vr(plane: u8[:], off: i64, stride: i64) {
-    guard stride >= 4 && off >= stride + 1 && off + 3 * stride + 4 <= plane.len else { return; }
+    guard stride >= 4 && 3 * stride + 4 <= plane.len && off >= stride + 1 && off <= plane.len - (3 * stride + 4) else {
+        return;
+    }
     let a = off - stride;
     let tl = plane[a - 1];
     let l0 = plane[off - 1];
@@ -163,7 +179,7 @@ fn vp8_pred_b_vr(plane: u8[:], off: i64, stride: i64) {
 }
 
 fn vp8_pred_b_vl(plane: u8[:], off: i64, stride: i64) {
-    guard stride >= 8 && off >= stride && off + 3 * stride + 4 <= plane.len && off - stride + 7 < plane.len else {
+    guard stride >= 8 && 3 * stride + 4 <= plane.len && off >= stride && off <= plane.len - (3 * stride + 4) else {
         return;
     }
     let a = off - stride;
@@ -184,7 +200,9 @@ fn vp8_pred_b_vl(plane: u8[:], off: i64, stride: i64) {
 }
 
 fn vp8_pred_b_hd(plane: u8[:], off: i64, stride: i64) {
-    guard stride >= 4 && off >= stride + 1 && off + 3 * stride + 4 <= plane.len else { return; }
+    guard stride >= 4 && 3 * stride + 4 <= plane.len && off >= stride + 1 && off <= plane.len - (3 * stride + 4) else {
+        return;
+    }
     let a = off - stride;
     let tl = plane[a - 1];
     let l0 = plane[off - 1];
@@ -208,7 +226,9 @@ fn vp8_pred_b_hd(plane: u8[:], off: i64, stride: i64) {
 }
 
 fn vp8_pred_b_hu(plane: u8[:], off: i64, stride: i64) {
-    guard stride >= 4 && off >= 1 && off + 3 * stride + 4 <= plane.len else { return; }
+    guard stride >= 4 && 3 * stride + 4 <= plane.len && off >= 1 && off <= plane.len - (3 * stride + 4) else {
+        return;
+    }
     let l0 = plane[off - 1];
     let l1 = plane[off + stride - 1];
     let l2 = plane[off + 2 * stride - 1];
@@ -240,7 +260,7 @@ fn vp8_predict_4x4(plane: u8[:], off: i64, stride: i64, mode: i32) {
 }
 
 // Dispatches a `16x16` (luma) or `8x8` (chroma) intra prediction mode (`DC`/`V`/`H`/`TM`).
-fn vp8_predict_nxn(plane: u8[:], off: i64, stride: i64, n: i64, mode: i32) {
+inline fn vp8_predict_nxn(plane: u8[:], off: i64, stride: i64, n: i64, mode: i32) {
     if simd_enabled() && (n == 8 || n == 16) && mode >= 0 && mode <= 3 {
         ktv_vp8_predict_nxn(plane, off, stride, n, mode);
         return;
@@ -253,7 +273,9 @@ fn vp8_predict_nxn(plane: u8[:], off: i64, stride: i64, n: i64, mode: i32) {
 
 // Replicates the 4 above-right pixels of MB `(row, col)` down before `B_PRED` subblocks.
 fn vp8_copy_down_bpred(plane: u8[:], mb_off: i64, stride: i64) {
-    guard stride >= 20 && mb_off >= stride && mb_off + 12 * stride + 20 <= plane.len else { return; }
+    guard stride >= 20 && 12 * stride + 20 <= plane.len && mb_off >= stride && mb_off <= plane.len - (12 * stride + 20) else {
+        return;
+    }
     let src_off = mb_off + 16 - stride;
     for b in 1..4 {
         let dst_off = src_off + b * 4 * stride;
@@ -263,7 +285,8 @@ fn vp8_copy_down_bpred(plane: u8[:], mb_off: i64, stride: i64) {
 
 // Applies RFC 6386 Section 12.1 left-border out-of-frame pixel initialization (`col == 0`).
 fn vp8_fixup_left(plane: u8[:], mb_off: i64, stride: i64, width: i64, row: i64, mode: i32) {
-    guard width > 0 && stride >= width && mb_off >= stride + 1 && mb_off + width * stride <= plane.len else {
+    guard width > 0 && width <= 16 && stride >= width && width * stride <= plane.len && mb_off >= stride + 1 &&
+        mb_off <= plane.len - width * stride else {
         return;
     }
     if mode == VP8_DC_PRED && row > 0 {
@@ -275,7 +298,8 @@ fn vp8_fixup_left(plane: u8[:], mb_off: i64, stride: i64, width: i64, row: i64, 
 
 // Applies RFC 6386 Section 12.1 above-border out-of-frame pixel initialization (`row == 0`).
 fn vp8_fixup_above(plane: u8[:], mb_off: i64, stride: i64, width: i64, col: i64, mode: i32) {
-    guard width > 0 && stride >= width + 4 && mb_off >= stride + 1 && mb_off + width * stride <= plane.len else {
+    guard width > 0 && width <= 16 && stride >= width + 4 && width * stride <= plane.len && mb_off >= stride + 1 &&
+        mb_off <= plane.len - width * stride else {
         return;
     }
     let abv = mb_off - stride;

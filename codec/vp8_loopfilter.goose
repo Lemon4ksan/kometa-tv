@@ -190,7 +190,7 @@ fn vp8_lf_simple_edge(buf: u8[:], off: i64, step: i64, advance: i64, filter_lim:
     }
 }
 
-fn vp8_lf_apply_deltas(hdr: const Vp8LfHdr&, mb: const Vp8LfMbInfo&, base_lv: i32) -> i32 {
+checkfree inline fn vp8_lf_apply_deltas(hdr: const Vp8LfHdr&, mb: const Vp8LfMbInfo&, base_lv: i32) -> i32 {
     if !hdr.delta_enabled { return base_lv; }
     var lv = base_lv;
     let rf: i64 = mb.ref_frame;
@@ -211,7 +211,7 @@ fn vp8_lf_apply_deltas(hdr: const Vp8LfHdr&, mb: const Vp8LfMbInfo&, base_lv: i3
     return iclip(lv, 0, 63);
 }
 
-fn vp8_lf_interior_limit(lv: i32, sharpness: i32) -> i32 {
+checkfree inline fn vp8_lf_interior_limit(lv: i32, sharpness: i32) -> i32 {
     var int_lim = lv;
     if sharpness > 0 {
         int_lim >>= if sharpness > 4 { 2 } else { 1 };
@@ -222,7 +222,7 @@ fn vp8_lf_interior_limit(lv: i32, sharpness: i32) -> i32 {
     return if int_lim < 1 { 1 } else { int_lim };
 }
 
-fn vp8_lf_hev_threshold(lv: i32, is_keyframe: bool) -> i32 {
+checkfree inline fn vp8_lf_hev_threshold(lv: i32, is_keyframe: bool) -> i32 {
     var hev: i32 = if lv >= 15 { 1 } else { 0 };
     if lv >= 40 { hev += 1; }
     if lv >= 20 && !is_keyframe { hev += 1; }
@@ -230,7 +230,7 @@ fn vp8_lf_hev_threshold(lv: i32, is_keyframe: bool) -> i32 {
 }
 
 // Compute RFC 6386 Section 15 per-macroblock edge_limit, interior_limit, hev_threshold.
-fn vp8_lf_calc_params(hdr: const Vp8LfHdr&, mb: const Vp8LfMbInfo&) -> i32, i32, i32 {
+checkfree inline fn vp8_lf_calc_params(hdr: const Vp8LfHdr&, mb: const Vp8LfMbInfo&) -> i32, i32, i32 {
     var lv = hdr.level;
     let sid: i64 = mb.segment_id;
     if hdr.seg_enabled && sid >= 0 && sid < 4 {
@@ -326,22 +326,54 @@ fn vp8_lf_filter_mb_simple(
     }
 }
 
-fn vp8_lf_pack_row_params(
+checkfree inline fn vp8_lf_write_param(dst: i32[:], mb: const Vp8LfMbInfo&, edge_lim: i32, int_lim: i32, hev: i32) {
+    guard dst.len >= 4 else { return; }
+    let ym = mb.y_mode;
+    let sub: i32 = if mb.has_nonzero || ym == VP8_SPLITMV || ym == VP8_B_PRED { 1 } else { 0 };
+    dst[0] = edge_lim;
+    dst[1] = int_lim;
+    dst[2] = hev;
+    dst[3] = sub;
+}
+
+inline fn vp8_lf_pack_uniform_row(hdr: const Vp8LfHdr&, rmbs: const Vp8LfMbInfo[:], mb_cols: i64, params: i32[:]) {
+    guard mb_cols >= 0 && mb_cols <= 1048576 && mb_cols <= rmbs.len && mb_cols * 4 <= params.len else { return; }
+    let edge_lim = iclip(hdr.level, 0, 63);
+    let int_lim = vp8_lf_interior_limit(edge_lim, hdr.sharpness);
+    let hev = vp8_lf_hev_threshold(edge_lim, hdr.is_keyframe);
+    for col in mb_cols {
+        let p = col * 4;
+        vp8_lf_write_param(params[p..p + 4], rmbs[col], edge_lim, int_lim, hev);
+    }
+}
+
+inline fn vp8_lf_pack_per_mb_row(hdr: const Vp8LfHdr&, rmbs: const Vp8LfMbInfo[:], mb_cols: i64, params: i32[:]) {
+    guard mb_cols >= 0 && mb_cols <= 1048576 && mb_cols <= rmbs.len && mb_cols * 4 <= params.len else { return; }
+    for col in mb_cols {
+        let mb = rmbs[col];
+        let edge_lim, int_lim, hev = vp8_lf_calc_params(hdr, mb);
+        let p = col * 4;
+        vp8_lf_write_param(params[p..p + 4], mb, edge_lim, int_lim, hev);
+    }
+}
+
+inline fn vp8_lf_pack_row_params(
     hdr:      const Vp8LfHdr&,
     mbs:      const Vp8LfMbInfo[:],
     row_base: i64,
     mb_cols:  i64,
     params:   i32[:],
 ) {
-    for col in mb_cols {
-        let edge_lim, int_lim, hev = vp8_lf_calc_params(hdr, mbs[row_base + col]);
-        let ym = mbs[row_base + col].y_mode;
-        let sub: i32 = if mbs[row_base + col].has_nonzero || ym == VP8_SPLITMV || ym == VP8_B_PRED { 1 } else { 0 };
-        params[col * 4] = edge_lim;
-        params[col * 4 + 1] = int_lim;
-        params[col * 4 + 2] = hev;
-        params[col * 4 + 3] = sub;
+    let end = row_base + mb_cols;
+    guard mb_cols >= 0 && mb_cols <= 1048576 && row_base >= 0 && end >= row_base && end <= mbs.len && mb_cols * 4 <= params.len else {
+        return;
     }
+    let rmbs = mbs[row_base..end];
+    if !hdr.seg_enabled && !hdr.delta_enabled {
+        vp8_lf_pack_uniform_row(hdr, rmbs, mb_cols, params);
+        return;
+    }
+    vp8_lf_pack_per_mb_row(hdr, rmbs, mb_cols, params);
 }
 
 // Run RFC 6386 Section 15 deblocking loop filter over macroblock row `row` using caller `params`.
