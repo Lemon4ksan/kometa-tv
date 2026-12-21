@@ -6441,6 +6441,7 @@ int64_t ktv_vp9_mt_alloc_ctx(void) {
 void ktv_vp9_mt_free_ctx(int64_t id) {
     if (id < 0 || id >= KTV_VP9_MT_MAX_CTX) return;
     ktv_vp9_mt_spin_lock();
+    __atomic_store_n(&g_vp9_mt_ctxs[id].in_use, 0, __ATOMIC_SEQ_CST);
     memset(&g_vp9_mt_ctxs[id], 0, sizeof(ktv_vp9_mt_ctx));
     ktv_vp9_mt_spin_unlock();
 }
@@ -7802,7 +7803,7 @@ static void ktv_vp9_mt_lf_run_chroma_plane(
 void ktv_vp9_mt_lf_worker_run(int64_t id) {
     if (id < 0 || id >= KTV_VP9_MT_MAX_CTX) return;
     ktv_vp9_mt_ctx *ctx = &g_vp9_mt_ctxs[id];
-    if (!ctx->in_use || ctx->cur_slot < 0 || ctx->cur_slot >= 10) return;
+    if (!__atomic_load_n(&ctx->in_use, __ATOMIC_ACQUIRE) || ctx->cur_slot < 0 || ctx->cur_slot >= 10) return;
     const int64_t sb_rows = ctx->lf_sb_rows;
     const int64_t sb_cols = ctx->lf_sb_cols;
     if (sb_rows <= 0 || sb_rows > 256 || sb_cols <= 0 || ctx->lf_mi_rows <= 0) return;
@@ -8958,7 +8959,7 @@ void ktv_vp9_copy_u16_to_u8_le_rect(
 
 static inline int32_t ktv_vp9_mt_tile_col_px(
     const ktv_vp9_mt_ctx *c, int32_t tc, int32_t ssx, int64_t *tx0_out, int64_t *tx1_out) {
-    if (!c || !c->in_use || c->tile_cols <= 0 || c->tile_cols > 64) return 0;
+    if (!c || !__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE) || c->tile_cols <= 0 || c->tile_cols > 64) return 0;
     if ((c->tile_cols & (c->tile_cols - 1)) != 0) return 0;
     if (tc < 0 || tc >= c->tile_cols || c->mi_cols <= 0 || ssx < 0 || ssx > 1) return 0;
     int32_t log2_tc = 0;
@@ -9578,6 +9579,20 @@ int32_t ktv_vp9_mt_tile_barrier(int64_t id, int32_t ok_flag) {
     return (c->fused_do_lf ? 1 : 0) | (c->fused_do_exp ? 2 : 0);
 }
 
+static inline int32_t ktv_vp9_span_disjoint_ok(
+    const void *a, int64_t a_bytes, const void *b, int64_t b_bytes) {
+    if (a_bytes <= 0 || b_bytes <= 0) return 0;
+    uintptr_t a0 = (uintptr_t)a, b0 = (uintptr_t)b;
+    if (a0 > UINTPTR_MAX - (uintptr_t)a_bytes || b0 > UINTPTR_MAX - (uintptr_t)b_bytes) return 0;
+    return (a0 + (uintptr_t)a_bytes <= b0) || (b0 + (uintptr_t)b_bytes <= a0);
+}
+
+static inline int32_t ktv_vp9_plane_span_bytes(int64_t h, int64_t stride, int64_t w_bytes, int64_t *out) {
+    int64_t tail = 0;
+    return h > 0 && stride > 0 && w_bytes > 0 &&
+        ktv_mul_i64_ok(h - 1, stride, &tail) && ktv_add_i64_ok(tail, w_bytes, out);
+}
+
 int32_t ktv_vp9_mt_export_setup(
     int64_t id, int32_t cur_slot, int32_t bd,
     int64_t w, int64_t h, int64_t cw, int64_t ch,
@@ -9589,24 +9604,48 @@ int32_t ktv_vp9_mt_export_setup(
     if (!dst_y.data || !dst_u.data || !dst_v.data) return 0;
     ktv_vp9_mt_ctx *c = &g_vp9_mt_ctxs[id];
     c->fused_do_exp = 0;
+    if (cur_slot != c->cur_slot) return 0;
     const int64_t ys = c->slot_y_stride[cur_slot];
     const int64_t uvs = c->slot_uv_stride[cur_slot];
     const int64_t pb = (bd > 8) ? 2 : 1;
     int64_t wy_bytes = 0, wc_bytes = 0;
+    int64_t dsy_b = 0, dsu_b = 0;
     if (!ktv_mul_i64_ok(w, pb, &wy_bytes) || !ktv_mul_i64_ok(cw, pb, &wc_bytes)) return 0;
     if (!ktv_plane_bounds_ok(dst_y.len, 0, dst_ys, wy_bytes, h) ||
         !ktv_plane_bounds_ok(dst_u.len, 0, dst_uvs, wc_bytes, ch) ||
         !ktv_plane_bounds_ok(dst_v.len, 0, dst_uvs, wc_bytes, ch)) return 0;
+    if (!ktv_vp9_plane_span_bytes(h, dst_ys, wy_bytes, &dsy_b) ||
+        !ktv_vp9_plane_span_bytes(ch, dst_uvs, wc_bytes, &dsu_b)) return 0;
     const int32_t use_u8 = (bd == 8 && c->dst_y8 && c->dst_u8 && c->dst_v8);
+    const void *sy_ptr = NULL, *su_ptr = NULL, *sv_ptr = NULL;
+    int64_t sy_b = 0, su_b = 0;
     if (use_u8) {
         if (!ktv_plane_bounds_ok(c->dst_y8_len, 0, ys, w, h) ||
             !ktv_plane_bounds_ok(c->dst_u8_len, 0, uvs, cw, ch) ||
             !ktv_plane_bounds_ok(c->dst_v8_len, 0, uvs, cw, ch)) return 0;
+        if (!ktv_vp9_plane_span_bytes(h, ys, w, &sy_b) ||
+            !ktv_vp9_plane_span_bytes(ch, uvs, cw, &su_b)) return 0;
+        sy_ptr = c->dst_y8; su_ptr = c->dst_u8; sv_ptr = c->dst_v8;
     } else {
+        int64_t ys_b = 0, uvs_b = 0, w16_b = 0, c16_b = 0;
         if (!c->dst_y || !c->dst_u || !c->dst_v) return 0;
         if (!ktv_plane_bounds_ok(c->dst_y_len, 0, ys, w, h) ||
             !ktv_plane_bounds_ok(c->dst_u_len, 0, uvs, cw, ch) ||
             !ktv_plane_bounds_ok(c->dst_v_len, 0, uvs, cw, ch)) return 0;
+        if (!ktv_mul_i64_ok(ys, 2, &ys_b) || !ktv_mul_i64_ok(uvs, 2, &uvs_b) ||
+            !ktv_mul_i64_ok(w, 2, &w16_b) || !ktv_mul_i64_ok(cw, 2, &c16_b)) return 0;
+        if (!ktv_vp9_plane_span_bytes(h, ys_b, w16_b, &sy_b) ||
+            !ktv_vp9_plane_span_bytes(ch, uvs_b, c16_b, &su_b)) return 0;
+        sy_ptr = c->dst_y; su_ptr = c->dst_u; sv_ptr = c->dst_v;
+    }
+    const void *dy_p[3] = { dst_y.data, dst_u.data, dst_v.data };
+    const int64_t dy_b[3] = { dsy_b, dsu_b, dsu_b };
+    const void *sp_p[3] = { sy_ptr, su_ptr, sv_ptr };
+    const int64_t sp_b[3] = { sy_b, su_b, su_b };
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            if (!ktv_vp9_span_disjoint_ok(dy_p[i], dy_b[i], sp_p[j], sp_b[j])) return 0;
+        }
     }
     int64_t yc = (h + 63) / 64;
     int64_t cc = (ch + 63) / 64;
@@ -9756,14 +9795,20 @@ void ktv_vp8_copy_plane_rect(
         }
         return;
     }
-    for (int64_t r = 0; r < h; r++) {
-        memmove(dst.data + r * dst_stride, src.data + src_off + r * src_stride, (size_t)w);
+    if (d0 <= s0) {
+        for (int64_t r = 0; r < h; r++) {
+            memmove(dst.data + r * dst_stride, src.data + src_off + r * src_stride, (size_t)w);
+        }
+    } else {
+        for (int64_t r = h - 1; r >= 0; r--) {
+            memmove(dst.data + r * dst_stride, src.data + src_off + r * src_stride, (size_t)w);
+        }
     }
 }
 
 static inline int32_t ktv_vp9_mt_resolve_dst_u8(
     const ktv_vp9_mt_ctx *c, int64_t plane, uint8_t **base_out, int64_t *len_out, int64_t *stride_out) {
-    if (!c || !c->in_use || c->cur_slot < 0 || c->cur_slot >= 10 || plane < 0 || plane > 2) return 0;
+    if (!c || !__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE) || c->cur_slot < 0 || c->cur_slot >= 10 || plane < 0 || plane > 2) return 0;
     uint8_t *b = (plane == 0) ? c->dst_y8 : ((plane == 1) ? c->dst_u8 : c->dst_v8);
     int64_t l = (plane == 0) ? c->dst_y8_len : ((plane == 1) ? c->dst_u8_len : c->dst_v8_len);
     int64_t s = (plane == 0) ? c->slot_y_stride[c->cur_slot] : c->slot_uv_stride[c->cur_slot];
@@ -9776,7 +9821,7 @@ static inline int32_t ktv_vp9_mt_resolve_dst_u8(
 
 static inline int32_t ktv_vp9_mt_resolve_dst_u16(
     const ktv_vp9_mt_ctx *c, int64_t plane, uint16_t **base_out, int64_t *len_out, int64_t *stride_out) {
-    if (!c || !c->in_use || c->cur_slot < 0 || c->cur_slot >= 10 || plane < 0 || plane > 2) return 0;
+    if (!c || !__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE) || c->cur_slot < 0 || c->cur_slot >= 10 || plane < 0 || plane > 2) return 0;
     uint16_t *b = (plane == 0) ? c->dst_y : ((plane == 1) ? c->dst_u : c->dst_v);
     int64_t l = (plane == 0) ? c->dst_y_len : ((plane == 1) ? c->dst_u_len : c->dst_v_len);
     int64_t s = (plane == 0) ? c->slot_y_stride[c->cur_slot] : c->slot_uv_stride[c->cur_slot];
