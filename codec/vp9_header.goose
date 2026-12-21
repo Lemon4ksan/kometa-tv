@@ -9,7 +9,7 @@ struct Vp9RawBitReader {
     error:   bool = false,
 }
 
-fn vp9_rb_read_bit(rb: Vp9RawBitReader&, src: const u8[:]) -> i32 {
+inline fn vp9_rb_read_bit(rb: Vp9RawBitReader&, src: const u8[:]) -> i32 {
     let p = rb.bit_pos >> 3;
     let q = (7 - (rb.bit_pos & 7)) as! i32;
     if p >= 0 && p < src.len {
@@ -22,7 +22,7 @@ fn vp9_rb_read_bit(rb: Vp9RawBitReader&, src: const u8[:]) -> i32 {
     return 0;
 }
 
-fn vp9_rb_read_lit(rb: Vp9RawBitReader&, src: const u8[:], bits: i32) -> i32 {
+inline fn vp9_rb_read_lit(rb: Vp9RawBitReader&, src: const u8[:], bits: i32) -> i32 {
     if bits <= 0 { return 0; }
     var v: i32 = 0;
     for _ in bits {

@@ -51,17 +51,7 @@ struct Vp9Decoder {
 
 fn vp9_init(dec: Vp9Decoder&, work: Vp9TileWork&) {
     dec = Vp9Decoder { .. };
-    work.y_slot_cap = 0;
-    work.uv_slot_cap = 0;
-    work.y8_slot_cap = 0;
-    work.uv8_slot_cap = 0;
     work.mv_slot_cap = 0;
-    work.pool_y.clear();
-    work.pool_u.clear();
-    work.pool_v.clear();
-    work.pool_y8.clear();
-    work.pool_u8.clear();
-    work.pool_v8.clear();
     work.pool_mv0.clear();
     work.pool_mv1.clear();
     work.pool_mv_ref.clear();
@@ -236,6 +226,25 @@ fn vp9_export_slot(w: const Vp9TileWork&, slot: i64, out: VideoFrame&) -> VideoE
     if m.bit_depth == 8 {
         let yo8 = slot * w.y8_slot_cap;
         let uvo8 = slot * w.uv8_slot_cap;
+        let cw = (m.width + (1 << m.ssx) - 1) >> m.ssx;
+        let ch = (m.height + (1 << m.ssy) - 1) >> m.ssy;
+        if simd_enabled() && !is_gray_format(fmt) &&
+           out.width == m.width && out.height == m.height && out.format == fmt &&
+           out.chroma_width == cw && out.chroma_height == ch &&
+           out.y_stride == m.width && out.uv_stride == cw &&
+           out.y_data.len == m.width * m.height &&
+           out.u_data.len == cw * ch && out.v_data.len == cw * ch &&
+           plane_copy_valid(out.y_data.len, out.y_stride, w.pool_y8.len, yo8, m.y_stride, m.width, m.height) &&
+           plane_copy_valid(out.u_data.len, out.uv_stride, w.pool_u8.len, uvo8, m.uv_stride, cw, ch) &&
+           plane_copy_valid(out.v_data.len, out.uv_stride, w.pool_v8.len, uvo8, m.uv_stride, cw, ch) {
+            out.color_space = cs;
+            out.color_range = cr;
+            out.keyframe = m.keyframe;
+            ktv_vp8_copy_plane_rect(out.y_data[..], out.y_stride, w.pool_y8[..], yo8, m.y_stride, m.width, m.height);
+            ktv_vp8_copy_plane_rect(out.u_data[..], out.uv_stride, w.pool_u8[..], uvo8, m.uv_stride, cw, ch);
+            ktv_vp8_copy_plane_rect(out.v_data[..], out.uv_stride, w.pool_v8[..], uvo8, m.uv_stride, cw, ch);
+            return VideoError.Ok;
+        }
         return export_planar_frame(
             out, m.width, m.height, fmt, cs, cr, m.keyframe,
             w.pool_y8[..], yo8, m.y_stride,

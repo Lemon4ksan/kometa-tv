@@ -3,6 +3,16 @@
 
 namespace kometa_video;
 
+extern fn ktv_vp8_copy_plane_rect(
+    dst:        u8[:],
+    dst_stride: i64,
+    src:        const u8[:],
+    src_off:    i64,
+    src_stride: i64,
+    w:          i64,
+    h:          i64,
+) = "ktv_vp8_copy_plane_rect";
+
 extern fn ktv_vp8_reconstruct_inter_range(
     buf_y:      u8[:],
     buf_u:      u8[:],
@@ -612,30 +622,51 @@ fn vp8_reconstruct_row_mixed(
     }
 }
 
-fn vp8_pack_row_inter_info(
+checkfree inline fn vp8_pack_one_inter_mb(
+    dst:       i32[:],
+    ref_slots: const i64[:],
+    mb:        const Vp8MbInfo&,
+) -> bool {
+    guard dst.len >= 4 && ref_slots.len >= 4 else { return true; }
+    let ym = mb.y_mode;
+    let rf: i64 = mb.ref_frame;
+    if ym > VP8_B_PRED && ym != VP8_SPLITMV && rf >= 1 && rf < 4 {
+        dst[0] = ref_slots[rf] as! i32;
+        dst[1] = mb.mv_x;
+        dst[2] = mb.mv_y;
+        dst[3] = if mb.has_nonzero { 1 } else { 0 };
+        return false;
+    }
+    dst[0] = -1;
+    return true;
+}
+
+inline fn vp8_pack_row_inter_info(
     dec:        Vp8Decoder&,
     m_base:     i64,
     lf_base:    i64,
     inter_info: i32[:],
 ) -> bool {
+    let mb_cols = dec.mb_cols;
+    guard mb_cols > 0 && mb_cols <= 1048576 && m_base >= 0 && lf_base >= 0 else { return true; }
+    let m_end = m_base + mb_cols;
+    let lf_end = lf_base + mb_cols;
+    guard m_end >= m_base && m_end <= dec.mbs.len && lf_end >= lf_base && lf_end <= dec.lf_mbs.len else { return true; }
+    guard mb_cols * 4 <= inter_info.len && dec.ref_slots.len >= 4 else { return true; }
+    let rmbs = dec.mbs[m_base..m_end];
+    let rlfs = dec.lf_mbs[lf_base..lf_end];
     var has_special = false;
-    for col in dec.mb_cols {
-        let ym = dec.mbs[m_base + col].y_mode;
-        let rf: i64 = dec.mbs[m_base + col].ref_frame;
-        if ym > VP8_B_PRED && ym != VP8_SPLITMV && rf >= 1 && rf < 4 {
-            inter_info[col * 4] = dec.ref_slots[rf] as! i32;
-            inter_info[col * 4 + 1] = dec.mbs[m_base + col].mv_x;
-            inter_info[col * 4 + 2] = dec.mbs[m_base + col].mv_y;
-            inter_info[col * 4 + 3] = if dec.mbs[m_base + col].has_nonzero { 1 } else { 0 };
-        } else {
-            inter_info[col * 4] = -1;
+    for col in mb_cols {
+        let mb = rmbs[col];
+        let ii = col * 4;
+        if vp8_pack_one_inter_mb(inter_info[ii..ii + 4], dec.ref_slots[..], mb) {
             has_special = true;
         }
-        dec.lf_mbs[lf_base + col] = Vp8LfMbInfo {
-            segment_id:  dec.mbs[m_base + col].segment_id,
-            ref_frame:   dec.mbs[m_base + col].ref_frame,
-            y_mode:      ym,
-            has_nonzero: dec.mbs[m_base + col].has_nonzero,
+        rlfs[col] = Vp8LfMbInfo {
+            segment_id:  mb.segment_id,
+            ref_frame:   mb.ref_frame,
+            y_mode:      mb.y_mode,
+            has_nonzero: mb.has_nonzero,
         };
     }
     return has_special;
@@ -677,16 +708,22 @@ fn vp8_reconstruct_row(dec: Vp8Decoder&, cur_slot: i64, row: i64) {
     let uvo_rel = 16 * dec.uv_stride + 16;
     let cy_s = cur_slot * dec.y_slot_sz;
     let cuv_s = cur_slot * dec.uv_slot_sz;
-    guard cy_s >= 0 && cy_s + dec.y_slot_sz <= dec.buf_y.len else { return; }
-    guard cuv_s >= 0 && cuv_s + dec.uv_slot_sz <= dec.buf_u.len else { return; }
-    guard cuv_s + dec.uv_slot_sz <= dec.buf_v.len else { return; }
+    guard cy_s >= 0 && dec.y_slot_sz >= 0 && dec.y_slot_sz <= dec.buf_y.len && cy_s <= dec.buf_y.len - dec.y_slot_sz else {
+        return;
+    }
+    guard cuv_s >= 0 && dec.uv_slot_sz >= 0 && dec.uv_slot_sz <= dec.buf_u.len && cuv_s <= dec.buf_u.len - dec.uv_slot_sz &&
+        dec.uv_slot_sz <= dec.buf_v.len && cuv_s <= dec.buf_v.len - dec.uv_slot_sz else {
+        return;
+    }
 
     let y_off = yo_rel + row * 16 * dec.y_stride;
     let uv_off = uvo_rel + row * 8 * dec.uv_stride;
     let m_base = (row + 1) * dec.mbi_stride + 1;
     let lf_base = row * dec.mb_cols;
-    guard m_base >= 0 && m_base + dec.mb_cols <= dec.mbs.len else { return; }
-    guard lf_base >= 0 && lf_base + dec.mb_cols <= dec.lf_mbs.len else { return; }
+    guard m_base >= 0 && dec.mb_cols > 0 && dec.mb_cols <= dec.mbs.len && m_base <= dec.mbs.len - dec.mb_cols else {
+        return;
+    }
+    guard lf_base >= 0 && dec.mb_cols <= dec.lf_mbs.len && lf_base <= dec.lf_mbs.len - dec.mb_cols else { return; }
 
     vp8_fixup_left(
         dec.buf_y[cy_s..cy_s + dec.y_slot_sz], y_off, dec.y_stride, 16, row, dec.mbs[m_base].y_mode,
@@ -725,14 +762,55 @@ fn vp8_update_ref_slots(dec: Vp8Decoder&, cur_slot: i64) {
 
 fn vp8_export_video_frame(dec: const Vp8Decoder&, cur_slot: i64, out: VideoFrame&) -> VideoError {
     let yo, uvo = vp8_slot_origins(dec, cur_slot);
+    let w = dec.frame_hdr.w;
+    let h = dec.frame_hdr.h;
+    let cw = (w + 1) >> 1;
+    let ch = (h + 1) >> 1;
+    if simd_enabled() &&
+       out.width == w && out.height == h && out.format == PixelFormat.Yuv420p &&
+       out.chroma_width == cw && out.chroma_height == ch &&
+       out.y_stride == w && out.uv_stride == cw &&
+       out.y_data.len == w * h && out.u_data.len == cw * ch && out.v_data.len == cw * ch {
+        out.color_space = ColorSpace.Bt601;
+        out.color_range = ColorRange.Limited;
+        out.keyframe = dec.frame_hdr.is_keyframe;
+        ktv_vp8_copy_plane_rect(out.y_data[..], out.y_stride, dec.buf_y[..], yo, dec.y_stride, w, h);
+        ktv_vp8_copy_plane_rect(out.u_data[..], out.uv_stride, dec.buf_u[..], uvo, dec.uv_stride, cw, ch);
+        ktv_vp8_copy_plane_rect(out.v_data[..], out.uv_stride, dec.buf_v[..], uvo, dec.uv_stride, cw, ch);
+        return VideoError.Ok;
+    }
     let err = export_planar_frame(
-        out, dec.frame_hdr.w, dec.frame_hdr.h, PixelFormat.Yuv420p, ColorSpace.Bt601,
+        out, w, h, PixelFormat.Yuv420p, ColorSpace.Bt601,
         ColorRange.Limited, dec.frame_hdr.is_keyframe,
         dec.buf_y[..], yo, dec.y_stride,
         dec.buf_u[..], uvo, dec.uv_stride,
         dec.buf_v[..], uvo,
     );
     return err;
+}
+
+fn vp8_init_part_decs(
+    part_decs: Vp8BoolDecoder[:],
+    rest:      const u8[:],
+    part_offs: const i64[:],
+    part_lens: const i64[:],
+    part_cnt:  i64,
+) -> bool {
+    guard part_decs.len >= part_cnt && part_offs.len >= part_cnt && part_lens.len >= part_cnt else { return false; }
+    for p in part_cnt {
+        let po = part_offs[p];
+        let pl = part_lens[p];
+        guard po >= 0 && pl >= 0 && pl <= rest.len && po <= rest.len - pl else { return false; }
+        if !part_decs[p].init(rest[po..po + pl]) { return false; }
+    }
+    return true;
+}
+
+inline fn vp8_run_row_lf(dec: Vp8Decoder&, yo: i64, uvo: i64, lf_row: i64) {
+    vp8_loopfilter_row_scratch(
+        dec.lf_hdr, dec.lf_mbs[..], dec.buf_y[..], yo, dec.y_stride, dec.buf_u[..],
+        dec.buf_v[..], uvo, dec.uv_stride, lf_row, dec.mb_cols, dec.lf_params[..],
+    );
 }
 
 fn vp8_decode_rows(
@@ -751,12 +829,7 @@ fn vp8_decode_rows(
     var part_decs: Vp8BoolDecoder[8] = [
         Vp8BoolDecoder { range: 255, value: 0, bit_count: 0, pos: 0, overread_bytes: 0 }; 8
     ];
-    for p in part_cnt {
-        let po = part_offs[p];
-        let pl = part_lens[p];
-        guard po >= 0 && pl >= 0 && po + pl <= rest.len else { return false; }
-        if !part_decs[p].init(rest[po..po + pl]) { return false; }
-    }
+    if !vp8_init_part_decs(part_decs[..], rest, part_offs, part_lens, part_cnt) { return false; }
     let yo, uvo = vp8_slot_origins(dec, cur_slot);
     let run_lf = dec.frame_hdr.version < 2 && dec.lf_hdr.level > 0;
     var left_ctx: i32[9] = [0; 9];
@@ -764,6 +837,7 @@ fn vp8_decode_rows(
         let p = row % part_cnt;
         let po = part_offs[p];
         let pl = part_lens[p];
+        guard po >= 0 && pl >= 0 && pl <= rest.len && po <= rest.len - pl else { return false; }
         vp8_decode_mb_row_modes(
             part0, part0_src, dec.mbs[..], dec.mbi_stride, row, dec.mb_cols, dec.mb_rows,
             dec.frame_hdr.is_keyframe, dec.seg_hdr, dec.entropy_hdr, dec.ref_hdr.sign_bias[..],
@@ -774,19 +848,9 @@ fn vp8_decode_rows(
             dec.row_coeffs[..], dec.row_eobs[..],
         );
         vp8_reconstruct_row(dec, cur_slot, row);
-        if run_lf && row > 0 {
-            vp8_loopfilter_row_scratch(
-                dec.lf_hdr, dec.lf_mbs[..], dec.buf_y[..], yo, dec.y_stride, dec.buf_u[..],
-                dec.buf_v[..], uvo, dec.uv_stride, row - 1, dec.mb_cols, dec.lf_params[..],
-            );
-        }
+        if run_lf && row > 0 { vp8_run_row_lf(dec, yo, uvo, row - 1); }
     }
-    if run_lf && dec.mb_rows > 0 {
-        vp8_loopfilter_row_scratch(
-            dec.lf_hdr, dec.lf_mbs[..], dec.buf_y[..], yo, dec.y_stride, dec.buf_u[..],
-            dec.buf_v[..], uvo, dec.uv_stride, dec.mb_rows - 1, dec.mb_cols, dec.lf_params[..],
-        );
-    }
+    if run_lf && dec.mb_rows > 0 { vp8_run_row_lf(dec, yo, uvo, dec.mb_rows - 1); }
     return true;
 }
 

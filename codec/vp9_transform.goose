@@ -27,10 +27,14 @@ extern fn ktv_vp9_inv_txfm_add_u8(
     eob:      i32,
 ) = "ktv_vp9_inv_txfm_add_u8";
 
-const VP9_SINPI_1_9: i64 = 5283;
-const VP9_SINPI_2_9: i64 = 9929;
-const VP9_SINPI_3_9: i64 = 13377;
-const VP9_SINPI_4_9: i64 = 15212;
+const VP9_SINPI_1_9:        i64     = 5283;
+const VP9_SINPI_2_9:        i64     = 9929;
+const VP9_SINPI_3_9:        i64     = 13377;
+const VP9_SINPI_4_9:        i64     = 15212;
+const VP9_IADST16_PERM:     i64[16] = [15, 0, 13, 2, 11, 4, 9, 6, 7, 8, 5, 10, 3, 12, 1, 14];
+const VP9_IDCT16_EVEN_PERM: i64[16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
+const VP9_IDCT32_EVEN_PERM: i64[16] = [0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30];
+const VP9_TX_SHIFT_BY_SIZE: i32[4]  = [4, 5, 6, 6];
 
 inline fn vp9_tx_clamp(v: i32, bd: i32) -> i32 {
     if bd <= 8 { return (v << 16) >> 16; }
@@ -61,7 +65,7 @@ inline fn vp9_clip_pixel_add_u8(pred: u8, trans: i32) -> u8 {
     return v as! u8;
 }
 
-fn vp9_dct_rot(a: i32, b: i32, ca_idx: i64, cb_idx: i64, bd: i32) -> i32, i32 {
+inline fn vp9_dct_rot(a: i32, b: i32, ca_idx: i64, cb_idx: i64, bd: i32) -> i32, i32 {
     let a64: i64 = a;
     let b64: i64 = b;
     let ca:  i64 = VP9_COSPI[ca_idx & 31];
@@ -69,7 +73,7 @@ fn vp9_dct_rot(a: i32, b: i32, ca_idx: i64, cb_idx: i64, bd: i32) -> i32, i32 {
     return vp9_dct_const_round(a64 * ca - b64 * cb, bd), vp9_dct_const_round(a64 * cb + b64 * ca, bd);
 }
 
-fn vp9_dct_rot_inv(a: i32, b: i32, ca_idx: i64, cb_idx: i64, bd: i32) -> i32, i32 {
+inline fn vp9_dct_rot_inv(a: i32, b: i32, ca_idx: i64, cb_idx: i64, bd: i32) -> i32, i32 {
     let a64: i64 = a;
     let b64: i64 = b;
     let ca:  i64 = VP9_COSPI[ca_idx & 31];
@@ -77,14 +81,14 @@ fn vp9_dct_rot_inv(a: i32, b: i32, ca_idx: i64, cb_idx: i64, bd: i32) -> i32, i3
     return vp9_dct_const_round(-a64 * ca + b64 * cb, bd), vp9_dct_const_round(a64 * cb + b64 * ca, bd);
 }
 
-fn vp9_dct_half_rot(sum_v: i32, diff_v: i32, bd: i32) -> i32, i32 {
+inline fn vp9_dct_half_rot(sum_v: i32, diff_v: i32, bd: i32) -> i32, i32 {
     let c16: i64 = VP9_COSPI[16];
     let s64: i64 = sum_v;
     let d64: i64 = diff_v;
     return vp9_dct_const_round(s64 * c16, bd), vp9_dct_const_round(d64 * c16, bd);
 }
 
-fn vp9_adst_pair(a: i32, b: i32, ca_idx: i64, cb_idx: i64) -> i64, i64 {
+inline fn vp9_adst_pair(a: i32, b: i32, ca_idx: i64, cb_idx: i64) -> i64, i64 {
     let a64: i64 = a;
     let b64: i64 = b;
     let ca:  i64 = VP9_COSPI[ca_idx & 31];
@@ -92,7 +96,7 @@ fn vp9_adst_pair(a: i32, b: i32, ca_idx: i64, cb_idx: i64) -> i64, i64 {
     return a64 * ca + b64 * cb, a64 * cb - b64 * ca;
 }
 
-fn vp9_adst_pair_rev(a: i32, b: i32, ca_idx: i64, cb_idx: i64) -> i64, i64 {
+inline fn vp9_adst_pair_rev(a: i32, b: i32, ca_idx: i64, cb_idx: i64) -> i64, i64 {
     let a64: i64 = a;
     let b64: i64 = b;
     let ca:  i64 = VP9_COSPI[ca_idx & 31];
@@ -352,11 +356,10 @@ fn vp9_iadst16_stage34(x: i32[:], bd: i32) {
 
 fn vp9_iadst16_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: i32) {
     guard in_off >= 0 && in_off + 16 <= inp.len && out_off >= 0 && out_off + 16 <= out.len else { return; }
-    const PERM: i64[16] = [15, 0, 13, 2, 11, 4, 9, 6, 7, 8, 5, 10, 3, 12, 1, 14];
     var x:  i32[16] = [0; 16];
     var nz: i32     = 0;
     for k in 16 {
-        let v = vp9_tx_clamp(inp[in_off + PERM[k]], bd);
+        let v = vp9_tx_clamp(inp[in_off + VP9_IADST16_PERM[k]], bd);
         x[k] = v;
         nz = nz | v;
     }
@@ -460,11 +463,10 @@ fn vp9_idct16_core(s1: i32[:], s2: i32[:], bd: i32) {
 
 fn vp9_idct16_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: i32) {
     guard in_off >= 0 && in_off + 16 <= inp.len && out_off >= 0 && out_off + 16 <= out.len else { return; }
-    const EVEN_PERM: i64[16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
     var s1: i32[16] = [0; 16];
     var s2: i32[16] = [0; 16];
     for k in 16 {
-        s1[k] = vp9_tx_clamp(inp[in_off + EVEN_PERM[k]], bd);
+        s1[k] = vp9_tx_clamp(inp[in_off + VP9_IDCT16_EVEN_PERM[k]], bd);
     }
     vp9_idct16_core(s1[..], s2[..], bd);
     for k in 16 {
@@ -474,9 +476,8 @@ fn vp9_idct16_1d(inp: const i32[:], in_off: i64, out: i32[:], out_off: i64, bd: 
 
 fn vp9_idct32_stage1(inp: const i32[:], in_off: i64, s1: i32[:], bd: i32) {
     guard in_off >= 0 && in_off + 32 <= inp.len && s1.len >= 32 else { return; }
-    const EVEN_PERM: i64[16] = [0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30];
     for k in 16 {
-        s1[k] = vp9_tx_clamp(inp[in_off + EVEN_PERM[k]], bd);
+        s1[k] = vp9_tx_clamp(inp[in_off + VP9_IDCT32_EVEN_PERM[k]], bd);
     }
     s1[16], s1[31] = vp9_dct_rot(vp9_tx_clamp(inp[in_off + 1], bd), vp9_tx_clamp(inp[in_off + 31], bd), 31, 1, bd);
     s1[17], s1[30] = vp9_dct_rot(vp9_tx_clamp(inp[in_off + 17], bd), vp9_tx_clamp(inp[in_off + 15], bd), 15, 17, bd);
@@ -689,7 +690,6 @@ fn vp9_inv_txfm_add_u16(
     eob:      i32,
     bd:       i32,
 ) {
-    const SHIFT_BY_SIZE: i32[4] = [4, 5, 6, 6];
     guard eob > 0 && tx_size >= 0 && tx_size <= 3 else { return; }
     let n: i64 = 4 << tx_size;
     guard stride >= n && off >= 0 && off + (n - 1) * stride + n <= plane.len && inp.len >= n * n else {
@@ -702,7 +702,7 @@ fn vp9_inv_txfm_add_u16(
         return;
     }
     vp9_inv_txfm_scalar_add_u16(
-        plane, off, stride, inp, tx_size, tx_type, lossless, eob, n, SHIFT_BY_SIZE[tx_size], bd,
+        plane, off, stride, inp, tx_size, tx_type, lossless, eob, n, VP9_TX_SHIFT_BY_SIZE[tx_size], bd,
     );
 }
 
@@ -833,7 +833,6 @@ fn vp9_inv_txfm_add(
     lossless: bool,
     eob:      i32,
 ) {
-    const SHIFT_BY_SIZE: i32[4] = [4, 5, 6, 6];
     guard eob > 0 && tx_size >= 0 && tx_size <= 3 else { return; }
     let n: i64 = 4 << tx_size;
     guard stride >= n && off >= 0 && off + (n - 1) * stride + n <= plane.len && inp.len >= n * n else {
@@ -846,6 +845,6 @@ fn vp9_inv_txfm_add(
         return;
     }
     vp9_inv_txfm_scalar_add_u8(
-        plane, off, stride, inp, tx_size, tx_type, lossless, eob, n, SHIFT_BY_SIZE[tx_size],
+        plane, off, stride, inp, tx_size, tx_type, lossless, eob, n, VP9_TX_SHIFT_BY_SIZE[tx_size],
     );
 }

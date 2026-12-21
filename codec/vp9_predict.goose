@@ -4,6 +4,8 @@
 // VP9 spatial intra prediction (10 modes across 4x4..32x32) and 8-tap subpel inter prediction.
 namespace kometa_video;
 
+const VP9_INTRA_EXTEND_MASK: i32[10] = [6, 4, 2, 8, 6, 6, 6, 2, 8, 6];
+
 extern fn ktv_vp9_predict_inter_unscaled_u8(
     ref_plane:  const u8[:],
     ref_stride: i64,
@@ -535,8 +537,7 @@ fn vp9_load_intra_borders(
 ) {
     // Bitmasks: NEED_LEFT=2, NEED_ABOVE=4, NEED_ABOVERIGHT=8
     guard mode >= 0 && mode < 10 else { return; }
-    const EXTEND_MASK: i32[10] = [6, 4, 2, 8, 6, 6, 6, 2, 8, 6];
-    let mask = EXTEND_MASK[mode];
+    let mask = VP9_INTRA_EXTEND_MASK[mode];
     if (mask & 2) != 0 {
         vp9_load_intra_left(dst, off, stride, y0, frame_h, bs, have_left, bd, left);
     }
@@ -1046,8 +1047,7 @@ checkfree fn vp9_load_intra_borders_u8(
     left:      u8[:],
 ) {
     guard mode >= 0 && mode < 10 else { return; }
-    const EXTEND_MASK: i32[10] = [6, 4, 2, 8, 6, 6, 6, 2, 8, 6];
-    let mask = EXTEND_MASK[mode];
+    let mask = VP9_INTRA_EXTEND_MASK[mode];
     if (mask & 2) != 0 {
         vp9_load_intra_left_u8(dst, off, stride, y0, frame_h, bs, have_left, left);
     }
