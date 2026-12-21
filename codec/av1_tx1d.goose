@@ -229,7 +229,7 @@ fn av1_dct32_stage0(c: i32[:], off: i64, s: i64, tx64: bool, w: i32[16]&) {
     w[15] = ((in1 * (4091 - 4096) + in31 * 201 + 2048) >> 12) + in1;
 }
 
-fn av1_dct32_stage1(mn: i32, mx: i32, w: i32[16]&) {
+checkfree fn av1_dct32_stage1(mn: i32, mx: i32, w: i32[16]&) {
     for p in 4 {
         let a = p * 4;
         let b = a + 2;
@@ -270,7 +270,7 @@ fn av1_dct32_stage1(mn: i32, mx: i32, w: i32[16]&) {
     }
 }
 
-fn av1_dct32_stage2(mn: i32, mx: i32, w: i32[16]&) {
+checkfree fn av1_dct32_stage2(mn: i32, mx: i32, w: i32[16]&) {
     let n2 = ((w[13] * 1567 - w[2] * (3784 - 4096) + 2048) >> 12) - w[2];
     let n13 = ((w[13] * (3784 - 4096) + w[2] * 1567 + 2048) >> 12) + w[13];
     let n3 = ((w[12] * 1567 - w[3] * (3784 - 4096) + 2048) >> 12) - w[3];
@@ -377,7 +377,7 @@ fn av1_dct64_stage0(c: i32[:], off: i64, s: i64, w: i32[32]&) {
     w[31] = (in1 * 4095 + 2048) >> 12;
 }
 
-fn av1_dct64_stage1(mn: i32, mx: i32, w: i32[32]&) {
+checkfree fn av1_dct64_stage1(mn: i32, mx: i32, w: i32[32]&) {
     for p in 8 {
         let a = p * 4;
         let b = a + 2;
@@ -434,7 +434,7 @@ fn av1_dct64_stage1(mn: i32, mx: i32, w: i32[32]&) {
     }
 }
 
-fn av1_dct64_stage2(mn: i32, mx: i32, w: i32[32]&) {
+checkfree fn av1_dct64_stage2(mn: i32, mx: i32, w: i32[32]&) {
     for k in 2 {
         let i = 2 + k;
         let j = 31 - i;
@@ -479,7 +479,7 @@ fn av1_dct64_stage2(mn: i32, mx: i32, w: i32[32]&) {
     }
 }
 
-fn av1_dct64_stage3(mn: i32, mx: i32, w: i32[32]&) {
+checkfree fn av1_dct64_stage3(mn: i32, mx: i32, w: i32[32]&) {
     for k in 4 {
         let i = 4 + k;
         let j = 31 - i;
@@ -712,7 +712,7 @@ fn av1_identity_1d(c: i32[:], off: i64, s: i64, lsz: i32) {
     }
 }
 
-fn av1_wht4_1d(c: i32[:], off: i64, s: i64) {
+inline fn av1_wht4_1d(c: i32[:], off: i64, s: i64) {
     let in0 = c[off];
     let in1 = c[off + s];
     let in2 = c[off + 2 * s];

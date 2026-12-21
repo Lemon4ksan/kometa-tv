@@ -97,23 +97,23 @@ fn av1_apply_sign_i32(v: i32, s: i32) -> i32 {
     return if s < 0 { -v } else { v };
 }
 
-fn av1_apply_sign_i64(v: i32, s: i64) -> i32 {
+checkfree inline fn av1_apply_sign_i64(v: i32, s: i64) -> i32 {
     return if s < 0 { -v } else { v };
 }
 
-fn av1_mv_apply_sign_bool(v: Av1Mv, neg: bool) -> Av1Mv {
+checkfree inline fn av1_mv_apply_sign_bool(v: Av1Mv, neg: bool) -> Av1Mv {
     if !neg { return v; }
     return Av1Mv { x: -v.x, y: -v.y };
 }
 
-fn av1_fix_int_mv_precision(mv: Av1Mv&) {
+checkfree inline fn av1_fix_int_mv_precision(mv: Av1Mv&) {
     let x: i32 = mv.x;
     let y: i32 = mv.y;
     mv.x = ((x - (x >> 15) + 3) & ~7) as! i16;
     mv.y = ((y - (y >> 15) + 3) & ~7) as! i16;
 }
 
-fn av1_get_gmv_2d(gmv: const Av1WarpedParams&, bx4: i32, by4: i32, bw4: i32, bh4: i32, hdr: const Av1FrameHeader&) -> Av1Mv {
+inline fn av1_get_gmv_2d(gmv: const Av1WarpedParams&, bx4: i32, by4: i32, bw4: i32, bh4: i32, hdr: const Av1FrameHeader&) -> Av1Mv {
     if gmv.wm_type == AV1_WM_IDENTITY { return av1_mv_zero(); }
     if gmv.wm_type == AV1_WM_TRANSLATION {
         var res = Av1Mv { x: (gmv.matrix[0] >> 13) as! i16, y: (gmv.matrix[1] >> 13) as! i16 };
@@ -170,7 +170,7 @@ struct Av1RefMvTile {
     tile_row_end:   i32     = 0,
 }
 
-fn av1_mv_fix_prec(hp: bool, force_int: bool, mv: Av1Mv&) {
+checkfree inline fn av1_mv_fix_prec(hp: bool, force_int: bool, mv: Av1Mv&) {
     if force_int {
         av1_fix_int_mv_precision(mv);
     } else if !hp {
@@ -926,11 +926,22 @@ fn av1_refmvs_tile_sbrow_init(
 
 fn av1_refmvs_splat_mv(rf: Av1RefMvFrame&, rt: const Av1RefMvTile&, rmv: const Av1RefMvBlock&, bx4: i32, by4: i32, bw4: i32, bh4: i32) {
     let base_y = (by4 & 31) + 5;
+    if bw4 == 1 {
+        for y in 0..bh4 { rf.r[rt.r_off[base_y + y] + bx4] = rmv; }
+        return;
+    }
+    if bw4 == 2 {
+        for y in 0..bh4 {
+            let off = rt.r_off[base_y + y] + bx4;
+            rf.r[off] = rmv;
+            rf.r[off + 1] = rmv;
+        }
+        return;
+    }
+    guard bw4 > 0 else { return; }
     for y in 0..bh4 {
         let off = rt.r_off[base_y + y] + bx4;
-        for x in 0..bw4 {
-            rf.r[off + x] = rmv;
-        }
+        fill(rf.r[off..(off + bw4)], rmv);
     }
 }
 

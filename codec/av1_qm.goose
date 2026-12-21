@@ -1331,7 +1331,7 @@ fn av1_qm_rect(qm_lvl: i32, is_uv: i32, sw: i64, sh: i64, col: i64, row: i64) ->
     return AV1_QM_32X16[((qm_lvl as! i64) * 2 + is_uv) * 512 + sy * 32 + sx];
 }
 
-fn av1_qm_weight(qm_lvl: i32, is_uv: i32, tx: i32, rc: i64) -> i32 {
+inline fn av1_qm_weight(qm_lvl: i32, is_uv: i32, tx: i32, rc: i64) -> i32 {
     let base_dims = (tx as! i64) * 8;
     let w:  i64 = (AV1_TXFM_DIMS[base_dims] as! i64) * 4;
     let h:  i64 = (AV1_TXFM_DIMS[base_dims + 1] as! i64) * 4;
