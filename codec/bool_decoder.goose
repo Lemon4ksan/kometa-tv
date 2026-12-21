@@ -99,6 +99,131 @@ checkfree inline fn renorm_local_p(
     }
 }
 
+checkfree fn refill_val_tail_unp(
+    init_val: u64,
+    init_bc:  i32,
+    init_pos: i64,
+    init_ov:  i64,
+    src:      const u8[:],
+    out_bc:   i32&,
+    out_pos:  i64&,
+    out_ov:   i64&,
+) -> u64 {
+    let nv, packed = refill_val_tail(init_val, init_bc, init_pos, init_ov, src);
+    out_bc = (packed >> 48) as! i32;
+    let p_ov = packed & BOOL_POS_OV_MASK;
+    out_ov = (p_ov >> 46) & 3;
+    out_pos = if (p_ov & BOOL_POS_NEG_FLAG) != 0 { -1 } else { p_ov & BOOL_POS_MASK };
+    return nv;
+}
+
+checkfree inline fn refill_unp(
+    val: u64&,
+    bc:  i32&,
+    pos: i64&,
+    ov:  i64&,
+    src: const u8[:],
+) {
+    let p = pos;
+    if bc >= 0 && p >= 0 && p <= src.len - 6 && p <= BOOL_POS_MASK - 6 {
+        let s = src[p..p + 6];
+        let w: u64 = ((s[0] as! u64) << 40)
+            | ((s[1] as! u64) << 32)
+            | ((s[2] as! u64) << 24)
+            | ((s[3] as! u64) << 16)
+            | ((s[4] as! u64) << 8)
+            | s[5];
+        val = val | (w << ((8 - bc) as! u64));
+        bc += 48;
+        pos = p + 6;
+        return;
+    }
+    var tbc = bc;
+    var tp = pos;
+    var tov = ov;
+    val = refill_val_tail_unp(val, tbc, tp, tov, src, tbc, tp, tov);
+    bc = tbc;
+    pos = tp;
+    ov = tov;
+}
+
+checkfree inline fn read_bool_unp(
+    range:     u32&,
+    value:     u64&,
+    bit_count: i32&,
+    pos:       i64&,
+    ov:        i64&,
+    src:       const u8[:],
+    prob:      u8,
+) -> i32 {
+    let p:        u32 = prob;
+    let split:    u32 = 1 + (((range - 1) * p) >> 8);
+    let bigsplit: u64 = (split as! u64) << 56;
+    var bit: i32 = 0;
+    if value >= bigsplit {
+        bit = 1;
+        range -= split;
+        value -= bigsplit;
+    } else {
+        range = split;
+    }
+    let shift: i32 = BOOL_NORM_LUT[range & 255];
+    range <<= (shift as! u32);
+    value <<= (shift as! u64);
+    bit_count -= shift;
+    if bit_count < 8 {
+        refill_unp(value, bit_count, pos, ov, src);
+    }
+    return bit;
+}
+
+checkfree inline fn read_bit_fast_unp(
+    range:     u32&,
+    value:     u64&,
+    bit_count: i32&,
+    pos:       i64&,
+    ov:        i64&,
+    src:       const u8[:],
+) -> i32 {
+    let split:    u32 = (range + 1) >> 1;
+    let bigsplit: u64 = (split as! u64) << 56;
+    if value >= bigsplit {
+        range = (range - split) << 1;
+        value = (value - bigsplit) << 1;
+        bit_count -= 1;
+        if bit_count < 8 {
+            refill_unp(value, bit_count, pos, ov, src);
+        }
+        return 1;
+    }
+    range = split;
+    if split < 128 {
+        range = split << 1;
+        value <<= 1;
+        bit_count -= 1;
+        if bit_count < 8 {
+            refill_unp(value, bit_count, pos, ov, src);
+        }
+    }
+    return 0;
+}
+
+checkfree inline fn read_cat_bits_unp(
+    range:     u32&,
+    value:     u64&,
+    bit_count: i32&,
+    pos:       i64&,
+    ov:        i64&,
+    src:       const u8[:],
+    probs:     const u8[:],
+    n:         i64,
+) -> i32 {
+    guard n > 0 && n <= probs.len else { return 0; }
+    var v: i32 = 0;
+    for i in n { v = (v << 1) | read_bool_unp(range, value, bit_count, pos, ov, src, probs[i]); }
+    return v;
+}
+
 checkfree inline fn read_bool_local_p(
     range:     u32&,
     value:     u64&,
