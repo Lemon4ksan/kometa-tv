@@ -381,7 +381,7 @@ checkfree fn h264_mt_commit_finished_row(
 ) {
     if ctx.mt_ctx_id < 0 || ctx.mt_dst_buf < 0 { return; }
     let mb_h = ctx.mb_h;
-    let flush_now = (done_mby & 3) == 3 || done_mby + 1 >= mb_h;
+    let flush_now = (done_mby & 1) == 1 || done_mby + 1 >= mb_h;
     if ctx.mt_is_ref && flush_now && done_mby >= ctx.mt_committed_col && done_mby < mb_h {
         h264_mt_commit_col_range(ctx, dpb.num_slots, mv_l1, have_l1, done_mby + 1);
     }

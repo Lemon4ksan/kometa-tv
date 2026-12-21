@@ -931,6 +931,10 @@ checkfree inline fn h264_dpb_pack_col_mb(
     return h264_dpb_pack_col_mb_grid(dst_i32, mv_l0, mv_l1, base, s4, snap_uids, snap_pocs, sc, have_l1, l_uid, l_poc);
 }
 
+checkfree inline fn h264_dpb_clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    return if v < lo { lo } else if v > hi { hi } else { v };
+}
+
 checkfree fn h264_dpb_pack_col_mvs_row(
     dst_i32:   i32[:],
     mv_l0:     const H264Mv[:],
@@ -955,7 +959,7 @@ checkfree fn h264_dpb_pack_col_mvs_row(
     }
     let info_row = mb_info[mb_row..mb_row_end];
     guard info_row.len >= mb_w else { return; }
-    let sc = clamp(cnt, 0, min(snap_uids.len, snap_pocs.len));
+    let sc = h264_dpb_clamp_i64(cnt, 0, min(snap_uids.len, snap_pocs.len));
     var l_uid: i32 = -1;
     var l_poc: i32 = 0;
     for mb_x in mb_w {
@@ -1161,7 +1165,7 @@ fn h264_dpb_save_col_mvs_range(
     n4:        i64,
 ) {
     guard n4 >= 0 && n4 <= dst.len else { return; }
-    let sc = clamp(cnt, 0, min(snap_uids.len, snap_pocs.len));
+    let sc = h264_dpb_clamp_i64(cnt, 0, min(snap_uids.len, snap_pocs.len));
     let l0_lim = min(n4, mv_l0.len);
     let l1_lim = min(n4, mv_l1.len);
     let both_n = min(l0_lim, l1_lim);
@@ -1296,7 +1300,7 @@ checkfree fn h264_dpb_save_col_mvs_mb_range(
         && mb_info.len >= n_mb && (!have_l1 || n4 <= mv_l1.len) else {
         return;
     }
-    let sc = clamp(cnt, 0, min(snap_uids.len, snap_pocs.len));
+    let sc = h264_dpb_clamp_i64(cnt, 0, min(snap_uids.len, snap_pocs.len));
     var l_uid: i32 = -1;
     var l_poc: i32 = 0;
     for mb_y in mb_h {

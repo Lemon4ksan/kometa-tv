@@ -623,7 +623,7 @@ checkfree inline fn h264_cabac_res_luma_4x4_bp(
     let xy_idx = by * 4 + bx;
     let ca: i64 = if bx > 0 { (cur_xy_cbf >> ((xy_idx - 1) as! u32)) & 1 } else { (na_mask >> (by as! u32)) & 1 };
     let cb: i64 = if by > 0 { (cur_xy_cbf >> ((xy_idx - 4) as! u32)) & 1 } else { (nb_mask >> (bx as! u32)) & 1 };
-    let coded = h264_cabac_dec_bin_bp(ctx_arr, range, off_s, byte_pos, rbsp, 93 + ca + 2 * cb) != 0;
+    let coded = h264_cabac_dec_bin_bl_bp(ctx_arr, range, off_s, byte_pos, rbsp, 93 + ca + 2 * cb) != 0;
     if (off_s & 0x0000FFFFFFFFFFFF) == 0 { return false; }
     if !coded { return true; }
     let pix_off = pix_mb + py * y_str + px;
@@ -1030,7 +1030,7 @@ checkfree inline fn h264_cabac_res_chroma_4x4_bp(
     let cy = k >> 1;
     let ca: i64 = if cx != 0 { (mask >> ((cy * 2) as! u32)) & 1 } else { (na_mask >> (cy as! u32)) & 1 };
     let cb: i64 = if cy != 0 { (mask >> (cx as! u32)) & 1 } else { (nb_mask >> (cx as! u32)) & 1 };
-    let coded = h264_cabac_dec_bin_bp(ctx_arr, r, off_s, bp, rbsp, 101 + ca + 2 * cb) != 0;
+    let coded = h264_cabac_dec_bin_bl_bp(ctx_arr, r, off_s, bp, rbsp, 101 + ca + 2 * cb) != 0;
     if (off_s & 0x0000FFFFFFFFFFFF) == 0 { return false; }
     let pix_off = pix_mb + (cy * 4) * c_str + cx * 4;
     if !coded {

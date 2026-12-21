@@ -115,6 +115,12 @@ static inline void h264_mc_copy_avx2(
     if (w == 16) {
         int64_t r = 0;
         for (; r + 3 < h; r += 4) {
+            if (r + 7 < h) {
+                _mm_prefetch((const char *)(src + (r + 4) * src_str), _MM_HINT_T0);
+                _mm_prefetch((const char *)(src + (r + 5) * src_str), _MM_HINT_T0);
+                _mm_prefetch((const char *)(src + (r + 6) * src_str), _MM_HINT_T0);
+                _mm_prefetch((const char *)(src + (r + 7) * src_str), _MM_HINT_T0);
+            }
             __m128i a0 = _mm_loadu_si128((const __m128i *)(src + (r + 0) * src_str));
             __m128i a1 = _mm_loadu_si128((const __m128i *)(src + (r + 1) * src_str));
             __m128i a2 = _mm_loadu_si128((const __m128i *)(src + (r + 2) * src_str));
@@ -180,6 +186,16 @@ static inline void h264_mc_copy_avg_avx2(
     if (w == 16) {
         int64_t r = 0;
         for (; r + 3 < h; r += 4) {
+            if (r + 7 < h) {
+                _mm_prefetch((const char *)(s0 + (r + 4) * s0_str), _MM_HINT_T0);
+                _mm_prefetch((const char *)(s1 + (r + 4) * s1_str), _MM_HINT_T0);
+                _mm_prefetch((const char *)(s0 + (r + 5) * s0_str), _MM_HINT_T0);
+                _mm_prefetch((const char *)(s1 + (r + 5) * s1_str), _MM_HINT_T0);
+                _mm_prefetch((const char *)(s0 + (r + 6) * s0_str), _MM_HINT_T0);
+                _mm_prefetch((const char *)(s1 + (r + 6) * s1_str), _MM_HINT_T0);
+                _mm_prefetch((const char *)(s0 + (r + 7) * s0_str), _MM_HINT_T0);
+                _mm_prefetch((const char *)(s1 + (r + 7) * s1_str), _MM_HINT_T0);
+            }
             __m128i a0 = _mm_loadu_si128((const __m128i *)(s0 + (r + 0) * s0_str));
             __m128i b0 = _mm_loadu_si128((const __m128i *)(s1 + (r + 0) * s1_str));
             __m128i a1 = _mm_loadu_si128((const __m128i *)(s0 + (r + 1) * s0_str));
@@ -590,7 +606,7 @@ void ktv_h264_mc_luma(
     // Cost: removing allows out-of-bounds memory loads or writes inside AVX2 kernels.
     if (!ktv_plane_bounds_ok(dst.len, dst_off, dst_str, w, h)) return;
     if (!ktv_plane_bounds_ok(ref_plane.len, 0, ref_str, ref_w, ref_h)) return;
-    int use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int use_avx2 = (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0;
     h264_mc_luma_exec(dst.data + dst_off, dst_str, ref_plane.data, ref_w, ref_h, ref_str, ix, iy, dx, dy, w, h, use_avx2);
 }
 
@@ -858,7 +874,7 @@ void ktv_h264_mc_chroma(
         const uint8_t *s = ref_plane.data + iy * ref_str + ix;
         if (dx == 0 && dy == 0) {
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-            if ((w == 8 || w == 4 || w == 2) && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+            if ((w == 8 || w == 4 || w == 2) && (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
                 h264_mc_copy_avx2(d, dst_str, s, ref_str, w, h);
                 return;
             }
@@ -867,8 +883,9 @@ void ktv_h264_mc_chroma(
             return;
         }
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-        if ((w == 4 || w == 8) && ktv_simd_is_enabled()) {
-            if (ktv_simd_caps() & KTV_CAP_AVX2) {
+        int32_t _ac = (w == 4 || w == 8) ? ktv_simd_active_caps() : 0;
+        if (_ac != 0) {
+            if (_ac & KTV_CAP_AVX2) {
                 h264_mc_chroma_inbounds_avx2(d, dst_str, s, ref_str, w, h, dx, dy);
                 return;
             }
@@ -981,8 +998,9 @@ void ktv_h264_mc_chroma_uv(
     if (!ktv_plane_bounds_ok(ref_u.len, 0, ref_str, ref_w, ref_h)) return;
     if (!ktv_plane_bounds_ok(ref_v.len, 0, ref_str, ref_w, ref_h)) return;
 
-    int simd_on = ktv_simd_is_enabled();
-    int use_avx2 = simd_on && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int32_t caps = ktv_simd_active_caps();
+    int simd_on = caps != 0;
+    int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
     h264_mc_chroma_uv_exec(dst_u.data + dst_off, dst_v.data + dst_off, dst_str,
                            ref_u.data, ref_v.data, ref_w, ref_h, ref_str,
                            ix, iy, dx, dy, w, h, simd_on, use_avx2);
@@ -1231,8 +1249,9 @@ void ktv_h264_mc_yuv(
     if (!ktv_plane_bounds_ok(ref_u.len, 0, ref_c_str, ref_cw, ref_ch)) return;
     if (!ktv_plane_bounds_ok(ref_v.len, 0, ref_c_str, ref_cw, ref_ch)) return;
 
-    int simd_on = ktv_simd_is_enabled();
-    int use_avx2 = simd_on && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int32_t caps = ktv_simd_active_caps();
+    int simd_on = caps != 0;
+    int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
     h264_mc_yuv_exec(dst_y.data + y_off, dst_u.data + c_off, dst_v.data + c_off, y_str, c_str,
                      ref_y.data, ref_u.data, ref_v.data, ref_w, ref_h, ref_y_str, ref_c_str,
                      gx4, gy4, mv_x, mv_y, w, h, simd_on, use_avx2);
@@ -1371,8 +1390,9 @@ void ktv_h264_mc_yuv_bipred(
     if (!h264_mc_bipred_bounds_ok(dst_y, dst_u, dst_v, y_off, y_str, c_off, c_str,
                                    ref0_y, ref0_u, ref0_v, ref1_y, ref1_u, ref1_v,
                                    ref_w, ref_h, ref_y_str, ref_c_str, w, h)) return;
-    int simd_on = ktv_simd_is_enabled();
-    int use_avx2 = simd_on && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int32_t caps = ktv_simd_active_caps();
+    int simd_on = caps != 0;
+    int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
     h264_mc_yuv_bipred_exec(dst_y.data + y_off, dst_u.data + c_off, dst_v.data + c_off, y_str, c_str,
                             ref0_y.data, ref0_u.data, ref0_v.data, ref1_y.data, ref1_u.data, ref1_v.data,
                             ref_w, ref_h, ref_y_str, ref_c_str, gx4, gy4, mv0_x, mv0_y, mv1_x, mv1_y,
@@ -1392,8 +1412,9 @@ void ktv_h264_mc_yuv_bipred_w(
     if (!h264_mc_bipred_bounds_ok(dst_y, dst_u, dst_v, y_off, y_str, c_off, c_str,
                                    ref0_y, ref0_u, ref0_v, ref1_y, ref1_u, ref1_v,
                                    ref_w, ref_h, ref_y_str, ref_c_str, w, h)) return;
-    int simd_on = ktv_simd_is_enabled();
-    int use_avx2 = simd_on && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int32_t caps = ktv_simd_active_caps();
+    int simd_on = caps != 0;
+    int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
     h264_mc_yuv_bipred_w_exec(dst_y.data + y_off, dst_u.data + c_off, dst_v.data + c_off, y_str, c_str,
                               ref0_y.data, ref0_u.data, ref0_v.data, ref1_y.data, ref1_u.data, ref1_v.data,
                               ref_w, ref_h, ref_y_str, ref_c_str, gx4, gy4, mv0_x, mv0_y, mv1_x, mv1_y,
@@ -1426,8 +1447,9 @@ static inline void h264_mc_yuv_batch_common(
     if (!h264_pool_bounds_ok(pool_u.len, num_slots, c_plane_bytes, ref_c_str, ref_cw, ref_ch)) return;
     if (!h264_pool_bounds_ok(pool_v.len, num_slots, c_plane_bytes, ref_c_str, ref_cw, ref_ch)) return;
 
-    int simd_on = ktv_simd_is_enabled();
-    int use_avx2 = simd_on && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int32_t caps = ktv_simd_active_caps();
+    int simd_on = caps != 0;
+    int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
     int64_t max_gx = ref_w >> 2;
     int64_t max_gy = ref_h >> 2;
     for (int64_t p = 0; p < n_parts; p++) {
@@ -1537,8 +1559,9 @@ void ktv_h264_mc_yuv_bi_avg(
     if (cw <= 0 || ch <= 0 || cw > 8 || ch > 8) return;
     uint8_t tmp_u[64];
     uint8_t tmp_v[64];
-    int simd_on = ktv_simd_is_enabled();
-    int use_avx2 = simd_on && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int32_t caps = ktv_simd_active_caps();
+    int simd_on = caps != 0;
+    int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
     int64_t ix_y = gx4 + (mv_x >> 2);
     int64_t iy_y = gy4 + (mv_y >> 2);
     int64_t dx_y = mv_x & 3;
@@ -1629,8 +1652,9 @@ void ktv_h264_blend_bi_unweighted(
     if (!ktv_plane_bounds_ok(s0.len, 0, w, w, h) || !ktv_plane_bounds_ok(s1.len, 0, w, w, h)) return;
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if ((w == 4 || w == 8 || w == 16) && ktv_simd_is_enabled()) {
-        if (ktv_simd_caps() & KTV_CAP_AVX2) {
+    int32_t _ac = (w == 4 || w == 8 || w == 16) ? ktv_simd_active_caps() : 0;
+    if (_ac != 0) {
+        if (_ac & KTV_CAP_AVX2) {
             h264_blend_bi_unweighted_avx2(dst.data + d_off, d_str, s0.data, s1.data, w, h);
             return;
         }
@@ -1715,8 +1739,9 @@ void ktv_h264_blend_bi_unweighted_inplace(
     if (!ktv_plane_bounds_ok(s1.len, 0, w, w, h)) return;
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if ((w == 4 || w == 8 || w == 16) && ktv_simd_is_enabled()) {
-        if (ktv_simd_caps() & KTV_CAP_AVX2) {
+    int32_t _ac = (w == 4 || w == 8 || w == 16) ? ktv_simd_active_caps() : 0;
+    if (_ac != 0) {
+        if (_ac & KTV_CAP_AVX2) {
             h264_blend_bi_unweighted_inplace_avx2(dst.data + d_off, d_str, s1.data, w, h);
             return;
         }
@@ -1815,7 +1840,7 @@ void ktv_h264_blend_bi_weighted(
     int32_t off_comb = (o0 + o1 + 1) >> 1;
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if ((w == 8 || w == 16) && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if ((w == 8 || w == 16) && (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_blend_bi_weighted_strided_avx2(dst.data + d_off, d_str, s0.data, w, s1.data, w, w, h, w0, w1, bias, sh_amt, off_comb);
         return;
     }
@@ -1937,7 +1962,7 @@ void ktv_h264_idct4x4_add_inplace(ktv_bytes_rw plane, int64_t off, int64_t strid
     if (!plane.data || !c.data || c.len < 16) return;
     if (!ktv_plane_bounds_ok(plane.len, off, stride, 4, 4)) return;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (ktv_simd_is_enabled()) {
+    if (ktv_simd_active_caps() != 0) {
         h264_idct4x4_add_sse2(plane.data + off, stride, c.data);
         return;
     }
@@ -2078,7 +2103,7 @@ void ktv_h264_idct8x8_add_inplace(ktv_bytes_rw plane, int64_t off, int64_t strid
     if (!plane.data || !c.data || c.len < 64) return;
     if (!ktv_plane_bounds_ok(plane.len, off, stride, 8, 8)) return;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if ((ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_idct8x8_add_avx2(plane.data + off, stride, c.data);
         return;
     }
@@ -2739,7 +2764,7 @@ void ktv_h264_deblock_h_luma_normal_span(
     int64_t end = start + len;
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (len == 16 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if (len == 16 && (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_deblock_h_luma_normal_16_avx2(
             rm3.data + start, rm2.data + start, rm1.data + start,
             r0.data + start, rp1.data + start, rp2.data + start,
@@ -2768,7 +2793,7 @@ void ktv_h264_deblock_h_luma_strong_span(
     int64_t end = start + len;
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (len == 16 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if (len == 16 && (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_deblock_h_luma_strong_16_avx2(
             rm4.data + start, rm3.data + start, rm2.data + start, rm1.data + start,
             r0.data + start, rp1.data + start, rp2.data + start, rp3.data + start,
@@ -2792,7 +2817,7 @@ void ktv_h264_deblock_v_luma_normal(
     if (!ktv_plane_bounds_ok(plane.len, ro, str, 6, rows)) return;
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (rows == 16 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if (rows == 16 && (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_deblock_v_luma_normal_16_avx2(plane.data, ro, str, alpha, beta, tc0);
         return;
     }
@@ -2811,7 +2836,7 @@ void ktv_h264_deblock_v_luma_strong(
     int64_t ro = base - 4;
     if (!ktv_plane_bounds_ok(plane.len, ro, str, 8, rows)) return;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (rows == 16 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if (rows == 16 && (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_deblock_v_luma_strong_16_avx2(plane.data, ro, str, alpha, beta);
         return;
     }
@@ -2849,7 +2874,7 @@ void ktv_h264_deblock_h_chroma_span(
         !ktv_span_bounds_ok(r0.len, start, len) || !ktv_span_bounds_ok(rp1.len, start, len)) return;
     int64_t end = start + len;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (len == 8 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if (len == 8 && (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_deblock_h_chroma_8_avx2(
             rm2.data + start, rm1.data + start, r0.data + start, rp1.data + start,
             alpha, beta, tc0, is_strong);
@@ -2868,7 +2893,7 @@ void ktv_h264_deblock_v_chroma_rows(
     int64_t ro = base - 2;
     if (!ktv_plane_bounds_ok(plane.len, ro, str, 4, rows)) return;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (rows == 8 && ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if (rows == 8 && (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_deblock_v_chroma_8_avx2(plane.data, ro, str, alpha, beta, tc0, is_strong);
         return;
     }
@@ -2949,7 +2974,7 @@ void ktv_h264_deblock_h_luma_bs(
     ktv_bytes_rw plane, int64_t base, int64_t str,
     int32_t alpha, int32_t beta, int32_t idx_a, int32_t bs_pack) {
     if (alpha <= 0 || beta <= 0 || bs_pack == 0) return;
-    int use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int use_avx2 = (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0;
     h264_deblock_h_luma_bs_exec(plane, base, str, alpha, beta, idx_a, bs_pack, use_avx2);
 }
 
@@ -3007,7 +3032,7 @@ void ktv_h264_deblock_v_luma_bs(
     ktv_bytes_rw plane, int64_t base, int64_t str,
     int32_t alpha, int32_t beta, int32_t idx_a, int32_t bs_pack) {
     if (alpha <= 0 || beta <= 0 || bs_pack == 0) return;
-    int use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int use_avx2 = (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0;
     h264_deblock_v_luma_bs_exec(plane, base, str, alpha, beta, idx_a, bs_pack, use_avx2);
 }
 
@@ -3018,7 +3043,7 @@ void ktv_h264_deblock_luma_intra_internal(
     if (is_vert) {
         if (str < 16 || !ktv_plane_bounds_ok(plane.len, mb_base, str, 16, 16)) return;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-        if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+        if ((ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
             h264_deblock_luma_intra_internal_avx2(plane.data, mb_base, str, 1, alpha, beta, tc0, is_8x8);
             return;
         }
@@ -3041,7 +3066,7 @@ void ktv_h264_deblock_luma_intra_internal(
     int64_t need_rows = is_8x8 ? 6 : 14;
     if (!ktv_plane_bounds_ok(plane.len, first_off, str, 16, need_rows)) return;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if ((ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_deblock_luma_intra_internal_avx2(plane.data, mb_base, str, 0, alpha, beta, tc0, is_8x8);
         return;
     }
@@ -3105,7 +3130,7 @@ void ktv_h264_deblock_h_chroma_pair(
     int32_t alpha_u, int32_t beta_u, int32_t idx_u,
     int32_t alpha_v, int32_t beta_v, int32_t idx_v, int32_t bs_pack) {
     if (bs_pack == 0) return;
-    int use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int use_avx2 = (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0;
     h264_deblock_h_chroma_pair_exec(u_plane, v_plane, base, str, alpha_u, beta_u, idx_u, alpha_v, beta_v, idx_v, bs_pack, use_avx2);
 }
 
@@ -3154,7 +3179,7 @@ void ktv_h264_deblock_v_chroma_pair(
     int32_t alpha_u, int32_t beta_u, int32_t idx_u,
     int32_t alpha_v, int32_t beta_v, int32_t idx_v, int32_t bs_pack) {
     if (bs_pack == 0) return;
-    int use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int use_avx2 = (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0;
     h264_deblock_v_chroma_pair_exec(u_plane, v_plane, base, str, alpha_u, beta_u, idx_u, alpha_v, beta_v, idx_v, bs_pack, use_avx2);
 }
 
@@ -3227,7 +3252,7 @@ void ktv_h264_deblock_mb_avx2(
         if (!ktv_plane_bounds_ok(u_plane.len, c_mb, c_str, 8, 8)) return;
         if (!ktv_plane_bounds_ok(v_plane.len, c_mb, c_str, 8, 8)) return;
     }
-    int use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int use_avx2 = (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0;
     h264_deb_qp_t qyi = h264_unpack_deb_qp(qp_params.data[0]);
     h264_deb_qp_t qui = h264_unpack_deb_qp(qp_params.data[1]);
     h264_deb_qp_t qvi = h264_unpack_deb_qp(qp_params.data[2]);
@@ -3251,7 +3276,7 @@ void ktv_h264_deblock_mb_inter(
     int32_t idx_u, int32_t alpha_u, int32_t beta_u,
     int32_t idx_v, int32_t alpha_v, int32_t beta_v) {
     if (!y_plane.data || !u_plane.data || !v_plane.data || mb_x < 0 || mb_y < 0 || y_str < 16) return;
-    int use_avx2 = ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int use_avx2 = (ktv_simd_active_caps() & KTV_CAP_AVX2) != 0;
     int64_t y_mb = (mb_y * 16) * y_str + mb_x * 16;
     int64_t c_mb = (mb_y * 8) * c_str + mb_x * 8;
     h264_deb_qp_t qy = {idx_y, alpha_y, beta_y};
@@ -4021,7 +4046,7 @@ int32_t ktv_h264_pred_intra4x4(
     int32_t diag = (avail_t && avail_l && avail_tl) ? 1 : 0;
     h264_load_intra_neighbors(plane.data, plane.len, off, stride, 4, avail_t, avail_l, diag, avail_tr, t, l, &tl, 1);
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if ((ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_pred_intra4x4_avx2(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
         return 1;
     }
@@ -4038,7 +4063,7 @@ int32_t ktv_h264_pred_intra8x8(
     uint8_t t[16], l[8], tl_raw = 128, tl = 128;
     h264_load_intra_neighbors(plane.data, plane.len, off, stride, 8, avail_t, avail_l, avail_tl, avail_tr, t, l, &tl_raw, 1);
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if ((ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_filter_intra8x8_ref_avx2(t, l, tl_raw, avail_t, avail_l, avail_tl, &tl);
         h264_pred_intra8x8_avx2(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
         return 1;
@@ -4064,7 +4089,7 @@ int32_t ktv_h264_pred_intra16x16(
     int32_t diag = (avail_t && avail_l && avail_tl) ? 1 : 0;
     h264_load_intra_neighbors(plane.data, plane.len, off, stride, 16, avail_t, avail_l, diag, 0, t, l, &tl, 0);
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if ((ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_pred_intra16x16_avx2(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
         return 1;
     }
@@ -4085,7 +4110,7 @@ int32_t ktv_h264_pred_chroma8x8(
     int32_t diag = (avail_t && avail_l && avail_tl) ? 1 : 0;
     h264_load_intra_neighbors(plane.data, plane.len, off, stride, 8, avail_t, avail_l, diag, 0, t, l, &tl, 0);
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (ktv_simd_is_enabled() && (ktv_simd_caps() & KTV_CAP_AVX2)) {
+    if ((ktv_simd_active_caps() & KTV_CAP_AVX2) != 0) {
         h264_pred_chroma8x8_avx2(plane.data + off, stride, mode, t, l, tl, avail_t, avail_l);
         return 1;
     }
@@ -4134,10 +4159,12 @@ typedef struct {
     int64_t mt_mb_h;
     _Alignas(64) volatile int32_t job_state[KTV_H264_MT_MAX_JOBS];
     _Alignas(64) volatile int32_t job_waiters[KTV_H264_MT_MAX_JOBS];
-    _Alignas(64) volatile int32_t buf_gen[KTV_H264_MT_MAX_BUFS];
-    _Alignas(64) volatile int32_t buf_row_px[KTV_H264_MT_MAX_BUFS];
-    _Alignas(64) volatile int32_t buf_col_mby[KTV_H264_MT_MAX_BUFS];
-    _Alignas(64) volatile int32_t buf_aborted[KTV_H264_MT_MAX_BUFS];
+    struct { _Alignas(64) volatile int32_t v; } buf_gen_cl[KTV_H264_MT_MAX_BUFS];
+    struct {
+        _Alignas(64) volatile int32_t row_px;
+        volatile int32_t col_mby;
+        volatile int32_t aborted;
+    } buf_prog[KTV_H264_MT_MAX_BUFS];
     _Alignas(64) volatile int32_t row_waiters;
 #if defined(_WIN32)
     _Alignas(64) SRWLOCK job_lock;
@@ -4277,10 +4304,10 @@ int32_t ktv_h264_mt_bind_bufs(
         c->mt_frame_h = frame_h;
         c->mt_mb_h = mb_h;
         for (int64_t b = 0; b < KTV_H264_MT_MAX_BUFS; b++) {
-            __atomic_store_n(&c->buf_gen[b], 0, __ATOMIC_RELAXED);
-            __atomic_store_n(&c->buf_row_px[b], 0, __ATOMIC_RELAXED);
-            __atomic_store_n(&c->buf_col_mby[b], 0, __ATOMIC_RELAXED);
-            __atomic_store_n(&c->buf_aborted[b], 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&c->buf_gen_cl[b].v, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&c->buf_prog[b].row_px, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&c->buf_prog[b].col_mby, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&c->buf_prog[b].aborted, 0, __ATOMIC_RELAXED);
         }
         __atomic_thread_fence(__ATOMIC_RELEASE);
         bound = 1;
@@ -4303,10 +4330,10 @@ int32_t ktv_h264_mt_reset_buf(int64_t id, int32_t buf_id, int32_t gen) {
     if (buf_id < 0 || buf_id >= c->mt_num_bufs) return 0;
     // Invariant(H264MtBufGen): clear progress and abort state before publishing the new positive generation id.
     // Cost: removing lets waiting workers observe stale completion rows from the prior generation.
-    __atomic_store_n(&c->buf_row_px[buf_id], 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&c->buf_col_mby[buf_id], 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&c->buf_aborted[buf_id], 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&c->buf_gen[buf_id], gen, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&c->buf_prog[buf_id].row_px, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->buf_prog[buf_id].col_mby, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->buf_prog[buf_id].aborted, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->buf_gen_cl[buf_id].v, gen, __ATOMIC_SEQ_CST);
     ktv_h264_mt_wake_rows(c);
     return 1;
 }
@@ -4316,8 +4343,8 @@ void ktv_h264_mt_abort_buf(int64_t id, int32_t buf_id, int32_t gen) {
     ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
     if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE)) return;
     if (buf_id < 0 || buf_id >= c->mt_num_bufs) return;
-    if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return;
-    __atomic_store_n(&c->buf_aborted[buf_id], 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return;
+    __atomic_store_n(&c->buf_prog[buf_id].aborted, 1, __ATOMIC_SEQ_CST);
     ktv_h264_mt_wake_rows(c);
 }
 
@@ -4329,7 +4356,7 @@ int32_t ktv_h264_mt_commit_rows(
     ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
     if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE)) return 0;
     if (buf_id < 0 || buf_id >= c->mt_num_bufs || !c->mt_y || !c->mt_u || !c->mt_v) return 0;
-    if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return 0;
+    if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return 0;
     int64_t fh = c->mt_frame_h;
     if (y_from < 0 || y_to < y_from || y_to > fh || (y_from & 1) != 0 || (y_to & 1) != 0) return 0;
     if (ready_px < 0 || ready_px > fh) return 0;
@@ -4362,7 +4389,7 @@ int32_t ktv_h264_mt_commit_rows(
         memcpy(c->mt_u + dst_c_off, src_u.data + src_c_off, (size_t)c_span);
         memcpy(c->mt_v + dst_c_off, src_v.data + src_c_off, (size_t)c_span);
     }
-    __atomic_store_n(&c->buf_row_px[buf_id], ready_px, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&c->buf_prog[buf_id].row_px, ready_px, __ATOMIC_SEQ_CST);
     ktv_h264_mt_wake_rows(c);
     return 1;
 }
@@ -4374,27 +4401,27 @@ static inline int32_t h264_mt_wait_rows_impl(
     int64_t fh = c->mt_frame_h;
     if (need_px < 0 || need_px > fh) return -1;
     if (need_px == 0) {
-        if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return -1;
+        if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return -1;
         return 0;
     }
 
-    int32_t cur_px = __atomic_load_n(&c->buf_row_px[buf_id], __ATOMIC_ACQUIRE);
+    int32_t cur_px = __atomic_load_n(&c->buf_prog[buf_id].row_px, __ATOMIC_ACQUIRE);
     if (cur_px < need_px) {
-        for (int32_t spin = 0; spin < 512; spin++) {
-            if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return -1;
-            cur_px = __atomic_load_n(&c->buf_row_px[buf_id], __ATOMIC_ACQUIRE);
-            if (cur_px >= need_px || __atomic_load_n(&c->buf_aborted[buf_id], __ATOMIC_ACQUIRE)) break;
+        for (int32_t spin = 0; spin < 2048; spin++) {
+            if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return -1;
+            cur_px = __atomic_load_n(&c->buf_prog[buf_id].row_px, __ATOMIC_ACQUIRE);
+            if (cur_px >= need_px || __atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_ACQUIRE)) break;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
             __builtin_ia32_pause();
 #endif
         }
 #if defined(_WIN32)
-        if (cur_px < need_px && !__atomic_load_n(&c->buf_aborted[buf_id], __ATOMIC_ACQUIRE)) {
+        if (cur_px < need_px && !__atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_ACQUIRE)) {
             AcquireSRWLockExclusive(&c->row_lock);
             __atomic_add_fetch(&c->row_waiters, 1, __ATOMIC_SEQ_CST);
-            while (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_SEQ_CST) == gen &&
-                   !__atomic_load_n(&c->buf_aborted[buf_id], __ATOMIC_SEQ_CST)) {
-                cur_px = __atomic_load_n(&c->buf_row_px[buf_id], __ATOMIC_SEQ_CST);
+            while (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_SEQ_CST) == gen &&
+                   !__atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_SEQ_CST)) {
+                cur_px = __atomic_load_n(&c->buf_prog[buf_id].row_px, __ATOMIC_SEQ_CST);
                 if (cur_px >= need_px) break;
                 SleepConditionVariableSRW(&c->row_cv, &c->row_lock, INFINITE, 0);
             }
@@ -4402,17 +4429,17 @@ static inline int32_t h264_mt_wait_rows_impl(
             ReleaseSRWLockExclusive(&c->row_lock);
         }
 #else
-        while (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) == gen &&
-               !__atomic_load_n(&c->buf_aborted[buf_id], __ATOMIC_ACQUIRE)) {
-            cur_px = __atomic_load_n(&c->buf_row_px[buf_id], __ATOMIC_ACQUIRE);
+        while (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) == gen &&
+               !__atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_ACQUIRE)) {
+            cur_px = __atomic_load_n(&c->buf_prog[buf_id].row_px, __ATOMIC_ACQUIRE);
             if (cur_px >= need_px) break;
             sched_yield();
         }
 #endif
-        if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return -1;
+        if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return -1;
         if (cur_px < need_px) return -1;
     }
-    if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return -1;
+    if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return -1;
     int64_t avail = cur_px;
     if (avail > fh) avail = fh;
     avail &= ~((int64_t)1);
@@ -4475,7 +4502,7 @@ int32_t ktv_h264_mt_commit_col_rows(
     ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
     if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE)) return 0;
     if (buf_id < 0 || buf_id >= c->mt_num_bufs || c->mt_mb_h <= 0) return 0;
-    if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return 0;
+    if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return 0;
     if (mby_from < 0 || mby_to < mby_from || mby_to > c->mt_mb_h || ready_mby < 0 || ready_mby > c->mt_mb_h) return 0;
     int64_t rows = (int64_t)mby_to - (int64_t)mby_from;
     if (rows > 0 && c->mt_n4 > 0) {
@@ -4492,7 +4519,7 @@ int32_t ktv_h264_mt_commit_col_rows(
             !ktv_span_bounds_ok(c->mt_col_len, dst_off, span)) return 0;
         memcpy(c->mt_col_i32 + dst_off, src_col_i32.data + src_off, (size_t)span * sizeof(int32_t));
     }
-    __atomic_store_n(&c->buf_col_mby[buf_id], ready_mby, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&c->buf_prog[buf_id].col_mby, ready_mby, __ATOMIC_SEQ_CST);
     ktv_h264_mt_wake_rows(c);
     return 1;
 }
@@ -4502,23 +4529,23 @@ static inline int32_t h264_mt_wait_col_rows_impl(
     if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE)) return -1;
     if (buf_id < 0 || buf_id >= c->mt_num_bufs || c->mt_mb_h <= 0) return -1;
     if (from_mby < 0 || need_mby < from_mby || need_mby > c->mt_mb_h) return -1;
-    int32_t cur_r = __atomic_load_n(&c->buf_col_mby[buf_id], __ATOMIC_ACQUIRE);
+    int32_t cur_r = __atomic_load_n(&c->buf_prog[buf_id].col_mby, __ATOMIC_ACQUIRE);
     if (cur_r < need_mby) {
-        for (int32_t spin = 0; spin < 512; spin++) {
-            if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return -1;
-            cur_r = __atomic_load_n(&c->buf_col_mby[buf_id], __ATOMIC_ACQUIRE);
-            if (cur_r >= need_mby || __atomic_load_n(&c->buf_aborted[buf_id], __ATOMIC_ACQUIRE)) break;
+        for (int32_t spin = 0; spin < 2048; spin++) {
+            if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return -1;
+            cur_r = __atomic_load_n(&c->buf_prog[buf_id].col_mby, __ATOMIC_ACQUIRE);
+            if (cur_r >= need_mby || __atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_ACQUIRE)) break;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
             __builtin_ia32_pause();
 #endif
         }
 #if defined(_WIN32)
-        if (cur_r < need_mby && !__atomic_load_n(&c->buf_aborted[buf_id], __ATOMIC_ACQUIRE)) {
+        if (cur_r < need_mby && !__atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_ACQUIRE)) {
             AcquireSRWLockExclusive(&c->row_lock);
             __atomic_add_fetch(&c->row_waiters, 1, __ATOMIC_SEQ_CST);
-            while (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_SEQ_CST) == gen &&
-                   !__atomic_load_n(&c->buf_aborted[buf_id], __ATOMIC_SEQ_CST)) {
-                cur_r = __atomic_load_n(&c->buf_col_mby[buf_id], __ATOMIC_SEQ_CST);
+            while (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_SEQ_CST) == gen &&
+                   !__atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_SEQ_CST)) {
+                cur_r = __atomic_load_n(&c->buf_prog[buf_id].col_mby, __ATOMIC_SEQ_CST);
                 if (cur_r >= need_mby) break;
                 SleepConditionVariableSRW(&c->row_cv, &c->row_lock, INFINITE, 0);
             }
@@ -4526,17 +4553,17 @@ static inline int32_t h264_mt_wait_col_rows_impl(
             ReleaseSRWLockExclusive(&c->row_lock);
         }
 #else
-        while (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) == gen &&
-               !__atomic_load_n(&c->buf_aborted[buf_id], __ATOMIC_ACQUIRE)) {
-            cur_r = __atomic_load_n(&c->buf_col_mby[buf_id], __ATOMIC_ACQUIRE);
+        while (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) == gen &&
+               !__atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_ACQUIRE)) {
+            cur_r = __atomic_load_n(&c->buf_prog[buf_id].col_mby, __ATOMIC_ACQUIRE);
             if (cur_r >= need_mby) break;
             sched_yield();
         }
 #endif
-        if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return -1;
+        if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return -1;
         if (cur_r < need_mby) return -1;
     }
-    if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return -1;
+    if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return -1;
     int64_t avail = cur_r > c->mt_mb_h ? c->mt_mb_h : cur_r;
     return avail < need_mby ? -1 : (int32_t)avail;
 }
@@ -4742,7 +4769,7 @@ static inline int h264_mt_resolve_ref_ptrs(
         const ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[mt_ctx_id];
         if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE)) return 0;
         if (ref_buf >= c->mt_num_bufs || !c->mt_y || !c->mt_u || !c->mt_v) return 0;
-        if (__atomic_load_n(&c->buf_gen[ref_buf], __ATOMIC_ACQUIRE) != ref_gen) return 0;
+        if (__atomic_load_n(&c->buf_gen_cl[ref_buf].v, __ATOMIC_ACQUIRE) != ref_gen) return 0;
         if (c->mt_y_str != ref_y_str || c->mt_c_str != ref_c_str || c->mt_frame_h != ref_h) return 0;
         if (ref_w <= 0 || ref_h <= 0 || ref_cw <= 0 || ref_ch <= 0) return 0;
         if (c->mt_y_bytes < 0 || c->mt_c_bytes < 0) return 0;
@@ -4788,8 +4815,9 @@ void ktv_h264_mt_mc_yuv(
     if (!h264_mt_resolve_ref_ptrs(mt_ctx_id, slot, ref_buf, ref_gen, pool_y, pool_u, pool_v,
                                   num_slots, y_bytes, c_bytes, ref_w, ref_h, ref_y_str, ref_c_str,
                                   &ry, &ru, &rv)) return;
-    int simd_on = ktv_simd_is_enabled();
-    int use_avx2 = simd_on && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int32_t caps = ktv_simd_active_caps();
+    int simd_on = caps != 0;
+    int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
     h264_mc_yuv_exec(dst_y.data + y_off, dst_u.data + c_off, dst_v.data + c_off, y_str, c_str,
                      ry, ru, rv, ref_w, ref_h, ref_y_str, ref_c_str,
                      gx4, gy4, mv_x, mv_y, w, h, simd_on, use_avx2);
@@ -4826,8 +4854,9 @@ void ktv_h264_mt_mc_yuv_bipred(
         !h264_mt_resolve_ref_ptrs(mt_ctx_id, s1, rb1, rg1, pool_y, pool_u, pool_v,
                                   num_slots, y_bytes, c_bytes, ref_w, ref_h, ref_y_str, ref_c_str,
                                   &r1y, &r1u, &r1v)) return;
-    int simd_on = ktv_simd_is_enabled();
-    int use_avx2 = simd_on && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int32_t caps = ktv_simd_active_caps();
+    int simd_on = caps != 0;
+    int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
     h264_mc_yuv_bipred_exec(dst_y.data + y_off, dst_u.data + c_off, dst_v.data + c_off, y_str, c_str,
                             r0y, r0u, r0v, r1y, r1u, r1v,
                             ref_w, ref_h, ref_y_str, ref_c_str, gx4, gy4, mv0_x, mv0_y, mv1_x, mv1_y,
@@ -4856,8 +4885,9 @@ void ktv_h264_mt_mc_yuv_bipred_w(
         !h264_mt_resolve_ref_ptrs(mt_ctx_id, s1, rb1, rg1, pool_y, pool_u, pool_v,
                                   num_slots, y_bytes, c_bytes, ref_w, ref_h, ref_y_str, ref_c_str,
                                   &r1y, &r1u, &r1v)) return;
-    int simd_on = ktv_simd_is_enabled();
-    int use_avx2 = simd_on && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int32_t caps = ktv_simd_active_caps();
+    int simd_on = caps != 0;
+    int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
     h264_mc_yuv_bipred_w_exec(dst_y.data + y_off, dst_u.data + c_off, dst_v.data + c_off, y_str, c_str,
                               r0y, r0u, r0v, r1y, r1u, r1v,
                               ref_w, ref_h, ref_y_str, ref_c_str, gx4, gy4, mv0_x, mv0_y, mv1_x, mv1_y,
@@ -4883,8 +4913,9 @@ static inline void h264_mt_mc_yuv_batch_common(
 
     const uint8_t *slot_y[17] = {0}, *slot_u[17] = {0}, *slot_v[17] = {0};
     uint8_t resolved[17] = {0};
-    int simd_on = ktv_simd_is_enabled();
-    int use_avx2 = simd_on && (ktv_simd_caps() & KTV_CAP_AVX2);
+    int32_t caps = ktv_simd_active_caps();
+    int simd_on = caps != 0;
+    int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
     int64_t max_gx = ref_w >> 2;
     int64_t max_gy = ref_h >> 2;
     for (int64_t p = 0; p < n_parts; p++) {
