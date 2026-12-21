@@ -3,6 +3,16 @@
 
 namespace kometa_video;
 
+extern fn ktv_copy_u10_to_u8_le_rect(
+    dst:        u8[:],
+    dst_stride: i64,
+    src:        const u16[:],
+    src_off:    i64,
+    src_stride: i64,
+    w:          i64,
+    h:          i64,
+) = "ktv_copy_u10_to_u8_le_rect";
+
 // Maximum single-dimension frame size accepted by software decoders.
 const MAX_VIDEO_WIDTH:  i64 = 16384;
 const MAX_VIDEO_HEIGHT: i64 = 16384;
@@ -326,12 +336,12 @@ fn pad_plane_tail_u16_le(dst: u8[:], stride: i64, w_bytes: i64, h: i64, val: u16
     }
 }
 
-inline fn pack_u16_le_row(dst_row: u8[:], src_row: const u16[:], w: i64) {
-    guard w > 0 && src_row.len >= w else { return; }
+checkfree inline fn pack_u16_le_row(dst_row: u8[:], src_row: const u16[:], w: i64) {
+    guard w > 0 && w <= MAX_VIDEO_WIDTH && src_row.len >= w else { return; }
     let need_d = w * 2;
     guard dst_row.len >= need_d else { return; }
     for c in w {
-        let v: i32 = src_row[c];
+        let v: u32 = src_row[c];
         let d = c * 2;
         dst_row[d] = (v & 255) as! u8;
         dst_row[d + 1] = ((v >> 8) & 3) as! u8;
@@ -350,6 +360,10 @@ fn copy_plane_u16_le(
     let w_bytes = w * 2;
     guard (dst_stride & 1) == 0 && dst_stride >= w_bytes else { return; }
     guard plane_copy_valid(dst.len >> 1, dst_stride >> 1, src.len, src_origin, src_stride, w, h) else {
+        return;
+    }
+    if simd_enabled() {
+        ktv_copy_u10_to_u8_le_rect(dst, dst_stride, src, src_origin, src_stride, w, h);
         return;
     }
     for r in h {

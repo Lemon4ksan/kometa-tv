@@ -1793,6 +1793,27 @@ static void ktv_pack_u16_to_u8_avx2_impl(uint8_t *dst, const uint16_t *src, int6
     }
 }
 
+KTV_TARGET_AVX2
+static void ktv_copy_u10_to_u8_le_row_avx2(uint8_t *dst, const uint16_t *src, int64_t w) {
+    const __m256i mask10 = _mm256_set1_epi16(0x03FF);
+    int64_t x = 0;
+    for (; x + 32 <= w; x += 32) {
+        __m256i v0 = _mm256_and_si256(_mm256_loadu_si256((const __m256i *)(const void *)(src + x)), mask10);
+        __m256i v1 = _mm256_and_si256(_mm256_loadu_si256((const __m256i *)(const void *)(src + x + 16)), mask10);
+        _mm256_storeu_si256((__m256i *)(void *)(dst + x * 2), v0);
+        _mm256_storeu_si256((__m256i *)(void *)(dst + (x + 16) * 2), v1);
+    }
+    for (; x + 16 <= w; x += 16) {
+        __m256i v0 = _mm256_and_si256(_mm256_loadu_si256((const __m256i *)(const void *)(src + x)), mask10);
+        _mm256_storeu_si256((__m256i *)(void *)(dst + x * 2), v0);
+    }
+    for (; x < w; x++) {
+        uint16_t v = src[x];
+        dst[x * 2] = (uint8_t)(v & 0xFFu);
+        dst[x * 2 + 1] = (uint8_t)((v >> 8) & 0x03u);
+    }
+}
+
 #endif
 
 void ktv_pack_u16_to_u8_avx2(ktv_bytes_rw dst, ktv_u16_ro src, int64_t width) {
@@ -1839,6 +1860,52 @@ void ktv_copy_u16(ktv_u16_rw dst, ktv_u16_ro src) {
     int64_t n = dst.len < src.len ? dst.len : src.len;
     if (n <= 0 || (uint64_t)n > SIZE_MAX / sizeof(uint16_t)) return;
     memmove(dst.data, src.data, (size_t)n * sizeof(uint16_t));
+}
+
+void ktv_copy_u10_to_u8_le_rect(
+    ktv_bytes_rw dst,
+    int64_t dst_stride,
+    ktv_u16_ro src,
+    int64_t src_off,
+    int64_t src_stride,
+    int64_t w,
+    int64_t h) {
+    if (!dst.data || !src.data || w <= 0 || h <= 0 || (dst_stride & 1) != 0) return;
+    int64_t w_bytes = 0;
+    if (!ktv_mul_i64_ok(w, 2, &w_bytes)) return;
+    if (!ktv_plane_bounds_ok(dst.len, 0, dst_stride, w_bytes, h)) return;
+    if (!ktv_plane_bounds_ok(src.len, src_off, src_stride, w, h)) return;
+
+    int64_t dst_span = 0, src_row_span = 0, src_elems = 0, src_span_bytes = 0, src_off_bytes = 0;
+    if (!ktv_mul_i64_ok(h - 1, dst_stride, &dst_span) || !ktv_add_i64_ok(dst_span, w_bytes, &dst_span)) return;
+    if (!ktv_mul_i64_ok(h - 1, src_stride, &src_row_span) || !ktv_add_i64_ok(src_row_span, w, &src_elems)) return;
+    if (!ktv_mul_i64_ok(src_elems, 2, &src_span_bytes) || !ktv_mul_i64_ok(src_off, 2, &src_off_bytes)) return;
+    if (dst_span <= 0 || src_span_bytes <= 0) return;
+    const uintptr_t d_lo = (uintptr_t)dst.data;
+    const uintptr_t s_lo = (uintptr_t)src.data + (size_t)src_off_bytes;
+    if (d_lo <= s_lo) {
+        if (s_lo - d_lo < (size_t)dst_span) return;
+    } else {
+        if (d_lo - s_lo < (size_t)src_span_bytes) return;
+    }
+
+#if defined(__x86_64__) || defined(_M_X64)
+    if (ktv_simd_active_caps() & KTV_CAP_AVX2) {
+        for (int64_t r = 0; r < h; r++) {
+            ktv_copy_u10_to_u8_le_row_avx2(dst.data + r * dst_stride, src.data + src_off + r * src_stride, w);
+        }
+        return;
+    }
+#endif
+    for (int64_t r = 0; r < h; r++) {
+        uint8_t *dr = dst.data + r * dst_stride;
+        const uint16_t *sr = src.data + src_off + r * src_stride;
+        for (int64_t x = 0; x < w; x++) {
+            uint16_t v = sr[x];
+            dr[x * 2] = (uint8_t)(v & 0xFFu);
+            dr[x * 2 + 1] = (uint8_t)((v >> 8) & 0x03u);
+        }
+    }
 }
 
 int32_t ktv_cpu_count(void) {

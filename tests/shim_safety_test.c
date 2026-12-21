@@ -517,6 +517,13 @@ static void test_common_simd_and_color(void) {
         uint8_t pack_on[64], pack_off[64];
         ktv_pack_u16_to_u8_avx2((ktv_bytes_rw){pack_on, 37}, (ktv_u16_ro){u16src, 37}, 37);
 
+        uint16_t u10src[160];
+        uint8_t u10_on[256], u10_off[256];
+        for (int i = 0; i < 160; i++) u10src[i] = (uint16_t)(i * 313 + 7); // spans > 1023
+        memset(u10_on, 0xAA, sizeof(u10_on));
+        memset(u10_off, 0xAA, sizeof(u10_off));
+        ktv_copy_u10_to_u8_le_rect((ktv_bytes_rw){u10_on, sizeof(u10_on)}, 76, (ktv_u16_ro){u10src, 160}, 5, 41, 37, 3);
+
         ktv_set_simd_enable(0);
         assert(ktv_simd_caps() == 0);
         assert(ktv_simd_active_caps() == 0);
@@ -526,6 +533,9 @@ static void test_common_simd_and_color(void) {
         assert(memcmp(dst_on, dst_off, 7 * 55) == 0);
         ktv_pack_u16_to_u8_avx2((ktv_bytes_rw){pack_off, 37}, (ktv_u16_ro){u16src, 37}, 37);
         assert(memcmp(pack_on, pack_off, 37) == 0);
+        ktv_copy_u10_to_u8_le_rect((ktv_bytes_rw){u10_off, sizeof(u10_off)}, 76, (ktv_u16_ro){u10src, 160}, 5, 41, 37, 3);
+        assert(memcmp(u10_on, u10_off, sizeof(u10_on)) == 0);
+        assert((u10_on[0] | ((uint16_t)u10_on[1] << 8)) == (u10src[5] & 0x03FFu));
 
         ktv_set_simd_enable(orig_en);
         assert(ktv_simd_caps() == orig_caps);
@@ -557,6 +567,14 @@ static void test_common_simd_and_color(void) {
     ktv_copy_u8(dr, (ktv_bytes_ro){ybuf, -1});
     ktv_copy_u16((ktv_u16_rw){NULL, 10}, (ktv_u16_ro){u16src, 10});
     ktv_copy_u16((ktv_u16_rw){u16dst, -1}, (ktv_u16_ro){u16src, 10});
+    ktv_copy_u10_to_u8_le_rect(null_rw, 32, (ktv_u16_ro){u16src, 64}, 0, 16, 16, 2);
+    ktv_copy_u10_to_u8_le_rect(dr, 32, (ktv_u16_ro){NULL, 64}, 0, 16, 16, 2);
+    ktv_copy_u10_to_u8_le_rect(dr, 31, (ktv_u16_ro){u16src, 64}, 0, 16, 15, 2); // odd dst_stride
+    ktv_copy_u10_to_u8_le_rect(dr, 30, (ktv_u16_ro){u16src, 64}, 0, 16, 16, 2); // dst_stride < w*2
+    ktv_copy_u10_to_u8_le_rect(dr, 32, (ktv_u16_ro){u16src, 64}, -1, 16, 16, 2);
+    ktv_copy_u10_to_u8_le_rect(dr, 32, (ktv_u16_ro){u16src, 64}, 0, 16, INT64_MAX, 2);
+    ktv_copy_u10_to_u8_le_rect(dr, INT64_MAX, (ktv_u16_ro){u16src, 64}, 0, 16, 16, 2);
+    ktv_copy_u10_to_u8_le_rect((ktv_bytes_rw){(uint8_t *)u16dst, sizeof(u16dst)}, 32, (ktv_u16_ro){u16dst, 64}, 0, 16, 16, 2); // overlap
 }
 
 static void test_vp8_kernels(void) {

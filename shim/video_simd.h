@@ -304,6 +304,14 @@ void ktv_zero_u16(ktv_u16_rw dst);
 void ktv_zero_i32(ktv_i32_rw dst);
 void ktv_copy_u8(ktv_bytes_rw dst, ktv_bytes_ro src);
 void ktv_copy_u16(ktv_u16_rw dst, ktv_u16_ro src);
+void ktv_copy_u10_to_u8_le_rect(
+    ktv_bytes_rw dst,
+    int64_t dst_stride,
+    ktv_u16_ro src,
+    int64_t src_off,
+    int64_t src_stride,
+    int64_t w,
+    int64_t h);
 
 static inline int32_t ktv_pack_i16x2(int32_t lo, int32_t hi) {
     return (int32_t)(((uint32_t)(uint16_t)(int16_t)hi << 16) | (uint16_t)(int16_t)lo);
