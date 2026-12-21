@@ -111,16 +111,8 @@ inline fn h264_br_read_se(br: H264BitReader&, rbsp: const u8[:]) -> i32 {
     return if (k & 1) != 0 { mag } else { -mag };
 }
 
-// Unescapes NAL payload (skipping the 1-byte NAL header) into RBSP by dropping `00 00 03`.
-checkfree fn h264_unescape_rbsp(nal: const u8[:], rbsp: u8[>..]&) -> u8, u8 {
-    rbsp.clear();
-    guard nal.len >= 1 else { return 0, 0; }
-    let hdr = nal[0];
-    let nal_ref_idc = (hdr >> 5) & 3;
-    let nal_type = hdr & 0x1F;
-    let pay = nal[1..];
-    var start: i64 = 0;
-    var i:     i64 = 0;
+checkfree inline fn h264_find_emul_byte(pay: const u8[:], from: i64) -> i64 {
+    var i = from;
     let n = pay.len;
     while i >= 0 && i + 2 < n {
         let b2 = pay[i + 2];
@@ -128,17 +120,31 @@ checkfree fn h264_unescape_rbsp(nal: const u8[:], rbsp: u8[>..]&) -> u8, u8 {
             i += 1;
             continue;
         }
-        if b2 == 3 && pay[i] == 0 && pay[i + 1] == 0 {
-            let e = i + 2;
-            if start >= 0 && start <= e && e <= n { rbsp.append(pay[start..e]); }
-            start = i + 3;
-            i = start;
-            continue;
-        }
+        if b2 == 3 && pay[i] == 0 && pay[i + 1] == 0 { return i; }
         i += 3;
     }
-    if start >= 0 && start < n { rbsp.append(pay[start..]); }
-    return nal_ref_idc, nal_type;
+    return -1;
+}
+
+// Unescapes NAL payload (skipping the 1-byte NAL header) into RBSP by dropping `00 00 03`.
+checkfree fn h264_unescape_rbsp(nal: const u8[:], rbsp: u8[>..]&) -> u8, u8 {
+    rbsp.clear();
+    guard nal.len >= 1 else { return 0, 0; }
+    let hdr = nal[0];
+    let pay = nal[1..];
+    var start: i64 = 0;
+    let n = pay.len;
+    while start >= 0 && start < n {
+        let pos = h264_find_emul_byte(pay, start);
+        if pos < 0 {
+            rbsp.append(pay[start..]);
+            break;
+        }
+        let e = pos + 2;
+        if start <= e && e <= n { rbsp.append(pay[start..e]); }
+        start = pos + 3;
+    }
+    return (hdr >> 5) & 3, hdr & 0x1F;
 }
 
 fn h264_find_start_code(src: const u8[:], from: i64) -> i64, i64 {

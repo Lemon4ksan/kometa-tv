@@ -215,6 +215,86 @@ fn h264_mt_bind_inline_dpb(pool: H264MtPool&, dpb: kometa_video::H264Dpb&) {
     );
 }
 
+fn h264_mt_sync_inline_ref(
+    job:                 const H264MtJob&,
+    ldpb:                kometa_video::H264Dpb&,
+    lctx:                kometa_video::H264FrameCtx&,
+    col_pull_buf:        i32[>..]&,
+    worker_slot_uid:     i32[17]&,
+    worker_slot_buf:     i32[17]&,
+    worker_slot_gen:     i32[17]&,
+    worker_slot_px:      i32[17]&,
+    worker_slot_wait_px: i32[17]&,
+    worker_slot_col_mby: i32[17]&,
+    s:                   i64,
+    uid:                 i32,
+    slot_i32:            i64,
+    fh:                  i32,
+    mb_h_i32:            i32,
+) -> bool {
+    guard s >= 0 && s < 17 else { return false; }
+    if worker_slot_uid[s] != uid || worker_slot_buf[s] != -1 {
+        if !kometa_video::h264_dpb_ensure_planes(ldpb) { return false; }
+        h264_mt_ensure_i32(col_pull_buf, slot_i32, 0);
+        let yo = s * ldpb.y_plane_bytes;
+        let ye = yo + ldpb.y_plane_bytes;
+        let co = s * ldpb.c_plane_bytes;
+        let ce = co + ldpb.c_plane_bytes;
+        guard yo >= 0 && ye <= ldpb.pool_y.len && co >= 0 && ce <= ldpb.pool_u.len
+            && ce <= ldpb.pool_v.len && col_pull_buf.len >= slot_i32 else {
+            return false;
+        }
+        if ktv_h264_mt_pull_slot(
+            job.mt_ctx_id, s as! i32,
+            ldpb.pool_y[yo..ye], ldpb.pool_u[co..ce], ldpb.pool_v[co..ce], col_pull_buf[0..slot_i32],
+        ) == 0 {
+            return false;
+        }
+        kometa_video::h264_dpb_unpack_col_mvs(ldpb, s as! i32, col_pull_buf[0..slot_i32]);
+        worker_slot_uid[s] = uid;
+        worker_slot_buf[s] = -1;
+        worker_slot_gen[s] = 0;
+        worker_slot_px[s] = fh;
+        worker_slot_wait_px[s] = fh;
+        worker_slot_col_mby[s] = mb_h_i32;
+    }
+    lctx.mt_ref_buf[s] = -1;
+    lctx.mt_ref_gen[s] = 0;
+    lctx.mt_pulled_px[s] = fh;
+    lctx.mt_waited_px[s] = fh;
+    lctx.mt_pulled_col_mby[s] = mb_h_i32;
+    return true;
+}
+
+fn h264_mt_sync_live_ref(
+    lctx:                kometa_video::H264FrameCtx&,
+    worker_slot_uid:     i32[17]&,
+    worker_slot_buf:     i32[17]&,
+    worker_slot_gen:     i32[17]&,
+    worker_slot_px:      i32[17]&,
+    worker_slot_wait_px: i32[17]&,
+    worker_slot_col_mby: i32[17]&,
+    s:                   i64,
+    uid:                 i32,
+    rbuf:                i32,
+    rgen:                i32,
+) {
+    guard s >= 0 && s < 17 else { return; }
+    if worker_slot_buf[s] != rbuf || worker_slot_gen[s] != rgen || worker_slot_uid[s] != uid {
+        worker_slot_buf[s] = rbuf;
+        worker_slot_gen[s] = rgen;
+        worker_slot_uid[s] = uid;
+        worker_slot_px[s] = 0;
+        worker_slot_wait_px[s] = 0;
+        worker_slot_col_mby[s] = 0;
+    }
+    lctx.mt_pulled_px[s] = worker_slot_px[s];
+    lctx.mt_waited_px[s] = worker_slot_wait_px[s];
+    lctx.mt_pulled_col_mby[s] = worker_slot_col_mby[s];
+    lctx.mt_ref_buf[s] = rbuf;
+    lctx.mt_ref_gen[s] = rgen;
+}
+
 fn h264_mt_worker_sync_refs(
     job:                 const H264MtJob&,
     ldpb:                kometa_video::H264Dpb&,
@@ -228,10 +308,7 @@ fn h264_mt_worker_sync_refs(
     worker_slot_col_mby: i32[17]&,
     worker_cache_gen:    i64&,
 ) -> bool {
-    let yb = ldpb.y_plane_bytes;
-    let cb = ldpb.c_plane_bytes;
-    let n4 = ldpb.mb_w * ldpb.mb_h * 16;
-    let slot_i32 = n4 * 4;
+    let slot_i32 = ldpb.mb_w * ldpb.mb_h * 64;
     if worker_cache_gen != job.cache_gen {
         worker_slot_uid = [-1; 17];
         worker_slot_buf = [-1; 17];
@@ -257,58 +334,91 @@ fn h264_mt_worker_sync_refs(
         let rbuf = job.slot_to_buf[s];
         let rgen = job.slot_to_gen[s];
         if rbuf >= 0 && rgen > 0 {
-            if worker_slot_buf[s] == rbuf && worker_slot_gen[s] == rgen && worker_slot_uid[s] == sl.uid {
-                lctx.mt_pulled_px[s] = worker_slot_px[s];
-                lctx.mt_waited_px[s] = worker_slot_wait_px[s];
-                lctx.mt_pulled_col_mby[s] = worker_slot_col_mby[s];
-            } else {
-                worker_slot_buf[s] = rbuf;
-                worker_slot_gen[s] = rgen;
-                worker_slot_uid[s] = sl.uid;
-                worker_slot_px[s] = 0;
-                worker_slot_wait_px[s] = 0;
-                worker_slot_col_mby[s] = 0;
-                lctx.mt_pulled_px[s] = 0;
-                lctx.mt_waited_px[s] = 0;
-                lctx.mt_pulled_col_mby[s] = 0;
-            }
-            lctx.mt_ref_buf[s] = rbuf;
-            lctx.mt_ref_gen[s] = rgen;
-            continue;
+            h264_mt_sync_live_ref(
+                lctx, worker_slot_uid, worker_slot_buf, worker_slot_gen, worker_slot_px,
+                worker_slot_wait_px, worker_slot_col_mby, s, sl.uid, rbuf, rgen,
+            );
+        } else if !h264_mt_sync_inline_ref(
+            job, ldpb, lctx, col_pull_buf, worker_slot_uid, worker_slot_buf, worker_slot_gen,
+            worker_slot_px, worker_slot_wait_px, worker_slot_col_mby, s, sl.uid, slot_i32, fh, mb_h_i32,
+        ) {
+            return false;
         }
-        // Inline-decoded reference fallback: pull complete slot from main DPB.
-        if worker_slot_uid[s] != sl.uid || worker_slot_buf[s] != -1 {
-            if !kometa_video::h264_dpb_ensure_planes(ldpb) { return false; }
-            h264_mt_ensure_i32(col_pull_buf, slot_i32, 0);
-            let yo = s * yb;
-            let ye = yo + yb;
-            let co = s * cb;
-            let ce = co + cb;
-            guard yo >= 0 && ye <= ldpb.pool_y.len && co >= 0 && ce <= ldpb.pool_u.len
-                && ce <= ldpb.pool_v.len && col_pull_buf.len >= slot_i32 else {
-                return false;
-            }
-            if ktv_h264_mt_pull_slot(
-                job.mt_ctx_id, s as! i32,
-                ldpb.pool_y[yo..ye], ldpb.pool_u[co..ce], ldpb.pool_v[co..ce], col_pull_buf[0..slot_i32],
-            ) == 0 {
-                return false;
-            }
-            kometa_video::h264_dpb_unpack_col_mvs(ldpb, s as! i32, col_pull_buf[0..slot_i32]);
-            worker_slot_uid[s] = sl.uid;
-            worker_slot_buf[s] = -1;
-            worker_slot_gen[s] = 0;
-            worker_slot_px[s] = fh;
-            worker_slot_wait_px[s] = fh;
-            worker_slot_col_mby[s] = mb_h_i32;
-        }
-        lctx.mt_ref_buf[s] = -1;
-        lctx.mt_ref_gen[s] = 0;
-        lctx.mt_pulled_px[s] = fh;
-        lctx.mt_waited_px[s] = fh;
-        lctx.mt_pulled_col_mby[s] = mb_h_i32;
     }
     return true;
+}
+
+fn h264_mt_worker_prepare_job(
+    job:  const H264MtJob&,
+    ldec: kometa_video::H264Decoder&,
+    ldpb: kometa_video::H264Dpb&,
+) -> bool {
+    guard job.mb_w > 0 && job.mb_h > 0 && job.num_slots > 0 && job.num_slots <= 17 else { return false; }
+    let sid: i64 = job.sps_id;
+    let pid: i64 = job.pps_id;
+    guard sid >= 0 && sid < ldec.sps_tbl.len && pid >= 0 && pid < ldec.pps_tbl.len else { return false; }
+    let alloc_planes = !kometa_video::simd_enabled() || job.pps.weighted_bipred_idc == 1;
+    if !kometa_video::h264_dpb_configure_ex(ldpb, job.mb_w, job.mb_h, job.max_refs, alloc_planes) { return false; }
+    ldpb.slots = job.slots;
+    ldpb.prev_poc_msb = job.prev_poc_msb;
+    ldpb.prev_poc_lsb = job.prev_poc_lsb;
+    ldpb.prev_frame_num = job.prev_frame_num;
+    ldpb.prev_fn_off = job.prev_fn_off;
+    ldpb.max_lt_idx = job.max_lt_idx;
+    ldpb.cur_epoch = job.cur_epoch;
+    ldec.avcc_mode = job.avcc_mode;
+    ldec.nal_len_size = job.nal_len_size;
+    ldec.in_frame = false;
+    ldec.mbs_done = 0;
+    ldec.has_b_slice = false;
+    ldec.slice_id = 0;
+    ldec.sps_tbl[sid] = job.sps;
+    ldec.pps_tbl[pid] = job.pps;
+    return true;
+}
+
+fn h264_mt_invalidate_job_refs(
+    job:                 const H264MtJob&,
+    worker_slot_buf:     const i32[17]&,
+    worker_slot_gen:     const i32[17]&,
+    worker_slot_px:      i32[17]&,
+    worker_slot_wait_px: i32[17]&,
+    worker_slot_col_mby: i32[17]&,
+) {
+    for s in 0..job.num_slots {
+        if s < 17 && job.slot_to_buf[s] >= 0 && worker_slot_buf[s] == job.slot_to_buf[s]
+            && worker_slot_gen[s] == job.slot_to_gen[s] {
+            worker_slot_px[s] = 0;
+            worker_slot_wait_px[s] = 0;
+            worker_slot_col_mby[s] = 0;
+        }
+    }
+}
+
+fn h264_mt_worker_abort_job(job: const H264MtJob&) -> bool {
+    ktv_h264_mt_abort_buf(job.mt_ctx_id, job.dst_buf, job.buf_gen);
+    return false;
+}
+
+fn h264_mt_save_job_progress(
+    job:                 const H264MtJob&,
+    lctx:                const kometa_video::H264FrameCtx&,
+    worker_slot_buf:     const i32[17]&,
+    worker_slot_gen:     const i32[17]&,
+    worker_slot_px:      i32[17]&,
+    worker_slot_wait_px: i32[17]&,
+    worker_slot_col_mby: i32[17]&,
+) {
+    for s in 0..job.num_slots {
+        if s < 17 && job.slot_to_buf[s] >= 0 && worker_slot_buf[s] == job.slot_to_buf[s]
+            && worker_slot_gen[s] == job.slot_to_gen[s] {
+            if lctx.mt_pulled_px[s] > worker_slot_px[s] { worker_slot_px[s] = lctx.mt_pulled_px[s]; }
+            if lctx.mt_waited_px[s] > worker_slot_wait_px[s] { worker_slot_wait_px[s] = lctx.mt_waited_px[s]; }
+            if lctx.mt_pulled_col_mby[s] > worker_slot_col_mby[s] {
+                worker_slot_col_mby[s] = lctx.mt_pulled_col_mby[s];
+            }
+        }
+    }
 }
 
 fn h264_mt_worker_exec(
@@ -326,38 +436,7 @@ fn h264_mt_worker_exec(
     worker_cache_gen:    i64&,
 ) -> bool {
     guard job.mt_ctx_id >= 0 && job.dst_buf >= 0 && job.buf_gen > 0 else { return false; }
-    guard job.mb_w > 0 && job.mb_h > 0 && job.num_slots > 0 && job.num_slots <= 17 else {
-        ktv_h264_mt_abort_buf(job.mt_ctx_id, job.dst_buf, job.buf_gen);
-        return false;
-    }
-    let sid: i64 = job.sps_id;
-    let pid: i64 = job.pps_id;
-    guard sid >= 0 && sid < ldec.sps_tbl.len && pid >= 0 && pid < ldec.pps_tbl.len else {
-        ktv_h264_mt_abort_buf(job.mt_ctx_id, job.dst_buf, job.buf_gen);
-        return false;
-    }
-    let alloc_planes = !kometa_video::simd_enabled() || job.pps.weighted_bipred_idc == 1;
-    if !kometa_video::h264_dpb_configure_ex(ldpb, job.mb_w, job.mb_h, job.max_refs, alloc_planes) {
-        ktv_h264_mt_abort_buf(job.mt_ctx_id, job.dst_buf, job.buf_gen);
-        return false;
-    }
-    ldpb.slots = job.slots;
-    ldpb.prev_poc_msb = job.prev_poc_msb;
-    ldpb.prev_poc_lsb = job.prev_poc_lsb;
-    ldpb.prev_frame_num = job.prev_frame_num;
-    ldpb.prev_fn_off = job.prev_fn_off;
-    ldpb.max_lt_idx = job.max_lt_idx;
-    ldpb.cur_epoch = job.cur_epoch;
-
-    ldec.avcc_mode = job.avcc_mode;
-    ldec.nal_len_size = job.nal_len_size;
-    ldec.in_frame = false;
-    ldec.mbs_done = 0;
-    ldec.has_b_slice = false;
-    ldec.slice_id = 0;
-    ldec.sps_tbl[sid] = job.sps;
-    ldec.pps_tbl[pid] = job.pps;
-
+    if !h264_mt_worker_prepare_job(job, ldec, ldpb) { return h264_mt_worker_abort_job(job); }
     lctx.mt_ctx_id = job.mt_ctx_id;
     lctx.mt_dst_buf = job.dst_buf;
     lctx.mt_buf_gen = job.buf_gen;
@@ -365,48 +444,28 @@ fn h264_mt_worker_exec(
     lctx.mt_deblocked_rows = 0;
     lctx.mt_committed_px = 0;
     lctx.mt_committed_col = 0;
-
     if !h264_mt_worker_sync_refs(
         job, ldpb, lctx, col_pull_buf, worker_slot_uid, worker_slot_buf, worker_slot_gen,
         worker_slot_px, worker_slot_wait_px, worker_slot_col_mby, worker_cache_gen,
     ) {
-        ktv_h264_mt_abort_buf(job.mt_ctx_id, job.dst_buf, job.buf_gen);
-        return false;
+        return h264_mt_worker_abort_job(job);
     }
     kometa_video::h264_dpb_snapshot_pocs(ldpb, lctx.mt_snap_uids[..], lctx.mt_snap_pocs[..]);
-
     let err = kometa_video::h264_decode_pkt_nals(ldec, ldpb, lctx, job.pkt[..]);
     if !kometa_video::ok(err) || !ldec.in_frame {
-        for s in 0..job.num_slots {
-            if s < 17 && job.slot_to_buf[s] >= 0 && worker_slot_buf[s] == job.slot_to_buf[s]
-                && worker_slot_gen[s] == job.slot_to_gen[s] {
-                worker_slot_px[s] = 0;
-                worker_slot_wait_px[s] = 0;
-                worker_slot_col_mby[s] = 0;
-            }
-        }
-        ktv_h264_mt_abort_buf(job.mt_ctx_id, job.dst_buf, job.buf_gen);
-        return false;
+        h264_mt_invalidate_job_refs(
+            job, worker_slot_buf, worker_slot_gen, worker_slot_px, worker_slot_wait_px, worker_slot_col_mby,
+        );
+        return h264_mt_worker_abort_job(job);
     }
-
     var dummy_out = kometa_video::VideoFrame { .. };
     var dummy_got = false;
-    let ferr = kometa_video::h264_finish_frame(ldec, ldpb, lctx, dummy_out, dummy_got);
-    if !kometa_video::ok(ferr) {
-        ktv_h264_mt_abort_buf(job.mt_ctx_id, job.dst_buf, job.buf_gen);
-        return false;
+    if !kometa_video::ok(kometa_video::h264_finish_frame(ldec, ldpb, lctx, dummy_out, dummy_got)) {
+        return h264_mt_worker_abort_job(job);
     }
-
-    for s in 0..job.num_slots {
-        if s < 17 && job.slot_to_buf[s] >= 0 && worker_slot_buf[s] == job.slot_to_buf[s]
-            && worker_slot_gen[s] == job.slot_to_gen[s] {
-            if lctx.mt_pulled_px[s] > worker_slot_px[s] { worker_slot_px[s] = lctx.mt_pulled_px[s]; }
-            if lctx.mt_waited_px[s] > worker_slot_wait_px[s] { worker_slot_wait_px[s] = lctx.mt_waited_px[s]; }
-            if lctx.mt_pulled_col_mby[s] > worker_slot_col_mby[s] {
-                worker_slot_col_mby[s] = lctx.mt_pulled_col_mby[s];
-            }
-        }
-    }
+    h264_mt_save_job_progress(
+        job, lctx, worker_slot_buf, worker_slot_gen, worker_slot_px, worker_slot_wait_px, worker_slot_col_mby,
+    );
     return true;
 }
 
@@ -492,6 +551,16 @@ fn h264_mt_wait_job_idx(pool: H264MtPool&, jidx: i64) -> bool {
     return ok;
 }
 
+fn h264_mt_job_uses_buf(pool: const H264MtPool&, j: i64, b: i32) -> bool {
+    if !pool.job_busy[j] { return false; }
+    if pool.job_dst_buf[j] == b { return true; }
+    let base = j * 17;
+    for s in 17 {
+        if base + s < pool.job_ref_bufs.len && pool.job_ref_bufs[base + s] == b { return true; }
+    }
+    return false;
+}
+
 fn h264_mt_buf_in_use(pool: const H264MtPool&, dpb: const kometa_video::H264Dpb&, b: i32) -> bool {
     for s in 0..dpb.num_slots {
         if s < 17 && dpb.slots[s].used && dpb.slots[s].is_ref && pool.slot_to_buf[s] == b { return true; }
@@ -500,12 +569,7 @@ fn h264_mt_buf_in_use(pool: const H264MtPool&, dpb: const kometa_video::H264Dpb&
         if pool.out_q[i].used && pool.out_q[i].buf_id == b { return true; }
     }
     for j in H264_MT_MAX_JOBS {
-        if !pool.job_busy[j] { continue; }
-        if pool.job_dst_buf[j] == b { return true; }
-        let base = j * 17;
-        for s in 17 {
-            if base + s < pool.job_ref_bufs.len && pool.job_ref_bufs[base + s] == b { return true; }
-        }
+        if h264_mt_job_uses_buf(pool, j, b) { return true; }
     }
     return false;
 }
@@ -639,6 +703,27 @@ fn h264_mt_drain_all(pool: H264MtPool&, dpb: kometa_video::H264Dpb&) -> bool {
     return all_ok;
 }
 
+fn h264_mt_finish_out_entry(
+    pool:      H264MtPool&,
+    best:      i64,
+    out:       kometa_video::VideoFrame&,
+    got_frame: bool&,
+) -> kometa_video::VideoError {
+    let e = pool.out_q[best];
+    if e.job_idx >= 0 && !h264_mt_wait_job_idx(pool, e.job_idx) {
+        pool.out_q[best].used = false;
+        pool.out_len -= 1;
+        return kometa_video::VideoError.CorruptedBitstream;
+    }
+    pool.last_popped_uid = e.uid;
+    let err = h264_mt_export_buf(pool, e, out);
+    pool.out_q[best].used = false;
+    pool.out_len -= 1;
+    if !kometa_video::ok(err) { return err; }
+    got_frame = true;
+    return kometa_video::VideoError.Ok;
+}
+
 // Pops the next display-order output frame from `pool.out_q` (or `dpb` after inline fallback).
 fn h264_mt_pop_output_frame(
     pool:      H264MtPool&,
@@ -659,20 +744,7 @@ fn h264_mt_pop_output_frame(
         if !force_all && !ready && pool.active_jobs < H264_MT_OUT_LEAD && cnt < H264_MT_MAX_BUFS - 1 {
             return kometa_video::VideoError.Ok;
         }
-        if e.job_idx >= 0 {
-            if !h264_mt_wait_job_idx(pool, e.job_idx) {
-                pool.out_q[best].used = false;
-                pool.out_len -= 1;
-                return kometa_video::VideoError.CorruptedBitstream;
-            }
-        }
-        pool.last_popped_uid = e.uid;
-        let err = h264_mt_export_buf(pool, e, out);
-        pool.out_q[best].used = false;
-        pool.out_len -= 1;
-        if !kometa_video::ok(err) { return err; }
-        got_frame = true;
-        return kometa_video::VideoError.Ok;
+        return h264_mt_finish_out_entry(pool, best, out, got_frame);
     }
     if pool.out_len > 0 { return kometa_video::VideoError.Ok; }
     let out_slot = kometa_video::h264_dpb_pick_output(dpb, dec.reorder_limit, force_all);
@@ -728,6 +800,106 @@ fn h264_mt_owned_pkt(src: const u8[:]) -> u8[] {
     return copy(owned);
 }
 
+fn h264_mt_peek_slice_nal(
+    dec:      const kometa_video::H264Decoder&,
+    nal:      const u8[:],
+    nt:       u8,
+    rbsp_buf: u8[:],
+    vcl_cnt:  i64&,
+    sh_out:   kometa_video::H264SliceHdr&,
+) -> bool {
+    let rlen = kometa_video::h264_unescape_prefix(nal, rbsp_buf);
+    if rlen <= 0 { return false; }
+    var br = kometa_video::H264BitReader { bit_pos: 0, stop_bit_pos: 0, overread: false };
+    let nri = (nal[0] >> 5) & 3;
+    if vcl_cnt == 0 {
+        if !kometa_video::h264_parse_slice_header(br, rbsp_buf[0..rlen], nri, nt, dec.sps_tbl[..], dec.pps_tbl[..], sh_out)
+            || br.overread {
+            return false;
+        }
+    } else {
+        var sh2 = kometa_video::h264_empty_slice_hdr();
+        if !kometa_video::h264_parse_slice_header(br, rbsp_buf[0..rlen], nri, nt, dec.sps_tbl[..], dec.pps_tbl[..], sh2)
+            || sh2.pps_id != sh_out.pps_id {
+            return false;
+        }
+    }
+    vcl_cnt += 1;
+    return true;
+}
+
+fn h264_mt_peek_load_ps(
+    dec:     const kometa_video::H264Decoder&,
+    sh_out:  const kometa_video::H264SliceHdr&,
+    pps_out: kometa_video::H264Pps&,
+    sps_out: kometa_video::H264Sps&,
+) -> bool {
+    let pid: i64 = sh_out.pps_id;
+    guard pid >= 0 && pid < dec.pps_tbl.len else { return false; }
+    pps_out = dec.pps_tbl[pid];
+    if !pps_out.valid || pps_out.redundant_pic_cnt_present { return false; }
+    let sid: i64 = pps_out.sps_id;
+    guard sid >= 0 && sid < dec.sps_tbl.len else { return false; }
+    sps_out = dec.sps_tbl[sid];
+    return sps_out.valid && sps_out.mb_width > 0 && sps_out.mb_height > 0;
+}
+
+fn h264_mt_peek_nal(
+    pool:     H264MtPool&,
+    dec:      kometa_video::H264Decoder&,
+    dpb:      kometa_video::H264Dpb&,
+    nal:      const u8[:],
+    rbsp_buf: u8[:],
+    saw_ps:   bool&,
+    vcl_cnt:  i64&,
+    sh_out:   kometa_video::H264SliceHdr&,
+    need_fb:  bool&,
+) -> kometa_video::VideoError {
+    let nt = nal[0] & 0x1F;
+    if nt == kometa_video::H264_NAL_SPS || nt == kometa_video::H264_NAL_PPS {
+        if !saw_ps && !h264_mt_drain_all(pool, dpb) { return kometa_video::VideoError.CorruptedBitstream; }
+        saw_ps = true;
+        return kometa_video::h264_store_ps_nal(dec, nal);
+    }
+    if (nt == kometa_video::H264_NAL_SLICE || nt == kometa_video::H264_NAL_IDR_SLICE)
+        && !h264_mt_peek_slice_nal(dec, nal, nt, rbsp_buf, vcl_cnt, sh_out) {
+        need_fb = true;
+    }
+    return kometa_video::VideoError.Ok;
+}
+
+fn h264_mt_peek_step(
+    pool:     H264MtPool&,
+    dec:      kometa_video::H264Decoder&,
+    dpb:      kometa_video::H264Dpb&,
+    pkt:      const u8[:],
+    pos:      i64&,
+    rbsp_buf: u8[:],
+    saw_ps:   bool&,
+    vcl_cnt:  i64&,
+    sh_out:   kometa_video::H264SliceHdr&,
+    need_fb:  bool&,
+    stop:     bool&,
+) -> kometa_video::VideoError {
+    let prev = pos;
+    var start: i64 = 0;
+    var nlen:  i64 = 0;
+    if !kometa_video::h264_next_pkt_nal(dec, pkt, pos, start, nlen) {
+        if pos <= prev { stop = true; }
+        return kometa_video::VideoError.Ok;
+    }
+    var ok_span = false;
+    let nal = kometa_video::h264_nal_slice(pkt, start, nlen, ok_span);
+    if !ok_span || nal.len < 1 {
+        need_fb = true;
+        stop = true;
+        return kometa_video::VideoError.Ok;
+    }
+    let err = h264_mt_peek_nal(pool, dec, dpb, nal, rbsp_buf, saw_ps, vcl_cnt, sh_out, need_fb);
+    if !kometa_video::ok(err) || need_fb || pos <= prev { stop = true; }
+    return err;
+}
+
 fn h264_mt_peek_pkt(
     pool:    H264MtPool&,
     dec:     kometa_video::H264Decoder&,
@@ -745,87 +917,18 @@ fn h264_mt_peek_pkt(
         need_fb = true;
         return kometa_video::VideoError.Ok;
     }
-    var pos:      i64 = 0;
-    var sl_start: i64 = 0;
-    var sl_len:   i64 = 0;
-    var vcl_cnt:  i64 = 0;
+    var pos:     i64 = 0;
+    var vcl_cnt: i64 = 0;
     var saw_ps = false;
+    var stop = false;
     var rbsp_buf: u8[256] = [0; 256];
     for _ in 0..pkt.len {
-        if pos >= pkt.len { break; }
-        let prev = pos;
-        var start: i64 = 0;
-        var nlen:  i64 = 0;
-        if !kometa_video::h264_next_pkt_nal(dec, pkt, pos, start, nlen) {
-            if pos <= prev { break; }
-            continue;
-        }
-        var ok_span = false;
-        let nal = kometa_video::h264_nal_slice(pkt, start, nlen, ok_span);
-        if !ok_span || nal.len < 1 {
-            need_fb = true;
-            return kometa_video::VideoError.Ok;
-        }
-        let nt = nal[0] & 0x1F;
-        if nt == kometa_video::H264_NAL_SPS || nt == kometa_video::H264_NAL_PPS {
-            if !saw_ps {
-                if !h264_mt_drain_all(pool, dpb) { return kometa_video::VideoError.CorruptedBitstream; }
-                saw_ps = true;
-            }
-            let err = kometa_video::h264_store_ps_nal(dec, nal);
-            if !kometa_video::ok(err) { return err; }
-        } else if nt == kometa_video::H264_NAL_SLICE || nt == kometa_video::H264_NAL_IDR_SLICE {
-            if vcl_cnt == 0 {
-                sl_start = start;
-                sl_len = nlen;
-            } else {
-                // Multi-slice packet: verify subsequent slice uses same PPS.
-                let rlen = kometa_video::h264_unescape_prefix(nal, rbsp_buf[..]);
-                var br2 = kometa_video::H264BitReader { bit_pos: 0, stop_bit_pos: 0, overread: false };
-                var sh2 = kometa_video::h264_empty_slice_hdr();
-                if rlen <= 0 || !kometa_video::h264_parse_slice_header(
-                    br2, rbsp_buf[0..rlen], (nal[0] >> 5) & 3, nt, dec.sps_tbl[..], dec.pps_tbl[..], sh2,
-                ) || sh2.pps_id != sh_out.pps_id {
-                    need_fb = true;
-                    return kometa_video::VideoError.Ok;
-                }
-            }
-            if vcl_cnt == 0 {
-                let rlen = kometa_video::h264_unescape_prefix(nal, rbsp_buf[..]);
-                if rlen <= 0 {
-                    need_fb = true;
-                    return kometa_video::VideoError.Ok;
-                }
-                var br = kometa_video::H264BitReader { bit_pos: 0, stop_bit_pos: 0, overread: false };
-                if !kometa_video::h264_parse_slice_header(
-                    br, rbsp_buf[0..rlen], (nal[0] >> 5) & 3, nt, dec.sps_tbl[..], dec.pps_tbl[..], sh_out,
-                ) || br.overread {
-                    need_fb = true;
-                    return kometa_video::VideoError.Ok;
-                }
-            }
-            vcl_cnt += 1;
-        }
-        if pos <= prev { break; }
+        if pos >= pkt.len || stop { break; }
+        let err = h264_mt_peek_step(pool, dec, dpb, pkt, pos, rbsp_buf[..], saw_ps, vcl_cnt, sh_out, need_fb, stop);
+        if !kometa_video::ok(err) || need_fb { return err; }
     }
     if vcl_cnt == 0 { return kometa_video::VideoError.Ok; }
-    let pid: i64 = sh_out.pps_id;
-    guard pid >= 0 && pid < dec.pps_tbl.len else {
-        need_fb = true;
-        return kometa_video::VideoError.Ok;
-    }
-    pps_out = dec.pps_tbl[pid];
-    if !pps_out.valid || pps_out.redundant_pic_cnt_present {
-        need_fb = true;
-        return kometa_video::VideoError.Ok;
-    }
-    let sid: i64 = pps_out.sps_id;
-    guard sid >= 0 && sid < dec.sps_tbl.len else {
-        need_fb = true;
-        return kometa_video::VideoError.Ok;
-    }
-    sps_out = dec.sps_tbl[sid];
-    if !sps_out.valid || sps_out.mb_width <= 0 || sps_out.mb_height <= 0 {
+    if !h264_mt_peek_load_ps(dec, sh_out, pps_out, sps_out) {
         need_fb = true;
         return kometa_video::VideoError.Ok;
     }
@@ -858,50 +961,17 @@ fn h264_mt_decode_inline(
     return err;
 }
 
-fn h264_mt_dispatch_wavefront(
+fn h264_mt_ensure_dispatch_slot(
     pool:      H264MtPool&,
-    dec:       kometa_video::H264Decoder&,
-    dpb:       kometa_video::H264Dpb&,
-    pkt:       const u8[:],
-    sh:        const kometa_video::H264SliceHdr&,
-    pps:       const kometa_video::H264Pps&,
-    sps:       const kometa_video::H264Sps&,
+    dpb:       const kometa_video::H264Dpb&,
     out:       kometa_video::VideoFrame&,
     got_frame: bool&,
 ) -> kometa_video::VideoError {
-    got_frame = false;
-    pool.last_pushed_uid = -1;
-    pool.last_popped_uid = -1;
-    if dpb.mb_w != sps.mb_width || dpb.mb_h != sps.mb_height || dpb.num_slots == 0 {
-        if !h264_mt_drain_all(pool, dpb) { return kometa_video::VideoError.CorruptedBitstream; }
-        if !kometa_video::h264_dpb_configure(dpb, sps.mb_width, sps.mb_height, sps.max_num_ref_frames) {
-            return kometa_video::VideoError.InvalidHeader;
-        }
-    } else if !kometa_video::h264_dpb_configure(dpb, sps.mb_width, sps.mb_height, sps.max_num_ref_frames) {
-        return kometa_video::VideoError.InvalidHeader;
-    }
-    dec.reorder_limit = kometa_video::h264_sps_reorder_limit(sps);
-    if !h264_mt_ensure_bufs(pool, dpb) {
-        return kometa_video::VideoError.InvalidHeader;
-    }
-
-    h264_mt_poll_retire(pool);
-    // Ensure a free job, buffer, and output slot (exporting earliest output if saturated).
     while h264_mt_find_free_job(pool) < 0 || h264_mt_alloc_buf(pool, dpb) < 0 || h264_mt_find_free_out(pool) < 0 {
         let best, _cnt, _has_old = h264_mt_best_out(pool, dpb.cur_epoch);
         if best >= 0 && !got_frame {
-            let e = pool.out_q[best];
-            if e.job_idx >= 0 && !h264_mt_wait_job_idx(pool, e.job_idx) {
-                pool.out_q[best].used = false;
-                pool.out_len -= 1;
-                return kometa_video::VideoError.CorruptedBitstream;
-            }
-            pool.last_popped_uid = e.uid;
-            let eerr = h264_mt_export_buf(pool, e, out);
-            pool.out_q[best].used = false;
-            pool.out_len -= 1;
-            if !kometa_video::ok(eerr) { return eerr; }
-            got_frame = true;
+            let err = h264_mt_finish_out_entry(pool, best, out, got_frame);
+            if !kometa_video::ok(err) { return err; }
         } else if pool.job_ring_len > 0 {
             if !h264_mt_wait_job_idx(pool, pool.job_seq_ring[0]) {
                 return kometa_video::VideoError.CorruptedBitstream;
@@ -910,53 +980,18 @@ fn h264_mt_dispatch_wavefront(
             return kometa_video::VideoError.CorruptedBitstream;
         }
     }
+    return kometa_video::VideoError.Ok;
+}
 
-    let jidx_i32 = h264_mt_find_free_job(pool);
-    let dst_buf = h264_mt_alloc_buf(pool, dpb);
-    let out_i = h264_mt_find_free_out(pool);
-    let jidx: i64 = jidx_i32;
-    guard jidx >= 0 && jidx < H264_MT_MAX_JOBS && dst_buf >= 0 && out_i >= 0 else {
-        return kometa_video::VideoError.CorruptedBitstream;
-    }
-
-    let gen = pool.next_gen;
-    pool.next_gen = if pool.next_gen >= 2000000000 { 1 } else { pool.next_gen + 1 };
-    if ktv_h264_mt_reset_buf(pool.mt_ctx_id, dst_buf, gen) == 0 {
-        return kometa_video::VideoError.CorruptedBitstream;
-    }
-
-    // Snapshot pre-frame DPB metadata before mutating main-thread DPB markings.
-    let snap_slots = dpb.slots;
-    let snap_bufs = pool.slot_to_buf;
-    let snap_gens = pool.slot_to_gen;
-    let prev_poc_msb = dpb.prev_poc_msb;
-    let prev_poc_lsb = dpb.prev_poc_lsb;
-    let prev_frame_num = dpb.prev_frame_num;
-    let prev_fn_off = dpb.prev_fn_off;
-    let max_lt_idx = dpb.max_lt_idx;
-    let cur_epoch = dpb.cur_epoch;
-
-    // Bind inline refs (if any exist after fallback) before launching worker.
-    var has_inline_ref = false;
-    for s in 0..dpb.num_slots {
-        if s < 17 && snap_slots[s].used && snap_slots[s].is_ref && snap_bufs[s] < 0 { has_inline_ref = true; }
-    }
-    if has_inline_ref { h264_mt_bind_inline_dpb(pool, dpb); }
-
-    let poc = kometa_video::h264_calc_poc(dpb, sps, sh);
-    var uid:       i32 = -1;
-    var out_epoch: i64 = 0;
-    var store_poc: i32 = 0;
-    let dst_slot = kometa_video::h264_dpb_reserve_ref_slot(dpb, sps, sh, poc, uid, out_epoch, store_poc);
-    let is_ref = dst_slot >= 0;
-    if is_ref {
-        let ds: i64 = dst_slot;
-        guard ds < 17 else { return kometa_video::VideoError.CorruptedBitstream; }
-        pool.slot_to_buf[ds] = dst_buf;
-        pool.slot_to_gen[ds] = gen;
-        pool.slot_synced[ds] = false;
-    }
-
+fn h264_mt_record_job(
+    pool:       H264MtPool&,
+    dpb:        const kometa_video::H264Dpb&,
+    snap_slots: const kometa_video::H264DpbSlot[17]&,
+    snap_bufs:  const i32[17]&,
+    jidx:       i64,
+    dst_buf:    i32,
+) {
+    let jidx_i32 = jidx as! i32;
     pool.job_busy[jidx] = true;
     pool.job_dst_buf[jidx] = dst_buf;
     let rbase = jidx * 17;
@@ -969,7 +1004,33 @@ fn h264_mt_dispatch_wavefront(
         pool.job_seq_ring[pool.job_ring_len] = jidx_i32;
         pool.job_ring_len += 1;
     }
+}
 
+fn h264_mt_bind_pending_inline(
+    pool:       H264MtPool&,
+    dpb:        kometa_video::H264Dpb&,
+    snap_slots: const kometa_video::H264DpbSlot[17]&,
+    snap_bufs:  const i32[17]&,
+) {
+    for s in 0..dpb.num_slots {
+        if s < 17 && snap_slots[s].used && snap_slots[s].is_ref && snap_bufs[s] < 0 {
+            h264_mt_bind_inline_dpb(pool, dpb);
+            return;
+        }
+    }
+}
+
+fn h264_mt_push_out_entry(
+    pool:      H264MtPool&,
+    sps:       const kometa_video::H264Sps&,
+    sh:        const kometa_video::H264SliceHdr&,
+    out_i:     i64,
+    dst_buf:   i32,
+    jidx_i32:  i32,
+    uid:       i32,
+    store_poc: i32,
+    out_epoch: i64,
+) {
     pool.out_q[out_i] = H264MtOutEntry {
         used:            true,
         buf_id:          dst_buf,
@@ -989,7 +1050,82 @@ fn h264_mt_dispatch_wavefront(
     };
     pool.out_len += 1;
     pool.last_pushed_uid = uid;
+}
 
+fn h264_mt_prepare_dpb_for_sps(
+    pool: H264MtPool&,
+    dpb:  kometa_video::H264Dpb&,
+    sps:  const kometa_video::H264Sps&,
+) -> kometa_video::VideoError {
+    let dim_changed = dpb.mb_w != sps.mb_width || dpb.mb_h != sps.mb_height || dpb.num_slots == 0;
+    if dim_changed && !h264_mt_drain_all(pool, dpb) { return kometa_video::VideoError.CorruptedBitstream; }
+    if !kometa_video::h264_dpb_configure(dpb, sps.mb_width, sps.mb_height, sps.max_num_ref_frames) {
+        return kometa_video::VideoError.InvalidHeader;
+    }
+    return kometa_video::VideoError.Ok;
+}
+
+fn h264_mt_dispatch_wavefront(
+    pool:      H264MtPool&,
+    dec:       kometa_video::H264Decoder&,
+    dpb:       kometa_video::H264Dpb&,
+    pkt:       const u8[:],
+    sh:        const kometa_video::H264SliceHdr&,
+    pps:       const kometa_video::H264Pps&,
+    sps:       const kometa_video::H264Sps&,
+    out:       kometa_video::VideoFrame&,
+    got_frame: bool&,
+) -> kometa_video::VideoError {
+    got_frame = false;
+    pool.last_pushed_uid = -1;
+    pool.last_popped_uid = -1;
+    let cfg_err = h264_mt_prepare_dpb_for_sps(pool, dpb, sps);
+    if !kometa_video::ok(cfg_err) { return cfg_err; }
+    dec.reorder_limit = kometa_video::h264_sps_reorder_limit(sps);
+    if !h264_mt_ensure_bufs(pool, dpb) { return kometa_video::VideoError.InvalidHeader; }
+    h264_mt_poll_retire(pool);
+    let slot_err = h264_mt_ensure_dispatch_slot(pool, dpb, out, got_frame);
+    if !kometa_video::ok(slot_err) { return slot_err; }
+
+    let jidx_i32 = h264_mt_find_free_job(pool);
+    let dst_buf = h264_mt_alloc_buf(pool, dpb);
+    let out_i = h264_mt_find_free_out(pool);
+    let jidx: i64 = jidx_i32;
+    guard jidx >= 0 && jidx < H264_MT_MAX_JOBS && dst_buf >= 0 && out_i >= 0 else {
+        return kometa_video::VideoError.CorruptedBitstream;
+    }
+    let gen = pool.next_gen;
+    pool.next_gen = if pool.next_gen >= 2000000000 { 1 } else { pool.next_gen + 1 };
+    if ktv_h264_mt_reset_buf(pool.mt_ctx_id, dst_buf, gen) == 0 {
+        return kometa_video::VideoError.CorruptedBitstream;
+    }
+
+    let snap_slots = dpb.slots;
+    let snap_bufs = pool.slot_to_buf;
+    let snap_gens = pool.slot_to_gen;
+    let prev_poc_msb = dpb.prev_poc_msb;
+    let prev_poc_lsb = dpb.prev_poc_lsb;
+    let prev_frame_num = dpb.prev_frame_num;
+    let prev_fn_off = dpb.prev_fn_off;
+    let max_lt_idx = dpb.max_lt_idx;
+    let cur_epoch = dpb.cur_epoch;
+    h264_mt_bind_pending_inline(pool, dpb, snap_slots, snap_bufs);
+
+    var uid:       i32 = -1;
+    var out_epoch: i64 = 0;
+    var store_poc: i32 = 0;
+    let dst_slot = kometa_video::h264_dpb_reserve_ref_slot(dpb, sps, sh, kometa_video::h264_calc_poc(dpb, sps, sh), uid, out_epoch, store_poc);
+    let is_ref = dst_slot >= 0;
+    if is_ref {
+        let ds: i64 = dst_slot;
+        guard ds < 17 else { return kometa_video::VideoError.CorruptedBitstream; }
+        pool.slot_to_buf[ds] = dst_buf;
+        pool.slot_to_gen[ds] = gen;
+        pool.slot_synced[ds] = false;
+    }
+
+    h264_mt_record_job(pool, dpb, snap_slots, snap_bufs, jidx, dst_buf);
+    h264_mt_push_out_entry(pool, sps, sh, out_i, dst_buf, jidx_i32, uid, store_poc, out_epoch);
     ktv_h264_mt_begin_job(pool.mt_ctx_id, jidx_i32);
     let _ = qput(H264MtJob {
         quit:           false,
@@ -1020,10 +1156,33 @@ fn h264_mt_dispatch_wavefront(
         cur_epoch:      cur_epoch,
         pkt:            h264_mt_owned_pkt(pkt),
     });
-
     if pool.sticky_err { return kometa_video::VideoError.CorruptedBitstream; }
     if got_frame { return kometa_video::VideoError.Ok; }
     return h264_mt_try_export_nonblock(pool, dec, dpb, out, got_frame);
+}
+
+fn h264_mt_needs_epoch_reset(
+    pool: const H264MtPool&,
+    dec:  const kometa_video::H264Decoder&,
+    dpb:  const kometa_video::H264Dpb&,
+) -> bool {
+    if pool.out_len <= 0 && pool.job_ring_len <= 0 { return false; }
+    if dpb.num_slots == 0 { return true; }
+    var has_valid_sps = false;
+    for s in 0..dec.sps_tbl.len {
+        if dec.sps_tbl[s].valid {
+            has_valid_sps = true;
+            break;
+        }
+    }
+    if !has_valid_sps { return true; }
+    var has_used_slot = false;
+    var has_mapped_buf = false;
+    for s in 0..17 {
+        if s < dpb.num_slots && dpb.slots[s].used { has_used_slot = true; }
+        if pool.slot_to_buf[s] >= 0 { has_mapped_buf = true; }
+    }
+    return dpb.cur_epoch == 0 && !has_used_slot && has_mapped_buf;
 }
 
 // Decodes one H.264 packet using wavefront frame-level parallelism when workers are active.
@@ -1042,29 +1201,14 @@ fn h264_mt_decode_packet(
     if pool.num_workers <= 0 || pool.mt_ctx_id < 0 {
         return kometa_video::h264_decode_packet(dec, dpb, ctx, pkt, out, got_frame);
     }
-    if pool.out_len > 0 || pool.job_ring_len > 0 {
-        var has_valid_sps = false;
-        for s in 0..dec.sps_tbl.len {
-            if dec.sps_tbl[s].valid {
-                has_valid_sps = true;
-                break;
-            }
-        }
-        var has_used_slot = false;
-        var has_mapped_buf = false;
-        for s in 0..17 {
-            if s < dpb.num_slots && dpb.slots[s].used { has_used_slot = true; }
-            if pool.slot_to_buf[s] >= 0 { has_mapped_buf = true; }
-        }
-        if dpb.num_slots == 0 || !has_valid_sps || (dpb.cur_epoch == 0 && !has_used_slot && has_mapped_buf) {
-            if !h264_mt_drain_all(pool, dpb) { return kometa_video::VideoError.CorruptedBitstream; }
-            pool.out_q = [H264MtOutEntry {}; 32];
-            pool.out_len = 0;
-            pool.slot_to_buf = [-1; 17];
-            pool.slot_to_gen = [0; 17];
-            pool.slot_synced = [true; 17];
-            pool.cache_gen += 1;
-        }
+    if h264_mt_needs_epoch_reset(pool, dec, dpb) {
+        if !h264_mt_drain_all(pool, dpb) { return kometa_video::VideoError.CorruptedBitstream; }
+        pool.out_q = [H264MtOutEntry {}; 32];
+        pool.out_len = 0;
+        pool.slot_to_buf = [-1; 17];
+        pool.slot_to_gen = [0; 17];
+        pool.slot_synced = [true; 17];
+        pool.cache_gen += 1;
     }
     var sh = kometa_video::h264_empty_slice_hdr();
     var pps = kometa_video::h264_empty_pps();

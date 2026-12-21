@@ -51,9 +51,9 @@ fn h264_cavlc_b_read_one_list_mv(
 
     let list_len = if is_l1 { dpb.l1_len } else { dpb.l0_len };
     let ri: i64 = ref_i;
-    guard ri >= 0 && ri < list_len && ri < 16 else { return false; }
+    guard ri >= 0 && ri < list_len && ri < 16 && ri < dpb.l0_list.len && ri < dpb.l1_list.len else { return false; }
     let slot: i64 = if is_l1 { dpb.l1_list[ri] } else { dpb.l0_list[ri] };
-    guard slot >= 0 && slot < 17 else { return false; }
+    guard slot >= 0 && slot < 17 && slot < dpb.slots.len else { return false; }
 
     var pmx: i16 = 0;
     var pmy: i16 = 0;
@@ -499,8 +499,26 @@ fn h264_cavlc_b_slice_step(
     return true;
 }
 
+checkfree inline fn h264_cavlc_b_commit_row(
+    ctx:     H264FrameView&,
+    dpb:     const H264DpbView&,
+    mv_l1:   const H264Mv[:],
+    mb_addr: i64,
+    done:    bool,
+    col_mby: i64&,
+) {
+    if ctx.mt_ctx_id < 0 || ctx.mt_dst_buf < 0 || mb_addr <= 0 || ctx.mb_w <= 0 { return; }
+    let fin_mby = (mb_addr - 1) / ctx.mb_w;
+    if done || (mb_addr % ctx.mb_w) == 0 {
+        h264_mt_commit_finished_row(ctx, dpb, mv_l1, true, fin_mby);
+    } else if fin_mby > 0 {
+        h264_mt_commit_finished_row(ctx, dpb, mv_l1, true, fin_mby - 1);
+    }
+    if fin_mby > col_mby { col_mby = fin_mby; }
+}
+
 // Decodes all macroblocks of one CAVLC B slice starting at `sh.first_mb_in_slice`.
-fn h264_decode_cavlc_b_slice(
+checkfree fn h264_decode_cavlc_b_slice(
     ctx:            H264FrameView&,
     dpb:            H264DpbView&,
     br:             H264BitReader&,
@@ -515,7 +533,7 @@ fn h264_decode_cavlc_b_slice(
 ) -> bool {
     let total_mb = ctx.mb_w * ctx.mb_h;
     var mb_addr = sh.first_mb_in_slice;
-    guard mb_addr >= 0 && mb_addr < total_mb else { return false; }
+    guard mb_addr >= 0 && mb_addr < total_mb && ctx.mb_w > 0 else { return false; }
 
     var qp_y = sh.slice_qp_y;
     var done = false;
@@ -531,15 +549,7 @@ fn h264_decode_cavlc_b_slice(
         ) {
             return false;
         }
-        if ctx.mt_ctx_id >= 0 && ctx.mt_dst_buf >= 0 && mb_addr > 0 {
-            let fin_mby = (mb_addr - 1) / ctx.mb_w;
-            if done || (mb_addr % ctx.mb_w) == 0 {
-                h264_mt_commit_finished_row(ctx, dpb, mv_l1, true, fin_mby);
-            } else if fin_mby > 0 {
-                h264_mt_commit_finished_row(ctx, dpb, mv_l1, true, fin_mby - 1);
-            }
-            if fin_mby > col_mby { col_mby = fin_mby; }
-        }
+        h264_cavlc_b_commit_row(ctx, dpb, mv_l1, mb_addr, done, col_mby);
     }
     out_mbs = mb_addr - sh.first_mb_in_slice;
     return true;

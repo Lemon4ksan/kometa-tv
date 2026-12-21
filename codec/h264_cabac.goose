@@ -1115,7 +1115,11 @@ checkfree fn h264_cabac_dec_signed_gt1_egk(
     return if s < -32768 { -32768 } else if s > 32767 { 32767 } else { s };
 }
 
-checkfree inline fn h264_cabac_dec_signed_level_inbounds(
+checkfree inline fn h264_cabac_clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    return if v < lo { lo } else if v > hi { hi } else { v };
+}
+
+checkfree inline fn h264_cabac_dec_gt1_inbounds(
     abs_ctx:   u8[:],
     range:     u32&,
     offset:    u64&,
@@ -1124,26 +1128,12 @@ checkfree inline fn h264_cabac_dec_signed_level_inbounds(
     overread:  bool&,
     rbsp:      const u8[:],
     cap1:      i64,
-    num_eq1:   i64&,
     num_gt1:   i64&,
 ) -> i64 {
-    guard abs_ctx.len >= 10 && cap1 >= 0 && cap1 <= 4 else {
-        overread = true;
-        return 0;
-    }
-    let inc0: i64 = if num_gt1 != 0 { 0 } else {
-        let t = 1 + num_eq1;
-        if t > 4 { 4 } else if t < 1 { 1 } else { t }
-    };
-    guard inc0 >= 0 && inc0 <= 4 else { return 0; }
-    if h264_cabac_dec_bin_tbl_inbounds(abs_ctx, range, offset, byte_pos, bits_left, overread, rbsp, inc0) == 0 {
-        let sign = h264_cabac_dec_bypass_local(range, offset, byte_pos, bits_left, overread, rbsp);
-        num_eq1 += 1;
-        return if sign != 0 { -1 } else { 1 };
-    }
-    let gt_clamped: i64 = if num_gt1 > cap1 { cap1 } else if num_gt1 < 0 { 0 } else { num_gt1 };
+    let cur_gt1:    i64 = num_gt1;
+    let gt_clamped: i64 = h264_cabac_clamp_i64(cur_gt1, 0, cap1);
     let inc1:       i64 = 5 + gt_clamped;
-    guard inc1 >= 5 && inc1 <= 9 else { return 0; }
+    guard abs_ctx.len >= 10 && inc1 >= 5 && inc1 <= 9 else { return 0; }
     var mag: i64 = 1;
     while mag < 14 {
         if h264_cabac_dec_bin_tbl_inbounds(abs_ctx, range, offset, byte_pos, bits_left, overread, rbsp, inc1) == 0 {
@@ -1169,6 +1159,32 @@ checkfree inline fn h264_cabac_dec_signed_level_inbounds(
     num_gt1 += 1;
     let val = mag + 1;
     return if sign != 0 { -val } else { val };
+}
+
+checkfree inline fn h264_cabac_dec_signed_level_inbounds(
+    abs_ctx:   u8[:],
+    range:     u32&,
+    offset:    u64&,
+    byte_pos:  i64&,
+    bits_left: i32&,
+    overread:  bool&,
+    rbsp:      const u8[:],
+    cap1:      i64,
+    num_eq1:   i64&,
+    num_gt1:   i64&,
+) -> i64 {
+    guard abs_ctx.len >= 10 && cap1 >= 0 && cap1 <= 4 else {
+        overread = true;
+        return 0;
+    }
+    let inc0: i64 = if num_gt1 != 0 { 0 } else { h264_cabac_clamp_i64(1 + num_eq1, 1, 4) };
+    guard inc0 >= 0 && inc0 <= 4 else { return 0; }
+    if h264_cabac_dec_bin_tbl_inbounds(abs_ctx, range, offset, byte_pos, bits_left, overread, rbsp, inc0) == 0 {
+        let sign = h264_cabac_dec_bypass_local(range, offset, byte_pos, bits_left, overread, rbsp);
+        num_eq1 += 1;
+        return if sign != 0 { -1 } else { 1 };
+    }
+    return h264_cabac_dec_gt1_inbounds(abs_ctx, range, offset, byte_pos, bits_left, overread, rbsp, cap1, num_gt1);
 }
 
 checkfree inline fn h264_cabac_dec_signed_gt1_raw(
@@ -1518,6 +1534,14 @@ checkfree fn h264_cabac_dec_chroma_dc_levels(
     return 1;
 }
 
+checkfree inline fn h264_cabac_push_sig_pos(sig_pos: u8[:], n_sig: i64&, pos: i64) {
+    let n = n_sig;
+    if n >= 0 && n < 64 && n < sig_pos.len {
+        sig_pos[n] = pos as! u8;
+        n_sig = n + 1;
+    }
+}
+
 checkfree inline fn h264_cabac_dec_sig_pos_8x8(
     ctx_arr:   u8[:],
     range:     u32&,
@@ -1538,19 +1562,13 @@ checkfree inline fn h264_cabac_dec_sig_pos_8x8(
         let inc_last: i64 = H264_LAST_8X8_INC[i];
         guard inc_sig >= 0 && inc_sig < 15 && inc_last >= 0 && inc_last < 15 else { return n_sig; }
         if h264_cabac_dec_bin_tbl_inbounds(sig_ctx, range, offset, byte_pos, bits_left, overread, rbsp, inc_sig) != 0 {
-            if n_sig < 64 {
-                sig_pos[n_sig] = i as! u8;
-                n_sig += 1;
-            }
+            h264_cabac_push_sig_pos(sig_pos, n_sig, i);
             if h264_cabac_dec_bin_tbl_inbounds(last_ctx, range, offset, byte_pos, bits_left, overread, rbsp, inc_last) != 0 {
                 return n_sig;
             }
         }
     }
-    if n_sig < 64 {
-        sig_pos[n_sig] = 63;
-        n_sig += 1;
-    }
+    h264_cabac_push_sig_pos(sig_pos, n_sig, 63);
     return n_sig;
 }
 
@@ -1830,33 +1848,17 @@ checkfree inline fn h264_cabac_dec_eg0_level_bp(r: u32, off: u64&, bp: i64&, rbs
     return ((1 << (pfx as! u32)) - 1) + suf;
 }
 
-checkfree inline fn h264_cabac_dec_signed_level_bp(
+checkfree inline fn h264_cabac_dec_gt1_bp(
     abs_ctx: u8[:],
     r:       u32&,
     off:     u64&,
     bp:      i64&,
     rbsp:    const u8[:],
     max_gt1: i64,
-    num_eq1: i64&,
     num_gt1: i64&,
 ) -> i64 {
-    guard abs_ctx.len >= 10 else { return 0; }
-    let inc0 = if num_gt1 != 0 {
-        0
-    } else if 1 + num_eq1 > 4 {
-        4
-    } else if num_eq1 < 0 {
-        1
-    } else {
-        1 + num_eq1
-    };
-    if h264_cabac_dec_bin_bp(abs_ctx, r, off, bp, rbsp, inc0) == 0 {
-        num_eq1 += 1;
-        let sign = h264_cabac_dec_bypass_bp(r, off, bp, rbsp);
-        return if sign != 0 { -1 } else { 1 };
-    }
-    let gt1_clamped = if num_gt1 < 0 { 0 } else if num_gt1 > max_gt1 { max_gt1 } else { num_gt1 };
-    let inc1 = 5 + gt1_clamped;
+    let cur_gt1: i64 = num_gt1;
+    let inc1 = 5 + h264_cabac_clamp_i64(cur_gt1, 0, max_gt1);
     var abs_m1: i32 = 1;
     for _ in 13 {
         if h264_cabac_dec_bin_bp(abs_ctx, r, off, bp, rbsp, inc1) == 0 { break; }
@@ -1868,9 +1870,28 @@ checkfree inline fn h264_cabac_dec_signed_level_bp(
     }
     let sign = h264_cabac_dec_bypass_bp(r, off, bp, rbsp);
     num_gt1 += 1;
-    var sval: i64 = if sign != 0 { -(mag as! i64) } else { mag };
-    if sval < -32768 { sval = -32768; } else if sval > 32767 { sval = 32767; }
-    return sval;
+    let sval: i64 = if sign != 0 { -(mag as! i64) } else { mag };
+    return h264_cabac_clamp_i64(sval, -32768, 32767);
+}
+
+checkfree inline fn h264_cabac_dec_signed_level_bp(
+    abs_ctx: u8[:],
+    r:       u32&,
+    off:     u64&,
+    bp:      i64&,
+    rbsp:    const u8[:],
+    max_gt1: i64,
+    num_eq1: i64&,
+    num_gt1: i64&,
+) -> i64 {
+    guard abs_ctx.len >= 10 else { return 0; }
+    let inc0 = if num_gt1 != 0 { 0 } else { h264_cabac_clamp_i64(1 + num_eq1, 1, 4) };
+    if h264_cabac_dec_bin_bp(abs_ctx, r, off, bp, rbsp, inc0) == 0 {
+        num_eq1 += 1;
+        let sign = h264_cabac_dec_bypass_bp(r, off, bp, rbsp);
+        return if sign != 0 { -1 } else { 1 };
+    }
+    return h264_cabac_dec_gt1_bp(abs_ctx, r, off, bp, rbsp, max_gt1, num_gt1);
 }
 
 checkfree inline fn h264_cabac_dec_signed_level4_bp(

@@ -4289,6 +4289,13 @@ int32_t ktv_h264_mt_bind_bufs(
     return bound;
 }
 
+static inline int h264_mt_spans_disjoint(const void *a, size_t a_bytes, const void *b, size_t b_bytes) {
+    if (a_bytes == 0 || b_bytes == 0) return 1;
+    uintptr_t aa = (uintptr_t)a;
+    uintptr_t bb = (uintptr_t)b;
+    return (aa >= bb) ? ((aa - bb) >= b_bytes) : ((bb - aa) >= a_bytes);
+}
+
 int32_t ktv_h264_mt_reset_buf(int64_t id, int32_t buf_id, int32_t gen) {
     if (id < 0 || id >= KTV_H264_MT_MAX_CTX || gen <= 0) return 0;
     ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
@@ -4299,7 +4306,8 @@ int32_t ktv_h264_mt_reset_buf(int64_t id, int32_t buf_id, int32_t gen) {
     __atomic_store_n(&c->buf_row_px[buf_id], 0, __ATOMIC_RELAXED);
     __atomic_store_n(&c->buf_col_mby[buf_id], 0, __ATOMIC_RELAXED);
     __atomic_store_n(&c->buf_aborted[buf_id], 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&c->buf_gen[buf_id], gen, __ATOMIC_RELEASE);
+    __atomic_store_n(&c->buf_gen[buf_id], gen, __ATOMIC_SEQ_CST);
+    ktv_h264_mt_wake_rows(c);
     return 1;
 }
 
@@ -4346,6 +4354,10 @@ int32_t ktv_h264_mt_commit_rows(
             !ktv_span_bounds_ok(c->mt_y_len, dst_y_off, y_span) ||
             !ktv_span_bounds_ok(c->mt_u_len, dst_c_off, c_span) ||
             !ktv_span_bounds_ok(c->mt_v_len, dst_c_off, c_span)) return 0;
+        if (!h264_mt_spans_disjoint(c->mt_y + dst_y_off, (size_t)y_span, src_y.data + src_y_off, (size_t)y_span) ||
+            !h264_mt_spans_disjoint(c->mt_u + dst_c_off, (size_t)c_span, src_u.data + src_c_off, (size_t)c_span) ||
+            !h264_mt_spans_disjoint(c->mt_v + dst_c_off, (size_t)c_span, src_v.data + src_c_off, (size_t)c_span))
+            return 0;
         memcpy(c->mt_y + dst_y_off, src_y.data + src_y_off, (size_t)y_span);
         memcpy(c->mt_u + dst_c_off, src_u.data + src_c_off, (size_t)c_span);
         memcpy(c->mt_v + dst_c_off, src_v.data + src_c_off, (size_t)c_span);
@@ -4420,10 +4432,10 @@ int32_t ktv_h264_mt_pull_rows(
     ktv_h264_mt_ctx *c = &g_h264_mt_ctxs[id];
     if (from_px < 0 || need_px < from_px || (from_px & 1) != 0) return -1;
     if (!dst_y.data || !dst_u.data || !dst_v.data) return -1;
-    if (dst_y.len < c->mt_y_bytes || dst_u.len < c->mt_c_bytes || dst_v.len < c->mt_c_bytes) return -1;
 
     int32_t avail_i32 = h264_mt_wait_rows_impl(c, buf_id, gen, need_px);
     if (avail_i32 < 0) return -1;
+    if (dst_y.len < c->mt_y_bytes || dst_u.len < c->mt_c_bytes || dst_v.len < c->mt_c_bytes) return -1;
     int64_t avail = avail_i32;
     int64_t rows = avail - (int64_t)from_px;
     if (rows > 0) {
@@ -4445,6 +4457,10 @@ int32_t ktv_h264_mt_pull_rows(
             !ktv_span_bounds_ok(c->mt_y_len, src_y_off, y_span) ||
             !ktv_span_bounds_ok(c->mt_u_len, src_c_off, c_span) ||
             !ktv_span_bounds_ok(c->mt_v_len, src_c_off, c_span)) return -1;
+        if (!h264_mt_spans_disjoint(dst_y.data + dst_y_off, (size_t)y_span, c->mt_y + src_y_off, (size_t)y_span) ||
+            !h264_mt_spans_disjoint(dst_u.data + dst_c_off, (size_t)c_span, c->mt_u + src_c_off, (size_t)c_span) ||
+            !h264_mt_spans_disjoint(dst_v.data + dst_c_off, (size_t)c_span, c->mt_v + src_c_off, (size_t)c_span))
+            return -1;
         memcpy(dst_y.data + dst_y_off, c->mt_y + src_y_off, (size_t)y_span);
         memcpy(dst_u.data + dst_c_off, c->mt_u + src_c_off, (size_t)c_span);
         memcpy(dst_v.data + dst_c_off, c->mt_v + src_c_off, (size_t)c_span);
@@ -4727,13 +4743,14 @@ static inline int h264_mt_resolve_ref_ptrs(
         if (ref_buf >= c->mt_num_bufs || !c->mt_y || !c->mt_u || !c->mt_v) return 0;
         if (__atomic_load_n(&c->buf_gen[ref_buf], __ATOMIC_ACQUIRE) != ref_gen) return 0;
         if (c->mt_y_str != ref_y_str || c->mt_c_str != ref_c_str || c->mt_frame_h != ref_h) return 0;
-        if (ref_w < 0 || ref_w > ref_y_str || ref_cw < 0 || ref_cw > ref_c_str || ref_h <= 0 || ref_ch <= 0) return 0;
-        int64_t yo = (int64_t)ref_buf * c->mt_y_bytes;
-        int64_t co = (int64_t)ref_buf * c->mt_c_bytes;
-        int64_t y_need = (ref_h - 1) * ref_y_str + ref_w;
-        int64_t c_need = (ref_ch - 1) * ref_c_str + ref_cw;
-        if (yo < 0 || y_need < 0 || yo > c->mt_y_len - y_need ||
-            co < 0 || c_need < 0 || co > c->mt_u_len - c_need || co > c->mt_v_len - c_need) return 0;
+        if (ref_w <= 0 || ref_h <= 0 || ref_cw <= 0 || ref_ch <= 0) return 0;
+        if (c->mt_y_bytes < 0 || c->mt_c_bytes < 0) return 0;
+        int64_t yo = 0, co = 0;
+        if (!ktv_mul_i64_ok((int64_t)ref_buf, c->mt_y_bytes, &yo) ||
+            !ktv_mul_i64_ok((int64_t)ref_buf, c->mt_c_bytes, &co)) return 0;
+        if (!ktv_plane_bounds_ok(c->mt_y_len, yo, ref_y_str, ref_w, ref_h) ||
+            !ktv_plane_bounds_ok(c->mt_u_len, co, ref_c_str, ref_cw, ref_ch) ||
+            !ktv_plane_bounds_ok(c->mt_v_len, co, ref_c_str, ref_cw, ref_ch)) return 0;
         *ry_out = c->mt_y + yo;
         *ru_out = c->mt_u + co;
         *rv_out = c->mt_v + co;

@@ -92,9 +92,9 @@ fn h264_cabac_b_read_one_list_mv(
 
     let list_len = if is_l1 { dpb.l1_len } else { dpb.l0_len };
     let ri: i64 = ref_i;
-    guard ri >= 0 && ri < list_len && ri < 16 else { return false; }
+    guard ri >= 0 && ri < list_len && ri < 16 && ri < dpb.l0_list.len && ri < dpb.l1_list.len else { return false; }
     let slot: i64 = if is_l1 { dpb.l1_list[ri] } else { dpb.l0_list[ri] };
-    guard slot >= 0 && slot < 17 else { return false; }
+    guard slot >= 0 && slot < 17 && slot < dpb.slots.len else { return false; }
 
     var pmx: i16 = 0;
     var pmy: i16 = 0;
@@ -667,8 +667,24 @@ fn h264_cabac_b_slice_step(
     );
 }
 
+checkfree inline fn h264_cabac_b_row_advance(
+    ctx:   H264FrameView&,
+    dpb:   const H264DpbView&,
+    mv_l1: const H264Mv[:],
+    mb_x:  i64&,
+    mb_y:  i64&,
+) {
+    mb_x += 1;
+    if mb_x != ctx.mb_w { return; }
+    if ctx.mt_ctx_id >= 0 && ctx.mt_dst_buf >= 0 {
+        h264_mt_commit_finished_row(ctx, dpb, mv_l1, true, mb_y);
+    }
+    mb_x = 0;
+    mb_y += 1;
+}
+
 // Decodes all macroblocks of one CABAC B slice starting at `sh.first_mb_in_slice`.
-fn h264_decode_cabac_b_slice(
+checkfree fn h264_decode_cabac_b_slice(
     c:              H264Cabac&,
     ctx:            H264FrameView&,
     dpb:            H264DpbView&,
@@ -684,7 +700,7 @@ fn h264_decode_cabac_b_slice(
 ) -> bool {
     let total_mb = ctx.mb_w * ctx.mb_h;
     var mb_addr = sh.first_mb_in_slice;
-    guard mb_addr >= 0 && mb_addr < total_mb else { return false; }
+    guard mb_addr >= 0 && mb_addr < total_mb && ctx.mb_w > 0 else { return false; }
     if !h264_cabac_init(c, rbsp, br.bit_pos >> 3, sh.slice_type, sh.cabac_init_idc, sh.slice_qp_y) { return false; }
 
     var qp_y = sh.slice_qp_y;
@@ -704,14 +720,7 @@ fn h264_decode_cabac_b_slice(
             return false;
         }
         mb_addr += 1;
-        mb_x += 1;
-        if mb_x == ctx.mb_w {
-            if ctx.mt_ctx_id >= 0 && ctx.mt_dst_buf >= 0 {
-                h264_mt_commit_finished_row(ctx, dpb, mv_l1, true, mb_y);
-            }
-            mb_x = 0;
-            mb_y += 1;
-        }
+        h264_cabac_b_row_advance(ctx, dpb, mv_l1, mb_x, mb_y);
     }
     out_mbs = mb_addr - sh.first_mb_in_slice;
     return done;
