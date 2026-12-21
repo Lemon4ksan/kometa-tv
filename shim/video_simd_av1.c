@@ -369,7 +369,7 @@ int64_t ktv_av1_mt_alloc_ctx(void) {
             InitializeSRWLock(&g_av1_mt_ctxs[i].pf_lock);
             InitializeConditionVariable(&g_av1_mt_ctxs[i].pf_cv);
 #endif
-            g_av1_mt_ctxs[i].in_use = 1;
+            __atomic_store_n(&g_av1_mt_ctxs[i].in_use, 1, __ATOMIC_RELEASE);
             found = i;
             break;
         }
@@ -381,6 +381,7 @@ int64_t ktv_av1_mt_alloc_ctx(void) {
 void ktv_av1_mt_free_ctx(int64_t id) {
     if (id < 0 || id >= KTV_AV1_MT_MAX_CTX) return;
     av1_mt_spin_lock();
+    __atomic_store_n(&g_av1_mt_ctxs[id].in_use, 0, __ATOMIC_SEQ_CST);
     memset(&g_av1_mt_ctxs[id], 0, sizeof(ktv_av1_mt_ctx));
     av1_mt_spin_unlock();
 }
@@ -391,7 +392,7 @@ void ktv_av1_mt_begin_frame(
     ktv_u16_rw pool_y16, ktv_u16_rw pool_u16, ktv_u16_rw pool_v16,
     int64_t y_slot_cap, int64_t uv_slot_cap, int64_t cur_slot,
     int64_t y_stride, int64_t uv_stride, int32_t bd, int32_t has_chroma) {
-    if (id < 0 || id >= KTV_AV1_MT_MAX_CTX || !g_av1_mt_ctxs[id].in_use) return;
+    if (id < 0 || id >= KTV_AV1_MT_MAX_CTX || !__atomic_load_n(&g_av1_mt_ctxs[id].in_use, __ATOMIC_ACQUIRE)) return;
     if (y_slot_cap <= 0 || uv_slot_cap <= 0 || y_stride <= 0 || uv_stride <= 0 || bd < 1 || bd > 16) return;
     ktv_av1_mt_ctx *c = &g_av1_mt_ctxs[id];
     c->bd = bd;
@@ -556,7 +557,7 @@ static uint8_t *av1_mt_tile_dst_u8(
     if (id < 0 || id >= KTV_AV1_MT_MAX_CTX || pl < 0 || pl > 2 || w <= 0 || h <= 0) return NULL;
     if (tx0 < 0 || ty0 < 0 || tx1 <= tx0 || ty1 <= ty0) return NULL;
     const ktv_av1_mt_ctx *c = &g_av1_mt_ctxs[id];
-    if (!c->in_use) return NULL;
+    if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE)) return NULL;
     int32_t sh = (pl != 0) ? c->ss_hor : 0;
     int32_t sv = (pl != 0) ? c->ss_ver : 0;
     int64_t tx1s = 0, ty1s = 0, x1 = 0, y1 = 0, d_off = 0;
@@ -582,7 +583,7 @@ static uint16_t *av1_mt_tile_dst_u16(
     if (id < 0 || id >= KTV_AV1_MT_MAX_CTX || pl < 0 || pl > 2 || w <= 0 || h <= 0) return NULL;
     if (tx0 < 0 || ty0 < 0 || tx1 <= tx0 || ty1 <= ty0) return NULL;
     const ktv_av1_mt_ctx *c = &g_av1_mt_ctxs[id];
-    if (!c->in_use) return NULL;
+    if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE)) return NULL;
     int32_t sh = (pl != 0) ? c->ss_hor : 0;
     int32_t sv = (pl != 0) ? c->ss_ver : 0;
     int64_t tx1s = 0, ty1s = 0, x1 = 0, y1 = 0, d_off = 0;
@@ -3090,15 +3091,22 @@ static inline int64_t av1_iclip64_c(int64_t v, int64_t lo, int64_t hi) {
 static void av1_emu_edge_u8_raw(
     int64_t bw, int64_t bh, int64_t iw, int64_t ih, int64_t x, int64_t y,
     uint8_t *dst, int64_t dst_stride, const uint8_t *src, int64_t src_stride) {
+    int64_t x_hi = 0, y_hi = 0, rx_ext = 0, by_ext = 0;
+    int64_t left_ext = 0, right_ext = 0, top_ext = 0, bot_ext = 0, cw = 0, ch = 0;
     int64_t ry = av1_iclip64_c(y, 0, ih - 1);
     int64_t rx = av1_iclip64_c(x, 0, iw - 1);
-    int64_t left_ext = av1_iclip64_c(-x, 0, bw - 1);
-    int64_t right_ext = av1_iclip64_c(x + bw - iw, 0, bw - 1);
-    int64_t top_ext = av1_iclip64_c(-y, 0, bh - 1);
-    int64_t bot_ext = av1_iclip64_c(y + bh - ih, 0, bh - 1);
-    int64_t cw = bw - left_ext - right_ext;
-    int64_t ch = bh - top_ext - bot_ext;
-    if (cw <= 0 || ch <= 0 || rx + cw > iw || ry + ch > ih ||
+    int32_t fast_ok = (x != INT64_MIN && y != INT64_MIN &&
+        ktv_add_i64_ok(x, bw, &x_hi) && ktv_add_i64_ok(y, bh, &y_hi) &&
+        ktv_sub_i64_ok(x_hi, iw, &rx_ext) && ktv_sub_i64_ok(y_hi, ih, &by_ext));
+    if (fast_ok) {
+        left_ext = av1_iclip64_c(-x, 0, bw - 1);
+        right_ext = av1_iclip64_c(rx_ext, 0, bw - 1);
+        top_ext = av1_iclip64_c(-y, 0, bh - 1);
+        bot_ext = av1_iclip64_c(by_ext, 0, bh - 1);
+        cw = bw - left_ext - right_ext;
+        ch = bh - top_ext - bot_ext;
+    }
+    if (!fast_ok || cw <= 0 || ch <= 0 || cw > iw - rx || ch > ih - ry ||
         left_ext + cw + right_ext != bw || top_ext + ch + bot_ext != bh) {
         for (int64_t r = 0; r < bh; r++) {
             const uint8_t *sr = src + av1_clamp_coord_add(y, r, ih) * src_stride;
@@ -3124,15 +3132,22 @@ static void av1_emu_edge_u16_raw(
     int64_t bw, int64_t bh, int64_t iw, int64_t ih, int64_t x, int64_t y,
     uint16_t *dst, int64_t dst_stride, const uint16_t *src, int64_t src_stride,
     int32_t max_px, uint16_t mask, int32_t use_mask) {
+    int64_t x_hi = 0, y_hi = 0, rx_ext = 0, by_ext = 0;
+    int64_t left_ext = 0, right_ext = 0, top_ext = 0, bot_ext = 0, cw = 0, ch = 0;
     int64_t ry = av1_iclip64_c(y, 0, ih - 1);
     int64_t rx = av1_iclip64_c(x, 0, iw - 1);
-    int64_t left_ext = av1_iclip64_c(-x, 0, bw - 1);
-    int64_t right_ext = av1_iclip64_c(x + bw - iw, 0, bw - 1);
-    int64_t top_ext = av1_iclip64_c(-y, 0, bh - 1);
-    int64_t bot_ext = av1_iclip64_c(y + bh - ih, 0, bh - 1);
-    int64_t cw = bw - left_ext - right_ext;
-    int64_t ch = bh - top_ext - bot_ext;
-    if (cw <= 0 || ch <= 0 || rx + cw > iw || ry + ch > ih ||
+    int32_t fast_ok = (x != INT64_MIN && y != INT64_MIN &&
+        ktv_add_i64_ok(x, bw, &x_hi) && ktv_add_i64_ok(y, bh, &y_hi) &&
+        ktv_sub_i64_ok(x_hi, iw, &rx_ext) && ktv_sub_i64_ok(y_hi, ih, &by_ext));
+    if (fast_ok) {
+        left_ext = av1_iclip64_c(-x, 0, bw - 1);
+        right_ext = av1_iclip64_c(rx_ext, 0, bw - 1);
+        top_ext = av1_iclip64_c(-y, 0, bh - 1);
+        bot_ext = av1_iclip64_c(by_ext, 0, bh - 1);
+        cw = bw - left_ext - right_ext;
+        ch = bh - top_ext - bot_ext;
+    }
+    if (!fast_ok || cw <= 0 || ch <= 0 || cw > iw - rx || ch > ih - ry ||
         left_ext + cw + right_ext != bw || top_ext + ch + bot_ext != bh) {
         for (int64_t r = 0; r < bh; r++) {
             const uint16_t *sr = src + av1_clamp_coord_add(y, r, ih) * src_stride;
@@ -3209,7 +3224,7 @@ KTV_TARGET_AVX2 static void pack_u16_le_plane_avx2(
 
 void ktv_av1_pack_u16_le_plane(
     ktv_bytes_rw dst, int64_t dst_stride, ktv_u16_ro src, int64_t src_origin, int64_t src_stride, int64_t w, int64_t h) {
-    if (!dst.data || !src.data || w <= 0 || h <= 0 || (dst_stride & 1) != 0 || dst_stride < w * 2) return;
+    if (!dst.data || !src.data || w <= 0 || h <= 0 || dst_stride <= 0 || (dst_stride & 1) != 0 || (dst_stride >> 1) < w) return;
     if (!ktv_plane_bounds_ok(dst.len >> 1, 0, dst_stride >> 1, w, h) ||
         !ktv_plane_bounds_ok(src.len, src_origin, src_stride, w, h)) return;
     const uint16_t *s = src.data + src_origin;
@@ -3239,7 +3254,7 @@ static int32_t av1_mt_resolve_src_u8(
     if (id < 0 || id >= KTV_AV1_MT_MAX_CTX || ref_slot < 0 || pl < 0 || pl > 2) return 0;
     if (pw <= 0 || ph <= 0 || bw <= 0 || bh <= 0 || emu_stride <= 0) return 0;
     const ktv_av1_mt_ctx *c = &g_av1_mt_ctxs[id];
-    if (!c->in_use) return 0;
+    if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE)) return 0;
     const uint8_t *rbase = (pl == 0) ? c->pool_y : ((pl == 1) ? c->pool_u : c->pool_v);
     int64_t rlen = (pl == 0) ? c->pool_y_len : ((pl == 1) ? c->pool_u_len : c->pool_v_len);
     int64_t rcap = (pl == 0) ? c->y_slot_cap : c->uv_slot_cap;
@@ -3248,12 +3263,18 @@ static int32_t av1_mt_resolve_src_u8(
     if (!rbase || rcap <= 0 || !ktv_mul_i64_ok(ref_slot, rcap, &ro)) return 0;
     if (!ktv_plane_bounds_ok(rlen, ro, rstride, pw, ph)) return 0;
     const uint8_t *src = rbase + ro;
-    int64_t ew = bw + hmx * (pre + post);
-    int64_t eh = bh + hmy * (pre + post);
-    int64_t x0 = dx - hmx * pre;
-    int64_t y0 = dy - hmy * pre;
-    if (c->fm_active) av1_fm_wait_ref_y(c, ref_slot, pl, av1_iclip((int32_t)(y0 + eh), 0, (int32_t)ph));
-    if (x0 >= 0 && y0 >= 0 && ew <= pw - x0 && eh <= ph - y0) {
+    int64_t pp = 0, hp = 0, vp = 0, ew = 0, eh = 0, hx = 0, hy = 0, x0 = 0, y0 = 0, y_end = 0;
+    if (!ktv_add_i64_ok(pre, post, &pp) ||
+        !ktv_mul_i64_ok(hmx, pp, &hp) || !ktv_mul_i64_ok(hmy, pp, &vp) ||
+        !ktv_add_i64_ok(bw, hp, &ew) || !ktv_add_i64_ok(bh, vp, &eh) ||
+        !ktv_mul_i64_ok(hmx, pre, &hx) || !ktv_mul_i64_ok(hmy, pre, &hy) ||
+        !ktv_sub_i64_ok(dx, hx, &x0) || !ktv_sub_i64_ok(dy, hy, &y0) ||
+        !ktv_add_i64_ok(y0, eh, &y_end) || ew <= 0 || eh <= 0) return 0;
+    int64_t y_wait = (y_end < 0) ? 0 : ((y_end > ph) ? ph : y_end);
+    if (y_wait > INT32_MAX) y_wait = INT32_MAX;
+    if (c->fm_active) av1_fm_wait_ref_y(c, ref_slot, pl, (int32_t)y_wait);
+    if (x0 >= 0 && y0 >= 0 && ew <= pw - x0 && eh <= ph - y0 &&
+        dx >= 0 && dy >= 0 && dx < pw && dy < ph) {
         out_src->data = src;
         out_src->len = rlen - ro;
         *out_off = dy * rstride + dx;
@@ -3278,7 +3299,7 @@ static int32_t av1_mt_resolve_src_u16(
     if (id < 0 || id >= KTV_AV1_MT_MAX_CTX || ref_slot < 0 || pl < 0 || pl > 2 || bd < 1 || bd > 16) return 0;
     if (pw <= 0 || ph <= 0 || bw <= 0 || bh <= 0 || emu_stride <= 0) return 0;
     const ktv_av1_mt_ctx *c = &g_av1_mt_ctxs[id];
-    if (!c->in_use) return 0;
+    if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE)) return 0;
     const uint16_t *rbase = (pl == 0) ? c->pool_y16 : ((pl == 1) ? c->pool_u16 : c->pool_v16);
     int64_t rlen = (pl == 0) ? c->pool_y16_len : ((pl == 1) ? c->pool_u16_len : c->pool_v16_len);
     int64_t rcap = (pl == 0) ? c->y_slot_cap : c->uv_slot_cap;
@@ -3287,12 +3308,18 @@ static int32_t av1_mt_resolve_src_u16(
     if (!rbase || rcap <= 0 || !ktv_mul_i64_ok(ref_slot, rcap, &ro)) return 0;
     if (!ktv_plane_bounds_ok(rlen, ro, rstride, pw, ph)) return 0;
     const uint16_t *src = rbase + ro;
-    int64_t ew = bw + hmx * (pre + post);
-    int64_t eh = bh + hmy * (pre + post);
-    int64_t x0 = dx - hmx * pre;
-    int64_t y0 = dy - hmy * pre;
-    if (c->fm_active) av1_fm_wait_ref_y(c, ref_slot, pl, av1_iclip((int32_t)(y0 + eh), 0, (int32_t)ph));
-    if (x0 >= 0 && y0 >= 0 && ew <= pw - x0 && eh <= ph - y0) {
+    int64_t pp = 0, hp = 0, vp = 0, ew = 0, eh = 0, hx = 0, hy = 0, x0 = 0, y0 = 0, y_end = 0;
+    if (!ktv_add_i64_ok(pre, post, &pp) ||
+        !ktv_mul_i64_ok(hmx, pp, &hp) || !ktv_mul_i64_ok(hmy, pp, &vp) ||
+        !ktv_add_i64_ok(bw, hp, &ew) || !ktv_add_i64_ok(bh, vp, &eh) ||
+        !ktv_mul_i64_ok(hmx, pre, &hx) || !ktv_mul_i64_ok(hmy, pre, &hy) ||
+        !ktv_sub_i64_ok(dx, hx, &x0) || !ktv_sub_i64_ok(dy, hy, &y0) ||
+        !ktv_add_i64_ok(y0, eh, &y_end) || ew <= 0 || eh <= 0) return 0;
+    int64_t y_wait = (y_end < 0) ? 0 : ((y_end > ph) ? ph : y_end);
+    if (y_wait > INT32_MAX) y_wait = INT32_MAX;
+    if (c->fm_active) av1_fm_wait_ref_y(c, ref_slot, pl, (int32_t)y_wait);
+    if (x0 >= 0 && y0 >= 0 && ew <= pw - x0 && eh <= ph - y0 &&
+        dx >= 0 && dy >= 0 && dx < pw && dy < ph) {
         out_src->data = src;
         out_src->len = rlen - ro;
         *out_off = dy * rstride + dx;
@@ -9694,7 +9721,7 @@ void ktv_av1_mt_pf_setup(
         __atomic_store_n(&c->pf_bar_count[i], 0, __ATOMIC_RELAXED);
         __atomic_store_n(&c->pf_waiters[i], 0, __ATOMIC_RELAXED);
     }
-    if (!c->in_use || n_threads <= 0) {
+    if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE) || n_threads <= 0) {
         __atomic_thread_fence(__ATOMIC_RELEASE);
         return;
     }
@@ -9750,7 +9777,7 @@ void ktv_av1_mt_pf_setup(
 void ktv_av1_mt_pf_barrier_wait(int64_t id, int32_t phase) {
     if (id < 0 || id >= KTV_AV1_MT_MAX_CTX || phase < 0 || phase >= 7) return;
     ktv_av1_mt_ctx *c = &g_av1_mt_ctxs[id];
-    if (!c->in_use) return;
+    if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE)) return;
     if (phase == 6) {
         int32_t target = c->pf_n_threads;
         if (target <= 1) {
@@ -11373,6 +11400,16 @@ static void av1_fm_try_pf_advance(
                __atomic_load_n(&c->fm_sby_cols_done[avail + 1], __ATOMIC_ACQUIRE) >= c->fm_tile_cols) {
             avail++;
         }
+        if (__atomic_load_n(&c->fm_pf_done, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&c->fm_err, __ATOMIC_ACQUIRE)) {
+            if (__atomic_load_n(&c->fm_err, __ATOMIC_ACQUIRE) &&
+                !__atomic_load_n(&c->fm_pf_done, __ATOMIC_RELAXED)) {
+                __atomic_store_n(&c->fm_pf_done, 1, __ATOMIC_SEQ_CST);
+                av1_fm_wake_ctx(c);
+            }
+            __atomic_store_n(&c->fm_pf_busy, 0, __ATOMIC_SEQ_CST);
+            return;
+        }
         int32_t forced = __atomic_load_n(&c->fm_pf_force, __ATOMIC_ACQUIRE);
         int32_t all_done = forced ? 1 : 0;
         if (!all_done && avail < 0) {
@@ -11523,7 +11560,7 @@ void ktv_av1_fm_init_job(
     int32_t has_lf, int32_t has_cdef, int32_t has_lr) {
     if (id < 0 || id >= KTV_AV1_MT_MAX_CTX || frame_h <= 0 || n_tiles <= 0 || tile_cols <= 0 || sbh <= 0 || sbh > 64) return;
     ktv_av1_mt_ctx *c = &g_av1_mt_ctxs[id];
-    if (!c->in_use) return;
+    if (!__atomic_load_n(&c->in_use, __ATOMIC_ACQUIRE)) return;
     c->fm_active = 1;
     c->fm_frame_h = frame_h;
     c->fm_primary_ctx = primary_ref_ctx;
@@ -11773,8 +11810,14 @@ void ktv_av1_fm_tile_done(
         if (!__atomic_load_n(&c->fm_err, __ATOMIC_ACQUIRE)) {
             av1_fm_try_pf_advance(c, 1, tmp, tmp16, hor, sumsq, sum, d0, d1);
         } else {
+            while (__atomic_exchange_n(&c->fm_pf_busy, 1, __ATOMIC_SEQ_CST) != 0) {
+#if defined(_WIN32)
+                YieldProcessor();
+#endif
+            }
             __atomic_store_n(&c->fm_pf_done, 1, __ATOMIC_SEQ_CST);
             av1_fm_wake_ctx(c);
+            __atomic_store_n(&c->fm_pf_busy, 0, __ATOMIC_SEQ_CST);
         }
     }
 }
