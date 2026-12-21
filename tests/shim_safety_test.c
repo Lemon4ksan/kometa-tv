@@ -274,6 +274,83 @@ void ktv_h264_deblock_mb_inter(
     int32_t idx_y, int32_t alpha_y, int32_t beta_y,
     int32_t idx_u, int32_t alpha_u, int32_t beta_u,
     int32_t idx_v, int32_t alpha_v, int32_t beta_v);
+void ktv_h264_mc_yuv_bipred_w(
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v,
+    int64_t y_off, int64_t y_str, int64_t c_off, int64_t c_str,
+    ktv_bytes_ro ref0_y, ktv_bytes_ro ref0_u, ktv_bytes_ro ref0_v,
+    ktv_bytes_ro ref1_y, ktv_bytes_ro ref1_u, ktv_bytes_ro ref1_v,
+    int64_t ref_w, int64_t ref_h, int64_t ref_y_str, int64_t ref_c_str,
+    int64_t gx4, int64_t gy4, int32_t mv0_x, int32_t mv0_y,
+    int32_t mv1_x, int32_t mv1_y, int64_t w, int64_t h,
+    int32_t log_wd, int32_t w0, int32_t o0, int32_t w1, int32_t o1);
+void ktv_h264_mc_yuv_batch_w(
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v, int64_t y_str, int64_t c_str,
+    ktv_bytes_ro pool_y, ktv_bytes_ro pool_u, ktv_bytes_ro pool_v,
+    int64_t num_slots, int64_t y_plane_bytes, int64_t c_plane_bytes,
+    int64_t ref_w, int64_t ref_h, int64_t ref_y_str, int64_t ref_c_str,
+    ktv_i32_ro parts, int64_t n_parts, int32_t log_wd, ktv_i32_ro weights);
+int32_t ktv_h264_mt_bind_bufs(
+    int64_t id, ktv_bytes_rw mt_y, ktv_bytes_rw mt_u, ktv_bytes_rw mt_v, ktv_i32_rw mt_col_i32,
+    int64_t num_bufs, int64_t y_bytes, int64_t c_bytes, int64_t n4,
+    int64_t y_str, int64_t c_str, int64_t mb_h);
+int32_t ktv_h264_mt_reset_buf(int64_t id, int32_t buf_id, int32_t gen);
+void ktv_h264_mt_abort_buf(int64_t id, int32_t buf_id, int32_t gen);
+int32_t ktv_h264_mt_commit_rows(
+    int64_t id, int32_t buf_id, int32_t gen,
+    ktv_bytes_ro src_y, ktv_bytes_ro src_u, ktv_bytes_ro src_v,
+    int32_t y_from, int32_t y_to, int32_t ready_px);
+int32_t ktv_h264_mt_wait_rows(int64_t id, int32_t buf_id, int32_t gen, int32_t need_px);
+int32_t ktv_h264_mt_pull_rows(
+    int64_t id, int32_t buf_id, int32_t gen, int32_t from_px, int32_t need_px,
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v);
+int32_t ktv_h264_mt_commit_col_rows(
+    int64_t id, int32_t buf_id, int32_t gen, ktv_i32_ro src_col_i32,
+    int32_t mby_from, int32_t mby_to, int32_t ready_mby);
+int32_t ktv_h264_mt_pull_col_rows(
+    int64_t id, int32_t buf_id, int32_t gen, int32_t from_mby, int32_t need_mby, ktv_i32_rw dst_col_i32);
+int32_t ktv_h264_mt_pull_col_zero_rows(
+    int64_t id, int32_t buf_id, int32_t gen, int32_t from_mby, int32_t need_mby,
+    ktv_bytes_rw dst_zero, int64_t mb_w);
+int32_t ktv_h264_mt_poll_job(int64_t id, int32_t job_idx);
+void ktv_h264_mt_mc_yuv(
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v,
+    int64_t y_off, int64_t y_str, int64_t c_off, int64_t c_str,
+    int64_t mt_ctx_id, int64_t slot, int32_t ref_buf, int32_t ref_gen,
+    ktv_bytes_ro pool_y, ktv_bytes_ro pool_u, ktv_bytes_ro pool_v,
+    int64_t num_slots, int64_t y_bytes, int64_t c_bytes,
+    int64_t ref_w, int64_t ref_h, int64_t ref_y_str, int64_t ref_c_str,
+    int64_t gx4, int64_t gy4, int32_t mv_x, int32_t mv_y, int64_t w, int64_t h);
+void ktv_h264_mt_mc_yuv_bipred(
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v,
+    int64_t y_off, int64_t y_str, int64_t c_off, int64_t c_str,
+    int64_t mt_ctx_id, int64_t s0, int32_t rb0, int32_t rg0, int64_t s1, int32_t rb1, int32_t rg1,
+    ktv_bytes_ro pool_y, ktv_bytes_ro pool_u, ktv_bytes_ro pool_v,
+    int64_t num_slots, int64_t y_bytes, int64_t c_bytes,
+    int64_t ref_w, int64_t ref_h, int64_t ref_y_str, int64_t ref_c_str,
+    int64_t gx4, int64_t gy4, int32_t mv0_x, int32_t mv0_y, int32_t mv1_x, int32_t mv1_y, int64_t w, int64_t h);
+void ktv_h264_mt_mc_yuv_bipred_w(
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v,
+    int64_t y_off, int64_t y_str, int64_t c_off, int64_t c_str,
+    int64_t mt_ctx_id, int64_t s0, int32_t rb0, int32_t rg0, int64_t s1, int32_t rb1, int32_t rg1,
+    ktv_bytes_ro pool_y, ktv_bytes_ro pool_u, ktv_bytes_ro pool_v,
+    int64_t num_slots, int64_t y_bytes, int64_t c_bytes,
+    int64_t ref_w, int64_t ref_h, int64_t ref_y_str, int64_t ref_c_str,
+    int64_t gx4, int64_t gy4, int32_t mv0_x, int32_t mv0_y, int32_t mv1_x, int32_t mv1_y, int64_t w, int64_t h,
+    int32_t log_wd, int32_t w0, int32_t o0, int32_t w1, int32_t o1);
+void ktv_h264_mt_mc_yuv_batch(
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v, int64_t y_str, int64_t c_str,
+    int64_t mt_ctx_id, ktv_i32_ro ref_bufs, ktv_i32_ro ref_gens,
+    ktv_bytes_ro pool_y, ktv_bytes_ro pool_u, ktv_bytes_ro pool_v,
+    int64_t num_slots, int64_t y_bytes, int64_t c_bytes,
+    int64_t ref_w, int64_t ref_h, int64_t ref_y_str, int64_t ref_c_str,
+    ktv_i32_ro parts, int64_t n_parts);
+void ktv_h264_mt_mc_yuv_batch_w(
+    ktv_bytes_rw dst_y, ktv_bytes_rw dst_u, ktv_bytes_rw dst_v, int64_t y_str, int64_t c_str,
+    int64_t mt_ctx_id, ktv_i32_ro ref_bufs, ktv_i32_ro ref_gens,
+    ktv_bytes_ro pool_y, ktv_bytes_ro pool_u, ktv_bytes_ro pool_v,
+    int64_t num_slots, int64_t y_bytes, int64_t c_bytes,
+    int64_t ref_w, int64_t ref_h, int64_t ref_y_str, int64_t ref_c_str,
+    ktv_i32_ro parts, int64_t n_parts, int32_t log_wd, ktv_i32_ro weights);
 
 int64_t ktv_av1_mt_alloc_ctx(void);
 void ktv_av1_mt_free_ctx(int64_t id);
@@ -1197,6 +1274,162 @@ static void test_h264_kernels(void) {
     assert(ktv_h264_mt_wait_job(-1, 0) == 0);
     assert(ktv_h264_mt_wait_job(hctx, 0) == 0);
     assert(ktv_h264_mt_wait_job(hctx, 99) == 0);
+
+    // Weighted bipred/batch MC + wavefront MT row/col/MC APIs (valid + adversarial)
+    {
+        int32_t wts[3] = {
+            (1 << 0) | (1 << 8) | (1 << 16) | (1 << 24),
+            (1 << 0) | (2 << 8),
+            (1 << 0) | (0 << 8),
+        };
+        ktv_i32_ro wts_ro = {wts, 3};
+        ktv_i32_ro parts_ro = {batch_parts, 15};
+        ktv_h264_mc_yuv_bipred_w(
+            drw, urw, vrw, 0, 64, 0, 32, py_ro, pu_ro, pv_ro, py_ro, pu_ro, pv_ro,
+            32, 32, 64, 32, 0, 0, 2, -1, -1, 2, 16, 16, 1, 1, 0, 1, 0);
+        ktv_h264_mc_yuv_batch_w(
+            drw, urw, vrw, 64, 32, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32,
+            32, 32, 64, 32, parts_ro, 3, 1, wts_ro);
+        // Adversarial weighted non-MT calls
+        ktv_h264_mc_yuv_bipred_w(
+            n_rw, urw, vrw, 0, 64, 0, 32, py_ro, pu_ro, pv_ro, py_ro, pu_ro, pv_ro,
+            32, 32, 64, 32, 0, 0, 0, 0, 0, 0, 16, 16, 1, 1, 0, 1, 0);
+        ktv_h264_mc_yuv_bipred_w(
+            drw, urw, vrw, 0, 64, 0, 32, py_ro, pu_ro, pv_ro, py_ro, pu_ro, pv_ro,
+            32, 32, 64, 32, 0, 0, 0, 0, 0, 0, 16, 16, 8, 1, 0, 1, 0);
+        ktv_h264_mc_yuv_bipred_w(
+            drw, urw, vrw, 0, 64, 0, 32, py_ro, pu_ro, pv_ro, py_ro, pu_ro, pv_ro,
+            32, 32, 64, 32, 0, 0, 0, 0, 0, 0, 2, 16, 1, 1, 0, 1, 0);
+        ktv_h264_mc_yuv_batch_w(
+            drw, urw, vrw, 64, 32, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32,
+            32, 32, 64, 32, parts_ro, 3, 1, (ktv_i32_ro){NULL, 3});
+        ktv_h264_mc_yuv_batch_w(
+            drw, urw, vrw, 64, 32, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32,
+            32, 32, 64, 32, parts_ro, 3, 1, (ktv_i32_ro){wts, 2});
+        ktv_h264_mc_yuv_batch_w(
+            drw, urw, vrw, 64, 32, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32,
+            32, 32, 64, 32, parts_ro, 3, 8, wts_ro);
+        ktv_h264_mc_yuv_batch(
+            drw, urw, vrw, 64, 32, py_ro, pu_ro, pv_ro, INT64_MAX, 64 * 64, 32 * 32,
+            32, 32, 64, 32, parts_ro, 1);
+
+        // Wavefront MT context (2 buffers, 2x2 MBs = 32x32 luma, 16x16 chroma, n4=64)
+        enum { WF_BUFS = 2, WF_MBW = 2, WF_MBH = 2, WF_YSTR = 64, WF_CSTR = 32 };
+        enum { WF_YB = 32 * WF_YSTR, WF_CB = 16 * WF_CSTR, WF_N4 = WF_MBW * WF_MBH * 16 };
+        static uint8_t wf_y[WF_BUFS * WF_YB], wf_u[WF_BUFS * WF_CB], wf_v[WF_BUFS * WF_CB];
+        static int32_t wf_col[WF_BUFS * WF_N4 * 4];
+        memset(wf_y, 0, sizeof(wf_y));
+        memset(wf_u, 0, sizeof(wf_u));
+        memset(wf_v, 0, sizeof(wf_v));
+        memset(wf_col, 0, sizeof(wf_col));
+        uint8_t sy[WF_YB], su[WF_CB], sv[WF_CB];
+        uint8_t dy[WF_YB], du[WF_CB], dv[WF_CB];
+        int32_t sc[WF_N4 * 4], dc[WF_N4 * 4];
+        uint8_t cz[WF_MBW * WF_MBH];
+        memset(sy, 77, sizeof(sy));
+        memset(su, 88, sizeof(su));
+        memset(sv, 99, sizeof(sv));
+        memset(dy, 0, sizeof(dy));
+        memset(du, 0, sizeof(du));
+        memset(dv, 0, sizeof(dv));
+        memset(sc, 0, sizeof(sc));
+        memset(dc, 0, sizeof(dc));
+        memset(cz, 0, sizeof(cz));
+        // MB(0,0) top-left corner (block 0) has ref_idx=0 and mv=(0,0) -> bit 0 set.
+        // MB(0,0) top-right corner (block 3 in row 0, i32 off 12) has ref_idx=1 -> bit 1 clear.
+        sc[0] = 0; sc[3] = 0;
+        sc[3 * 4 + 3] = 1;
+
+        int64_t wctx = ktv_h264_mt_alloc_ctx();
+        assert(wctx >= 0);
+        ktv_bytes_rw wfy_rw = {wf_y, sizeof(wf_y)}, wfu_rw = {wf_u, sizeof(wf_u)}, wfv_rw = {wf_v, sizeof(wf_v)};
+        ktv_i32_rw wfc_rw = {wf_col, WF_BUFS * WF_N4 * 4};
+        assert(ktv_h264_mt_bind_bufs(-1, wfy_rw, wfu_rw, wfv_rw, wfc_rw, WF_BUFS, WF_YB, WF_CB, WF_N4, WF_YSTR, WF_CSTR, WF_MBH) == 0);
+        assert(ktv_h264_mt_bind_bufs(wctx, wfy_rw, wfu_rw, wfv_rw, wfc_rw, 0, WF_YB, WF_CB, WF_N4, WF_YSTR, WF_CSTR, WF_MBH) == 0);
+        assert(ktv_h264_mt_bind_bufs(wctx, wfy_rw, wfu_rw, wfv_rw, wfc_rw, 33, WF_YB, WF_CB, WF_N4, WF_YSTR, WF_CSTR, WF_MBH) == 0);
+        assert(ktv_h264_mt_bind_bufs(wctx, wfy_rw, wfu_rw, wfv_rw, wfc_rw, WF_BUFS, WF_YB, WF_CB, WF_N4 + 1, WF_YSTR, WF_CSTR, WF_MBH) == 0);
+        assert(ktv_h264_mt_bind_bufs(wctx, wfy_rw, wfu_rw, wfv_rw, wfc_rw, WF_BUFS, INT64_MAX, WF_CB, WF_N4, WF_YSTR, WF_CSTR, WF_MBH) == 0);
+        assert(ktv_h264_mt_bind_bufs(wctx, (ktv_bytes_rw){wf_y, 8}, wfu_rw, wfv_rw, wfc_rw, WF_BUFS, WF_YB, WF_CB, WF_N4, WF_YSTR, WF_CSTR, WF_MBH) == 0);
+        assert(ktv_h264_mt_bind_bufs(wctx, wfy_rw, wfu_rw, wfv_rw, (ktv_i32_rw){wf_col, 4}, WF_BUFS, WF_YB, WF_CB, WF_N4, WF_YSTR, WF_CSTR, WF_MBH) == 0);
+        assert(ktv_h264_mt_bind_bufs(wctx, wfy_rw, wfu_rw, wfv_rw, wfc_rw, WF_BUFS, WF_YB, WF_CB, WF_N4, WF_YSTR, WF_CSTR, WF_MBH) == 1);
+
+        // reset / abort / poll_job
+        assert(ktv_h264_mt_reset_buf(wctx, 0, 0) == 0);
+        assert(ktv_h264_mt_reset_buf(wctx, -1, 1) == 0);
+        assert(ktv_h264_mt_reset_buf(wctx, WF_BUFS, 1) == 0);
+        assert(ktv_h264_mt_reset_buf(wctx, 0, 1) == 1);
+        ktv_h264_mt_abort_buf(wctx, 0, 99); // wrong gen ignored
+        ktv_h264_mt_abort_buf(wctx, 0, 1);
+        assert(ktv_h264_mt_wait_rows(wctx, 0, 1, 16) == -1);
+        assert(ktv_h264_mt_reset_buf(wctx, 0, 2) == 1);
+        assert(ktv_h264_mt_poll_job(-1, 0) == 0);
+        assert(ktv_h264_mt_poll_job(wctx, 99) == 0);
+        ktv_h264_mt_begin_job(wctx, 0);
+        assert(ktv_h264_mt_poll_job(wctx, 0) == 1);
+        ktv_h264_mt_finish_job(wctx, 0, 1);
+        assert(ktv_h264_mt_poll_job(wctx, 0) == 2);
+        assert(ktv_h264_mt_wait_job(wctx, 0) == 1);
+        assert(ktv_h264_mt_poll_job(wctx, 0) == 0);
+
+        // commit_rows / wait_rows / pull_rows (valid + adversarial + disjointness)
+        assert(ktv_h264_mt_commit_rows(wctx, 0, 1, (ktv_bytes_ro){sy, sizeof(sy)}, (ktv_bytes_ro){su, sizeof(su)}, (ktv_bytes_ro){sv, sizeof(sv)}, 0, 32, 32) == 0);
+        assert(ktv_h264_mt_commit_rows(wctx, 0, 2, (ktv_bytes_ro){sy, sizeof(sy)}, (ktv_bytes_ro){su, sizeof(su)}, (ktv_bytes_ro){sv, sizeof(sv)}, 1, 16, 16) == 0);
+        assert(ktv_h264_mt_commit_rows(wctx, 0, 2, (ktv_bytes_ro){sy, sizeof(sy)}, (ktv_bytes_ro){su, sizeof(su)}, (ktv_bytes_ro){sv, sizeof(sv)}, 0, 34, 32) == 0);
+        assert(ktv_h264_mt_commit_rows(wctx, 0, 2, (ktv_bytes_ro){sy, 8}, (ktv_bytes_ro){su, sizeof(su)}, (ktv_bytes_ro){sv, sizeof(sv)}, 0, 16, 16) == 0);
+        assert(ktv_h264_mt_commit_rows(wctx, 0, 2, (ktv_bytes_ro){wf_y, sizeof(wf_y)}, (ktv_bytes_ro){su, sizeof(su)}, (ktv_bytes_ro){sv, sizeof(sv)}, 0, 16, 16) == 0); // overlap
+        assert(ktv_h264_mt_commit_rows(wctx, 0, 2, (ktv_bytes_ro){sy, sizeof(sy)}, (ktv_bytes_ro){su, sizeof(su)}, (ktv_bytes_ro){sv, sizeof(sv)}, 0, 32, 32) == 1);
+        assert(ktv_h264_mt_wait_rows(wctx, 0, 1, 16) == -1);
+        assert(ktv_h264_mt_wait_rows(-1, 0, 2, 16) == -1);
+        assert(ktv_h264_mt_wait_rows(wctx, 0, 2, 32) == 32);
+        assert(ktv_h264_mt_pull_rows(wctx, 0, 2, 1, 16, (ktv_bytes_rw){dy, sizeof(dy)}, (ktv_bytes_rw){du, sizeof(du)}, (ktv_bytes_rw){dv, sizeof(dv)}) == -1);
+        assert(ktv_h264_mt_pull_rows(wctx, 0, 2, 16, 8, (ktv_bytes_rw){dy, sizeof(dy)}, (ktv_bytes_rw){du, sizeof(du)}, (ktv_bytes_rw){dv, sizeof(dv)}) == -1);
+        assert(ktv_h264_mt_pull_rows(wctx, 0, 2, 0, 16, (ktv_bytes_rw){dy, 8}, (ktv_bytes_rw){du, sizeof(du)}, (ktv_bytes_rw){dv, sizeof(dv)}) == -1);
+        assert(ktv_h264_mt_pull_rows(wctx, 0, 2, 0, 16, (ktv_bytes_rw){wf_y, sizeof(wf_y)}, (ktv_bytes_rw){du, sizeof(du)}, (ktv_bytes_rw){dv, sizeof(dv)}) == -1); // overlap
+        assert(ktv_h264_mt_pull_rows(wctx, 0, 2, 0, 32, (ktv_bytes_rw){dy, sizeof(dy)}, (ktv_bytes_rw){du, sizeof(du)}, (ktv_bytes_rw){dv, sizeof(dv)}) == 32);
+        assert(dy[0] == 77 && du[0] == 88 && dv[0] == 99);
+
+        // commit_col_rows / pull_col_rows / pull_col_zero_rows
+        assert(ktv_h264_mt_commit_col_rows(wctx, 0, 1, (ktv_i32_ro){sc, WF_N4 * 4}, 0, WF_MBH, WF_MBH) == 0);
+        assert(ktv_h264_mt_commit_col_rows(wctx, 0, 2, (ktv_i32_ro){sc, WF_N4 * 4}, 0, WF_MBH + 1, WF_MBH) == 0);
+        assert(ktv_h264_mt_commit_col_rows(wctx, 0, 2, (ktv_i32_ro){sc, 4}, 0, WF_MBH, WF_MBH) == 0);
+        assert(ktv_h264_mt_commit_col_rows(wctx, 0, 2, (ktv_i32_ro){sc, WF_N4 * 4}, 0, WF_MBH, WF_MBH) == 1);
+        assert(ktv_h264_mt_pull_col_rows(wctx, 0, 2, 0, WF_MBH, (ktv_i32_rw){dc, 4}) == -1);
+        assert(ktv_h264_mt_pull_col_rows(wctx, 0, 1, 0, WF_MBH, (ktv_i32_rw){dc, WF_N4 * 4}) == -1);
+        assert(ktv_h264_mt_pull_col_rows(wctx, 0, 2, 0, WF_MBH, (ktv_i32_rw){dc, WF_N4 * 4}) == WF_MBH);
+        assert(dc[3 * 4 + 3] == 1);
+        assert(ktv_h264_mt_pull_col_zero_rows(wctx, 0, 2, 0, WF_MBH, (ktv_bytes_rw){cz, sizeof(cz)}, 0) == -1);
+        assert(ktv_h264_mt_pull_col_zero_rows(wctx, 0, 2, 0, WF_MBH, (ktv_bytes_rw){cz, sizeof(cz)}, WF_MBW + 1) == -1);
+        assert(ktv_h264_mt_pull_col_zero_rows(wctx, 0, 2, 0, WF_MBH, (ktv_bytes_rw){cz, 1}, WF_MBW) == -1);
+        assert(ktv_h264_mt_pull_col_zero_rows(wctx, 0, 2, 0, WF_MBH, (ktv_bytes_rw){cz, sizeof(cz)}, WF_MBW) == WF_MBH);
+        assert((cz[0] & 0x03) == 0x01);
+
+        // MT MC wrappers (buffer-backed, pool fallback, and adversarial bounds)
+        int32_t ref_bufs_ok[2] = {0, -1};
+        int32_t ref_gens_ok[2] = {2, 0};
+        int32_t ref_bufs_bad[2] = {99, 0};
+        int32_t ref_gens_bad[2] = {1, 0};
+        ktv_h264_mt_mc_yuv(drw, urw, vrw, 0, 64, 0, 32, wctx, 0, 0, 2, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, 0, 0, 2, -1, 16, 16);
+        ktv_h264_mt_mc_yuv(drw, urw, vrw, 0, 64, 0, 32, wctx, 0, -1, 0, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, 64, 32, 0, 0, 0, 0, 16, 16);
+        ktv_h264_mt_mc_yuv_bipred(drw, urw, vrw, 0, 64, 0, 32, wctx, 0, 0, 2, 1, -1, 0, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, 0, 0, 1, 0, 0, 1, 16, 16);
+        ktv_h264_mt_mc_yuv_bipred_w(drw, urw, vrw, 0, 64, 0, 32, wctx, 0, 0, 2, 1, -1, 0, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, 0, 0, 1, 0, 0, 1, 16, 16, 1, 1, 0, 1, 0);
+        ktv_h264_mt_mc_yuv_batch(drw, urw, vrw, 64, 32, wctx, (ktv_i32_ro){ref_bufs_ok, 2}, (ktv_i32_ro){ref_gens_ok, 2}, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, parts_ro, 3);
+        ktv_h264_mt_mc_yuv_batch_w(drw, urw, vrw, 64, 32, wctx, (ktv_i32_ro){ref_bufs_ok, 2}, (ktv_i32_ro){ref_gens_ok, 2}, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, parts_ro, 3, 1, wts_ro);
+
+        // Adversarial MT MC calls
+        ktv_h264_mt_mc_yuv(drw, urw, vrw, 0, 64, 0, 32, wctx, 0, 99, 2, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, 0, 0, 0, 0, 16, 16);
+        ktv_h264_mt_mc_yuv(drw, urw, vrw, 0, 64, 0, 32, wctx, 0, 0, 1, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, 0, 0, 0, 0, 16, 16);
+        ktv_h264_mt_mc_yuv(drw, urw, vrw, 0, 64, 0, 32, wctx, 0, 0, 2, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 0, 32, WF_YSTR, WF_CSTR, 0, 0, 0, 0, 16, 16);
+        ktv_h264_mt_mc_yuv(drw, urw, vrw, 0, 64, 0, 32, wctx, 0, 0, 2, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, 0, 0, 0, 0, 2, 16);
+        ktv_h264_mt_mc_yuv_bipred(drw, urw, vrw, 0, 64, 0, 32, wctx, 0, 0, 2, 1, 99, 2, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, 0, 0, 0, 0, 0, 0, 16, 16);
+        ktv_h264_mt_mc_yuv_bipred_w(drw, urw, vrw, 0, 64, 0, 32, wctx, 0, 0, 2, 1, -1, 0, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, 0, 0, 0, 0, 0, 0, 16, 16, 8, 1, 0, 1, 0);
+        ktv_h264_mt_mc_yuv_batch(drw, urw, vrw, 64, 32, wctx, (ktv_i32_ro){ref_bufs_bad, 2}, (ktv_i32_ro){ref_gens_bad, 2}, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, parts_ro, 3);
+        ktv_h264_mt_mc_yuv_batch_w(drw, urw, vrw, 64, 32, wctx, (ktv_i32_ro){ref_bufs_ok, 2}, (ktv_i32_ro){ref_gens_ok, 2}, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, parts_ro, 3, 1, (ktv_i32_ro){wts, 1});
+        ktv_h264_mt_mc_yuv_batch_w(drw, urw, vrw, 64, 32, wctx, (ktv_i32_ro){ref_bufs_ok, 2}, (ktv_i32_ro){ref_gens_ok, 2}, py_ro, pu_ro, pv_ro, 2, 64 * 64, 32 * 32, 32, 32, WF_YSTR, WF_CSTR, parts_ro, 3, 9, wts_ro);
+
+        ktv_h264_mt_free_ctx(wctx);
+        assert(ktv_h264_mt_reset_buf(wctx, 0, 3) == 0);
+        assert(ktv_h264_mt_wait_rows(wctx, 0, 2, 16) == -1);
+    }
 }
 
 static void test_av1_kernels(void) {

@@ -4536,6 +4536,7 @@ static inline int32_t h264_mt_wait_col_rows_impl(
         if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return -1;
         if (cur_r < need_mby) return -1;
     }
+    if (__atomic_load_n(&c->buf_gen[buf_id], __ATOMIC_ACQUIRE) != gen) return -1;
     int64_t avail = cur_r > c->mt_mb_h ? c->mt_mb_h : cur_r;
     return avail < need_mby ? -1 : (int32_t)avail;
 }
