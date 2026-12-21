@@ -5,50 +5,453 @@
 // and spatial/entropy neighbor queries.
 namespace kometa_video;
 
+extern fn ktv_h264_mt_abort_buf(
+    id:     i64,
+    buf_id: i32,
+    gen:    i32,
+) = "ktv_h264_mt_abort_buf";
+
+extern fn ktv_h264_mt_commit_rows(
+    id:       i64,
+    buf_id:   i32,
+    gen:      i32,
+    src_y:    const u8[:],
+    src_u:    const u8[:],
+    src_v:    const u8[:],
+    y_from:   i32,
+    y_to:     i32,
+    ready_px: i32,
+) -> i32 = "ktv_h264_mt_commit_rows";
+
+extern fn ktv_h264_mt_wait_rows(
+    id:      i64,
+    buf_id:  i32,
+    gen:     i32,
+    need_px: i32,
+) -> i32 = "ktv_h264_mt_wait_rows";
+
+extern fn ktv_h264_mt_pull_rows(
+    id:      i64,
+    buf_id:  i32,
+    gen:     i32,
+    from_px: i32,
+    need_px: i32,
+    dst_y:   u8[:],
+    dst_u:   u8[:],
+    dst_v:   u8[:],
+) -> i32 = "ktv_h264_mt_pull_rows";
+
+extern fn ktv_h264_mt_commit_col_rows(
+    id:          i64,
+    buf_id:      i32,
+    gen:         i32,
+    src_col_i32: const i32[:],
+    mby_from:    i32,
+    mby_to:      i32,
+    ready_mby:   i32,
+) -> i32 = "ktv_h264_mt_commit_col_rows";
+
+extern fn ktv_h264_mt_pull_col_rows(
+    id:          i64,
+    buf_id:      i32,
+    gen:         i32,
+    from_mby:    i32,
+    need_mby:    i32,
+    dst_col_i32: i32[:],
+) -> i32 = "ktv_h264_mt_pull_col_rows";
+
+extern fn ktv_h264_mt_pull_col_zero_rows(
+    id:       i64,
+    buf_id:   i32,
+    gen:      i32,
+    from_mby: i32,
+    need_mby: i32,
+    dst_zero: u8[:],
+    mb_w:     i64,
+) -> i32 = "ktv_h264_mt_pull_col_zero_rows";
+
+extern fn ktv_h264_mt_mc_yuv(
+    dst_y:     u8[:],
+    dst_u:     u8[:],
+    dst_v:     u8[:],
+    y_off:     i64,
+    y_str:     i64,
+    c_off:     i64,
+    c_str:     i64,
+    mt_ctx_id: i64,
+    slot:      i64,
+    ref_buf:   i32,
+    ref_gen:   i32,
+    pool_y:    const u8[:],
+    pool_u:    const u8[:],
+    pool_v:    const u8[:],
+    num_slots: i64,
+    y_bytes:   i64,
+    c_bytes:   i64,
+    ref_w:     i64,
+    ref_h:     i64,
+    ref_y_str: i64,
+    ref_c_str: i64,
+    gx4:       i64,
+    gy4:       i64,
+    mv_x:      i32,
+    mv_y:      i32,
+    w:         i64,
+    h:         i64,
+) = "ktv_h264_mt_mc_yuv";
+
+extern fn ktv_h264_mt_mc_yuv_bipred(
+    dst_y:     u8[:],
+    dst_u:     u8[:],
+    dst_v:     u8[:],
+    y_off:     i64,
+    y_str:     i64,
+    c_off:     i64,
+    c_str:     i64,
+    mt_ctx_id: i64,
+    s0:        i64,
+    rb0:       i32,
+    rg0:       i32,
+    s1:        i64,
+    rb1:       i32,
+    rg1:       i32,
+    pool_y:    const u8[:],
+    pool_u:    const u8[:],
+    pool_v:    const u8[:],
+    num_slots: i64,
+    y_bytes:   i64,
+    c_bytes:   i64,
+    ref_w:     i64,
+    ref_h:     i64,
+    ref_y_str: i64,
+    ref_c_str: i64,
+    gx4:       i64,
+    gy4:       i64,
+    mv0_x:     i32,
+    mv0_y:     i32,
+    mv1_x:     i32,
+    mv1_y:     i32,
+    w:         i64,
+    h:         i64,
+) = "ktv_h264_mt_mc_yuv_bipred";
+
+extern fn ktv_h264_mt_mc_yuv_batch(
+    dst_y:     u8[:],
+    dst_u:     u8[:],
+    dst_v:     u8[:],
+    y_str:     i64,
+    c_str:     i64,
+    mt_ctx_id: i64,
+    ref_bufs:  const i32[:],
+    ref_gens:  const i32[:],
+    pool_y:    const u8[:],
+    pool_u:    const u8[:],
+    pool_v:    const u8[:],
+    num_slots: i64,
+    y_bytes:   i64,
+    c_bytes:   i64,
+    ref_w:     i64,
+    ref_h:     i64,
+    ref_y_str: i64,
+    ref_c_str: i64,
+    parts:     const i32[:],
+    n_parts:   i64,
+) = "ktv_h264_mt_mc_yuv_batch";
+
+const H264_EMPTY_MV_ARR: H264Mv[1] = [H264Mv {}];
+
 root struct H264FrameCtx {
-    mb_w:             i64                    = 0,
-    mb_h:             i64                    = 0,
-    y_stride:         i64                    = 0,
-    c_stride:         i64                    = 0,
-    y:                u8[>..]                = [],
-    u:                u8[>..]                = [],
-    v:                u8[>..]                = [],
-    mb_slice_id:      i32[>..]               = [],
-    mb_is_intra:      bool[>..]              = [],
-    mb_deblock:       H264MbDeblockInfo[>..] = [],
-    i4_modes:         u8[>..]                = [],
-    nz_y:             u8[>..]                = [],
-    nz_cb:            u8[>..]                = [],
-    nz_cr:            u8[>..]                = [],
-    mv_grid:          H264Mv[>..]            = [],
-    cabac_mb_w:       i64                    = 0,
-    cabac_mb_h:       i64                    = 0,
-    cabac_prepared:   bool                   = false,
-    cabac_l1_ready:   bool                   = false,
-    mb_skip:          bool[>..]              = [],
-    mb_is_i4x4:       bool[>..]              = [],
-    mb_is_i16:        bool[>..]              = [],
-    mb_is_ipcm:       bool[>..]              = [],
-    mb_is_b_dir:      bool[>..]              = [],
-    mb_t8x8:          bool[>..]              = [],
-    chroma_mode:      u8[>..]                = [],
-    cbp_luma:         u8[>..]                = [],
-    cbp_chroma:       u8[>..]                = [],
-    cbf_luma_dc:      u8[>..]                = [],
-    cbf_y:            u16[>..]               = [],
-    cbf_cb_dc:        u8[>..]                = [],
-    cbf_cr_dc:        u8[>..]                = [],
-    cbf_cb_ac:        u8[>..]                = [],
-    cbf_cr_ac:        u8[>..]                = [],
-    cabac_mv_l0:      u64[>..]               = [],
-    cabac_mv_l1:      u64[>..]               = [],
-    prev_qp_delta_nz: bool                   = false,
-    b_p0y:            u8[256]                = [0; 256],
-    b_p0u:            u8[64]                 = [0; 64],
-    b_p0v:            u8[64]                 = [0; 64],
-    b_p1y:            u8[256]                = [0; 256],
-    b_p1u:            u8[64]                 = [0; 64],
-    b_p1v:            u8[64]                 = [0; 64],
+    mb_w:               i64                    = 0,
+    mb_h:               i64                    = 0,
+    y_stride:           i64                    = 0,
+    c_stride:           i64                    = 0,
+    y:                  u8[>..]                = [],
+    u:                  u8[>..]                = [],
+    v:                  u8[>..]                = [],
+    mb_slice_id:        i32[>..]               = [],
+    mb_is_intra:        bool[>..]              = [],
+    mb_deblock:         H264MbDeblockInfo[>..] = [],
+    i4_modes:           u8[>..]                = [],
+    nz_y:               u8[>..]                = [],
+    nz_cb:              u8[>..]                = [],
+    nz_cr:              u8[>..]                = [],
+    mv_grid:            H264Mv[>..]            = [],
+    cabac_mb_w:         i64                    = 0,
+    cabac_mb_h:         i64                    = 0,
+    cabac_prepared:     bool                   = false,
+    cabac_l1_ready:     bool                   = false,
+    mb_skip:            bool[>..]              = [],
+    mb_is_i4x4:         bool[>..]              = [],
+    mb_is_i16:          bool[>..]              = [],
+    mb_is_ipcm:         bool[>..]              = [],
+    mb_is_b_dir:        bool[>..]              = [],
+    mb_t8x8:            bool[>..]              = [],
+    chroma_mode:        u8[>..]                = [],
+    cbp_luma:           u8[>..]                = [],
+    cbp_chroma:         u8[>..]                = [],
+    cbf_luma_dc:        u8[>..]                = [],
+    cbf_y:              u16[>..]               = [],
+    cbf_cb_dc:          u8[>..]                = [],
+    cbf_cr_dc:          u8[>..]                = [],
+    cbf_cb_ac:          u8[>..]                = [],
+    cbf_cr_ac:          u8[>..]                = [],
+    cabac_mv_l0:        u64[>..]               = [],
+    cabac_mv_l1:        u64[>..]               = [],
+    prev_qp_delta_nz:   bool                   = false,
+    b_p0y:              u8[256]                = [0; 256],
+    b_p0u:              u8[64]                 = [0; 64],
+    b_p0v:              u8[64]                 = [0; 64],
+    b_p1y:              u8[256]                = [0; 256],
+    b_p1u:              u8[64]                 = [0; 64],
+    b_p1v:              u8[64]                 = [0; 64],
+    simd_on:            bool                   = true,
+    dq4_y_key:          i32                    = -1,
+    dq4_y_pack:         i32[16]                = [0; 16],
+    dq4_y_shift:        i32                    = 0,
+    dq4_y_round:        i64                    = 0,
+    dq4_cb_key:         i32                    = -1,
+    dq4_cb_pack:        i32[16]                = [0; 16],
+    dq4_cb_shift:       i32                    = 0,
+    dq4_cb_round:       i64                    = 0,
+    dq4_cr_key:         i32                    = -1,
+    dq4_cr_pack:        i32[16]                = [0; 16],
+    dq4_cr_shift:       i32                    = 0,
+    dq4_cr_round:       i64                    = 0,
+    dq8_y_key:          i32                    = -1,
+    dq8_y_pack:         i32[64]                = [0; 64],
+    dq8_y_shift:        i32                    = 0,
+    dq8_y_round:        i64                    = 0,
+    dirty_i4_modes:     bool                   = false,
+    imp_w_poc:          i32                    = 0,
+    imp_w_s0:           i32                    = -1,
+    imp_w_s1:           i32                    = -1,
+    imp_w0:             i32                    = 32,
+    imp_w1:             i32                    = 32,
+    b_batch_pack:       i32[80]                = [0; 80],
+    mt_ctx_id:          i64                    = -1,
+    mt_dst_buf:         i32                    = -1,
+    mt_buf_gen:         i32                    = 0,
+    mt_is_ref:          bool                   = false,
+    mt_deblocked_rows:  i64                    = 0,
+    mt_committed_px:    i32                    = 0,
+    mt_committed_col:   i32                    = 0,
+    mt_ref_buf:         i32[17]                = [-1; 17],
+    mt_ref_gen:         i32[17]                = [0; 17],
+    mt_pulled_px:       i32[17]                = [0; 17],
+    mt_waited_px:       i32[17]                = [0; 17],
+    mt_pulled_col_mby:  i32[17]                = [0; 17],
+    mt_snap_uids:       i32[17]                = [-1; 17],
+    mt_snap_pocs:       i32[17]                = [0; 17],
+    mt_col_i32:         i32[>..]               = [],
+    mt_col_pull_i32:    i32[>..]               = [],
+    mt_col_zero:        u8[>..]                = [],
+    mt_col_zero_active: bool                   = false,
+    mt_col_zero_slot:   i32                    = -1,
+}
+
+struct H264FrameView {
+    mb_w:               i64,
+    mb_h:               i64,
+    y_stride:           i64,
+    c_stride:           i64,
+    y:                  u8[:],
+    u:                  u8[:],
+    v:                  u8[:],
+    mb_slice_id:        i32[:],
+    mb_is_intra:        bool[:],
+    mb_deblock:         H264MbDeblockInfo[:],
+    i4_modes:           u8[:],
+    nz_y:               u8[:],
+    nz_cb:              u8[:],
+    nz_cr:              u8[:],
+    mv_grid:            H264Mv[:],
+    cabac_mb_w:         i64,
+    cabac_mb_h:         i64,
+    cabac_prepared:     bool,
+    cabac_l1_ready:     bool,
+    mb_skip:            bool[:],
+    mb_is_i4x4:         bool[:],
+    mb_is_i16:          bool[:],
+    mb_is_ipcm:         bool[:],
+    mb_is_b_dir:        bool[:],
+    mb_t8x8:            bool[:],
+    chroma_mode:        u8[:],
+    cbp_luma:           u8[:],
+    cbp_chroma:         u8[:],
+    cbf_luma_dc:        u8[:],
+    cbf_y:              u16[:],
+    cbf_cb_dc:          u8[:],
+    cbf_cr_dc:          u8[:],
+    cbf_cb_ac:          u8[:],
+    cbf_cr_ac:          u8[:],
+    cabac_mv_l0:        u64[:],
+    cabac_mv_l1:        u64[:],
+    prev_qp_delta_nz:   bool,
+    b_p0y:              u8[:],
+    b_p0u:              u8[:],
+    b_p0v:              u8[:],
+    b_p1y:              u8[:],
+    b_p1u:              u8[:],
+    b_p1v:              u8[:],
+    simd_on:            bool,
+    dq4_y_key:          i32,
+    dq4_y_pack:         i32[:],
+    dq4_y_shift:        i32,
+    dq4_y_round:        i64,
+    dq4_cb_key:         i32,
+    dq4_cb_pack:        i32[:],
+    dq4_cb_shift:       i32,
+    dq4_cb_round:       i64,
+    dq4_cr_key:         i32,
+    dq4_cr_pack:        i32[:],
+    dq4_cr_shift:       i32,
+    dq4_cr_round:       i64,
+    dq8_y_key:          i32,
+    dq8_y_pack:         i32[:],
+    dq8_y_shift:        i32,
+    dq8_y_round:        i64,
+    dirty_i4_modes:     bool,
+    imp_w_poc:          i32,
+    imp_w_s0:           i32,
+    imp_w_s1:           i32,
+    imp_w0:             i32,
+    imp_w1:             i32,
+    b_batch_pack:       i32[:],
+    mt_ctx_id:          i64,
+    mt_dst_buf:         i32,
+    mt_buf_gen:         i32,
+    mt_is_ref:          bool,
+    mt_deblocked_rows:  i64,
+    mt_committed_px:    i32,
+    mt_committed_col:   i32,
+    mt_ref_buf:         i32[:],
+    mt_ref_gen:         i32[:],
+    mt_pulled_px:       i32[:],
+    mt_waited_px:       i32[:],
+    mt_pulled_col_mby:  i32[:],
+    mt_snap_uids:       i32[:],
+    mt_snap_pocs:       i32[:],
+    mt_col_i32:         i32[:],
+    mt_col_pull_i32:    i32[:],
+    mt_col_zero:        u8[:],
+    mt_col_zero_active: bool,
+    mt_col_zero_slot:   i32,
+}
+
+fn h264_make_frame_view(ctx: H264FrameCtx&) -> H264FrameView {
+    return H264FrameView {
+        mb_w:               ctx.mb_w,
+        mb_h:               ctx.mb_h,
+        y_stride:           ctx.y_stride,
+        c_stride:           ctx.c_stride,
+        y:                  ctx.y[..],
+        u:                  ctx.u[..],
+        v:                  ctx.v[..],
+        mb_slice_id:        ctx.mb_slice_id[..],
+        mb_is_intra:        ctx.mb_is_intra[..],
+        mb_deblock:         ctx.mb_deblock[..],
+        i4_modes:           ctx.i4_modes[..],
+        nz_y:               ctx.nz_y[..],
+        nz_cb:              ctx.nz_cb[..],
+        nz_cr:              ctx.nz_cr[..],
+        mv_grid:            ctx.mv_grid[..],
+        cabac_mb_w:         ctx.cabac_mb_w,
+        cabac_mb_h:         ctx.cabac_mb_h,
+        cabac_prepared:     ctx.cabac_prepared,
+        cabac_l1_ready:     ctx.cabac_l1_ready,
+        mb_skip:            ctx.mb_skip[..],
+        mb_is_i4x4:         ctx.mb_is_i4x4[..],
+        mb_is_i16:          ctx.mb_is_i16[..],
+        mb_is_ipcm:         ctx.mb_is_ipcm[..],
+        mb_is_b_dir:        ctx.mb_is_b_dir[..],
+        mb_t8x8:            ctx.mb_t8x8[..],
+        chroma_mode:        ctx.chroma_mode[..],
+        cbp_luma:           ctx.cbp_luma[..],
+        cbp_chroma:         ctx.cbp_chroma[..],
+        cbf_luma_dc:        ctx.cbf_luma_dc[..],
+        cbf_y:              ctx.cbf_y[..],
+        cbf_cb_dc:          ctx.cbf_cb_dc[..],
+        cbf_cr_dc:          ctx.cbf_cr_dc[..],
+        cbf_cb_ac:          ctx.cbf_cb_ac[..],
+        cbf_cr_ac:          ctx.cbf_cr_ac[..],
+        cabac_mv_l0:        ctx.cabac_mv_l0[..],
+        cabac_mv_l1:        ctx.cabac_mv_l1[..],
+        prev_qp_delta_nz:   ctx.prev_qp_delta_nz,
+        b_p0y:              ctx.b_p0y[..],
+        b_p0u:              ctx.b_p0u[..],
+        b_p0v:              ctx.b_p0v[..],
+        b_p1y:              ctx.b_p1y[..],
+        b_p1u:              ctx.b_p1u[..],
+        b_p1v:              ctx.b_p1v[..],
+        simd_on:            ctx.simd_on,
+        dq4_y_key:          ctx.dq4_y_key,
+        dq4_y_pack:         ctx.dq4_y_pack[..],
+        dq4_y_shift:        ctx.dq4_y_shift,
+        dq4_y_round:        ctx.dq4_y_round,
+        dq4_cb_key:         ctx.dq4_cb_key,
+        dq4_cb_pack:        ctx.dq4_cb_pack[..],
+        dq4_cb_shift:       ctx.dq4_cb_shift,
+        dq4_cb_round:       ctx.dq4_cb_round,
+        dq4_cr_key:         ctx.dq4_cr_key,
+        dq4_cr_pack:        ctx.dq4_cr_pack[..],
+        dq4_cr_shift:       ctx.dq4_cr_shift,
+        dq4_cr_round:       ctx.dq4_cr_round,
+        dq8_y_key:          ctx.dq8_y_key,
+        dq8_y_pack:         ctx.dq8_y_pack[..],
+        dq8_y_shift:        ctx.dq8_y_shift,
+        dq8_y_round:        ctx.dq8_y_round,
+        dirty_i4_modes:     ctx.dirty_i4_modes,
+        imp_w_poc:          ctx.imp_w_poc,
+        imp_w_s0:           ctx.imp_w_s0,
+        imp_w_s1:           ctx.imp_w_s1,
+        imp_w0:             ctx.imp_w0,
+        imp_w1:             ctx.imp_w1,
+        b_batch_pack:       ctx.b_batch_pack[..],
+        mt_ctx_id:          ctx.mt_ctx_id,
+        mt_dst_buf:         ctx.mt_dst_buf,
+        mt_buf_gen:         ctx.mt_buf_gen,
+        mt_is_ref:          ctx.mt_is_ref,
+        mt_deblocked_rows:  ctx.mt_deblocked_rows,
+        mt_committed_px:    ctx.mt_committed_px,
+        mt_committed_col:   ctx.mt_committed_col,
+        mt_ref_buf:         ctx.mt_ref_buf[..],
+        mt_ref_gen:         ctx.mt_ref_gen[..],
+        mt_pulled_px:       ctx.mt_pulled_px[..],
+        mt_waited_px:       ctx.mt_waited_px[..],
+        mt_pulled_col_mby:  ctx.mt_pulled_col_mby[..],
+        mt_snap_uids:       ctx.mt_snap_uids[..],
+        mt_snap_pocs:       ctx.mt_snap_pocs[..],
+        mt_col_i32:         ctx.mt_col_i32[..],
+        mt_col_pull_i32:    ctx.mt_col_pull_i32[..],
+        mt_col_zero:        ctx.mt_col_zero[..],
+        mt_col_zero_active: ctx.mt_col_zero_active,
+        mt_col_zero_slot:   ctx.mt_col_zero_slot,
+    };
+}
+
+fn h264_sync_frame_view(ctx: H264FrameCtx&, v: const H264FrameView&) {
+    ctx.prev_qp_delta_nz = v.prev_qp_delta_nz;
+    ctx.dq4_y_key = v.dq4_y_key;
+    ctx.dq4_y_shift = v.dq4_y_shift;
+    ctx.dq4_y_round = v.dq4_y_round;
+    ctx.dq4_cb_key = v.dq4_cb_key;
+    ctx.dq4_cb_shift = v.dq4_cb_shift;
+    ctx.dq4_cb_round = v.dq4_cb_round;
+    ctx.dq4_cr_key = v.dq4_cr_key;
+    ctx.dq4_cr_shift = v.dq4_cr_shift;
+    ctx.dq4_cr_round = v.dq4_cr_round;
+    ctx.dq8_y_key = v.dq8_y_key;
+    ctx.dq8_y_shift = v.dq8_y_shift;
+    ctx.dq8_y_round = v.dq8_y_round;
+    ctx.dirty_i4_modes = v.dirty_i4_modes;
+    ctx.imp_w_poc = v.imp_w_poc;
+    ctx.imp_w_s0 = v.imp_w_s0;
+    ctx.imp_w_s1 = v.imp_w_s1;
+    ctx.imp_w0 = v.imp_w0;
+    ctx.imp_w1 = v.imp_w1;
+    ctx.mt_deblocked_rows = v.mt_deblocked_rows;
+    ctx.mt_committed_px = v.mt_committed_px;
+    ctx.mt_committed_col = v.mt_committed_col;
 }
 
 fn h264_ensure_buf<T>(buf: T[>..]&, len: i64, val: T) {
@@ -75,14 +478,40 @@ fn h264_frame_ctx_prepare(ctx: H264FrameCtx&, mb_w: i64, mb_h: i64) -> bool {
     }
     ctx.cabac_prepared = false;
     ctx.cabac_l1_ready = false;
+    ctx.simd_on = simd_enabled();
+    ctx.dq4_y_key = -1;
+    ctx.dq4_cb_key = -1;
+    ctx.dq4_cr_key = -1;
+    ctx.dq8_y_key = -1;
+    ctx.imp_w_s0 = -1;
+    ctx.mt_deblocked_rows = 0;
+    ctx.mt_committed_px = 0;
+    ctx.mt_committed_col = 0;
+    ctx.mt_col_zero_active = false;
+    ctx.mt_col_zero_slot = -1;
+    if ctx.mt_ctx_id >= 0 && ctx.mt_dst_buf >= 0 {
+        let col_len = n_mb * 64;
+        h264_ensure_buf(ctx.mt_col_i32, col_len, 0);
+        h264_ensure_buf(ctx.mt_col_pull_i32, col_len, 0);
+        h264_ensure_buf(ctx.mt_col_zero, n_mb, 0);
+    }
     codec_reset_buf(ctx.mb_slice_id, n_mb, -1);
     h264_ensure_buf(ctx.mb_is_intra, n_mb, false);
     h264_ensure_buf(ctx.mb_deblock, n_mb, H264MbDeblockInfo {});
-    codec_reset_buf(ctx.i4_modes, n_mb * 16, 2);
+    if ctx.i4_modes.len != n_mb * 16 {
+        codec_reset_buf(ctx.i4_modes, n_mb * 16, 2);
+        ctx.dirty_i4_modes = false;
+    } else if ctx.dirty_i4_modes {
+        fill(ctx.i4_modes[..], 2);
+        ctx.dirty_i4_modes = false;
+    }
     h264_ensure_buf(ctx.nz_y, n_mb * 16, 0);
     h264_ensure_buf(ctx.nz_cb, n_mb * 4, 0);
     h264_ensure_buf(ctx.nz_cr, n_mb * 4, 0);
-    h264_ensure_buf(ctx.mv_grid, n_mb * 16, H264Mv {});
+    let need_mv = n_mb * 16;
+    if ctx.mv_grid.len < need_mv {
+        for _ in 0..(need_mv - ctx.mv_grid.len) { ctx.mv_grid.push(H264Mv {}); }
+    }
     return true;
 }
 
@@ -93,7 +522,7 @@ fn h264_read_te(br: H264BitReader&, rbsp: const u8[:], max_val: i32) -> i32 {
 }
 
 fn h264_intra_mb_avail(
-    ctx:               const H264FrameCtx&,
+    ctx:               const H264FrameView&,
     mb_x:              i64,
     mb_y:              i64,
     cur_slice:         i32,
@@ -107,7 +536,7 @@ fn h264_intra_mb_avail(
     return true;
 }
 
-checkfree inline fn h264_zero_luma_nz_block8x8(ctx: H264FrameCtx&, mb_x: i64, mb_y: i64, i8x8: i64) {
+checkfree inline fn h264_zero_luma_nz_block8x8(ctx: H264FrameView&, mb_x: i64, mb_y: i64, i8x8: i64) {
     guard i8x8 >= 0 && i8x8 < 4 && mb_x >= 0 && mb_y >= 0 && ctx.mb_w > 0 else { return; }
     let s4 = ctx.mb_w * 4;
     let x4 = mb_x * 4 + (i8x8 & 1) * 2;
@@ -128,7 +557,7 @@ checkfree inline fn h264_zero_luma_nz_block8x8(ctx: H264FrameCtx&, mb_x: i64, mb
 }
 
 fn h264_pred_i8x8_blk(
-    ctx:      H264FrameCtx&,
+    ctx:      H264FrameView&,
     mb_x:     i64,
     mb_y:     i64,
     blk8:     i64,
@@ -153,7 +582,7 @@ fn h264_pred_i8x8_blk(
 }
 
 fn h264_apply_luma_4x4_res(
-    ctx:      H264FrameCtx&,
+    ctx:      H264FrameView&,
     pps:      const H264Pps&,
     mb_x:     i64,
     mb_y:     i64,
@@ -183,7 +612,7 @@ fn h264_apply_luma_4x4_res(
 }
 
 fn h264_res_luma_block(
-    ctx:       H264FrameCtx&,
+    ctx:       H264FrameView&,
     br:        H264BitReader&,
     rbsp:      const u8[:],
     pps:       const H264Pps&,
@@ -222,7 +651,7 @@ fn h264_res_luma_block(
     return true;
 }
 
-fn h264_res_luma_i16_dc_only(ctx: H264FrameCtx&, mb_x: i64, mb_y: i64, dc_raster: const i32[:]) {
+fn h264_res_luma_i16_dc_only(ctx: H264FrameView&, mb_x: i64, mb_y: i64, dc_raster: const i32[:]) {
     guard dc_raster.len >= 16 else { return; }
     for by in 4 {
         for bx in 4 {
@@ -233,7 +662,7 @@ fn h264_res_luma_i16_dc_only(ctx: H264FrameCtx&, mb_x: i64, mb_y: i64, dc_raster
 }
 
 fn h264_res_luma_8x8(
-    ctx:       H264FrameCtx&,
+    ctx:       H264FrameView&,
     br:        H264BitReader&,
     rbsp:      const u8[:],
     pps:       const H264Pps&,
@@ -263,7 +692,7 @@ fn h264_res_luma_8x8(
 }
 
 fn h264_res_luma_t8x8_block(
-    ctx:       H264FrameCtx&,
+    ctx:       H264FrameView&,
     br:        H264BitReader&,
     rbsp:      const u8[:],
     pps:       const H264Pps&,
@@ -309,7 +738,7 @@ fn h264_res_luma_t8x8_block(
 }
 
 fn h264_res_luma_t8x8(
-    ctx:       H264FrameCtx&,
+    ctx:       H264FrameView&,
     br:        H264BitReader&,
     rbsp:      const u8[:],
     pps:       const H264Pps&,
@@ -332,7 +761,7 @@ fn h264_res_luma_t8x8(
 }
 
 fn h264_res_luma(
-    ctx:       H264FrameCtx&,
+    ctx:       H264FrameView&,
     br:        H264BitReader&,
     rbsp:      const u8[:],
     pps:       const H264Pps&,
@@ -427,7 +856,7 @@ fn h264_res_chroma_ac_plane(
     return true;
 }
 
-fn h264_zero_chroma_nz(ctx: H264FrameCtx&, mb_x: i64, mb_y: i64) {
+fn h264_zero_chroma_nz(ctx: H264FrameView&, mb_x: i64, mb_y: i64) {
     let s2 = ctx.mb_w * 2;
     for k in 4 {
         let p = (mb_y * 2 + (k >> 1)) * s2 + mb_x * 2 + (k & 1);
@@ -437,7 +866,7 @@ fn h264_zero_chroma_nz(ctx: H264FrameCtx&, mb_x: i64, mb_y: i64) {
 }
 
 fn h264_res_chroma(
-    ctx:        H264FrameCtx&,
+    ctx:        H264FrameView&,
     br:         H264BitReader&,
     rbsp:       const u8[:],
     pps:        const H264Pps&,
