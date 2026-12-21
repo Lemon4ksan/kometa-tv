@@ -441,6 +441,7 @@ fn h264_mt_worker_exec(
     lctx.mt_dst_buf = job.dst_buf;
     lctx.mt_buf_gen = job.buf_gen;
     lctx.mt_is_ref = job.is_ref;
+    lctx.mt_direct_8x8_inf = job.sps.direct_8x8_inf;
     lctx.mt_deblocked_rows = 0;
     lctx.mt_committed_px = 0;
     lctx.mt_committed_col = 0;

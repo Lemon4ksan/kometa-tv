@@ -4771,14 +4771,12 @@ static inline int h264_mt_resolve_ref_ptrs(
         if (ref_buf >= c->mt_num_bufs || !c->mt_y || !c->mt_u || !c->mt_v) return 0;
         if (__atomic_load_n(&c->buf_gen_cl[ref_buf].v, __ATOMIC_ACQUIRE) != ref_gen) return 0;
         if (c->mt_y_str != ref_y_str || c->mt_c_str != ref_c_str || c->mt_frame_h != ref_h) return 0;
-        if (ref_w <= 0 || ref_h <= 0 || ref_cw <= 0 || ref_ch <= 0) return 0;
+        if (ref_w <= 0 || ref_w > ref_y_str || ref_cw <= 0 || ref_cw > ref_c_str) return 0;
         if (c->mt_y_bytes < 0 || c->mt_c_bytes < 0) return 0;
-        int64_t yo = 0, co = 0;
-        if (!ktv_mul_i64_ok((int64_t)ref_buf, c->mt_y_bytes, &yo) ||
-            !ktv_mul_i64_ok((int64_t)ref_buf, c->mt_c_bytes, &co)) return 0;
-        if (!ktv_plane_bounds_ok(c->mt_y_len, yo, ref_y_str, ref_w, ref_h) ||
-            !ktv_plane_bounds_ok(c->mt_u_len, co, ref_c_str, ref_cw, ref_ch) ||
-            !ktv_plane_bounds_ok(c->mt_v_len, co, ref_c_str, ref_cw, ref_ch)) return 0;
+        // Invariant(H264MtRefBounds): ktv_h264_mt_bind_bufs verified mt_num_bufs*y_bytes<=mt_y_len and y_bytes>=mt_frame_h*mt_y_str (and chroma).
+        // Cost: removing those bind checks would permit out-of-bounds plane reads here.
+        int64_t yo = (int64_t)ref_buf * c->mt_y_bytes;
+        int64_t co = (int64_t)ref_buf * c->mt_c_bytes;
         *ry_out = c->mt_y + yo;
         *ru_out = c->mt_u + co;
         *rv_out = c->mt_v + co;
@@ -4850,10 +4848,14 @@ void ktv_h264_mt_mc_yuv_bipred(
     const uint8_t *r1y = NULL, *r1u = NULL, *r1v = NULL;
     if (!h264_mt_resolve_ref_ptrs(mt_ctx_id, s0, rb0, rg0, pool_y, pool_u, pool_v,
                                   num_slots, y_bytes, c_bytes, ref_w, ref_h, ref_y_str, ref_c_str,
-                                  &r0y, &r0u, &r0v) ||
-        !h264_mt_resolve_ref_ptrs(mt_ctx_id, s1, rb1, rg1, pool_y, pool_u, pool_v,
-                                  num_slots, y_bytes, c_bytes, ref_w, ref_h, ref_y_str, ref_c_str,
-                                  &r1y, &r1u, &r1v)) return;
+                                  &r0y, &r0u, &r0v)) return;
+    if (rb0 >= 0 && rb0 == rb1 && rg0 == rg1) {
+        r1y = r0y;
+        r1u = r0u;
+        r1v = r0v;
+    } else if (!h264_mt_resolve_ref_ptrs(mt_ctx_id, s1, rb1, rg1, pool_y, pool_u, pool_v,
+                                         num_slots, y_bytes, c_bytes, ref_w, ref_h, ref_y_str, ref_c_str,
+                                         &r1y, &r1u, &r1v)) return;
     int32_t caps = ktv_simd_active_caps();
     int simd_on = caps != 0;
     int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
@@ -4881,10 +4883,14 @@ void ktv_h264_mt_mc_yuv_bipred_w(
     const uint8_t *r1y = NULL, *r1u = NULL, *r1v = NULL;
     if (!h264_mt_resolve_ref_ptrs(mt_ctx_id, s0, rb0, rg0, pool_y, pool_u, pool_v,
                                   num_slots, y_bytes, c_bytes, ref_w, ref_h, ref_y_str, ref_c_str,
-                                  &r0y, &r0u, &r0v) ||
-        !h264_mt_resolve_ref_ptrs(mt_ctx_id, s1, rb1, rg1, pool_y, pool_u, pool_v,
-                                  num_slots, y_bytes, c_bytes, ref_w, ref_h, ref_y_str, ref_c_str,
-                                  &r1y, &r1u, &r1v)) return;
+                                  &r0y, &r0u, &r0v)) return;
+    if (rb0 >= 0 && rb0 == rb1 && rg0 == rg1) {
+        r1y = r0y;
+        r1u = r0u;
+        r1v = r0v;
+    } else if (!h264_mt_resolve_ref_ptrs(mt_ctx_id, s1, rb1, rg1, pool_y, pool_u, pool_v,
+                                         num_slots, y_bytes, c_bytes, ref_w, ref_h, ref_y_str, ref_c_str,
+                                         &r1y, &r1u, &r1v)) return;
     int32_t caps = ktv_simd_active_caps();
     int simd_on = caps != 0;
     int use_avx2 = (caps & KTV_CAP_AVX2) != 0;
