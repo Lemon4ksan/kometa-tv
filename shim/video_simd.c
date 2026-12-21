@@ -52,8 +52,13 @@ static int32_t ktv_detect_hw_caps(void) {
     _InterlockedExchange(&cached, (long)caps);
     return caps;
 #else
+#if KTV_USE_C11_ATOMICS
+    static _Atomic int32_t cached = -1;
+    int32_t v = atomic_load_explicit(&cached, memory_order_relaxed);
+#else
     static int32_t cached = -1;
     int32_t v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+#endif
     if (v >= 0) return v;
     int32_t caps = 0;
     unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
@@ -78,7 +83,11 @@ static int32_t ktv_detect_hw_caps(void) {
             }
         }
     }
+#if KTV_USE_C11_ATOMICS
+    atomic_store_explicit(&cached, caps, memory_order_relaxed);
+#else
     __atomic_store_n(&cached, caps, __ATOMIC_RELAXED);
+#endif
     return caps;
 #endif
 #else
@@ -86,55 +95,50 @@ static int32_t ktv_detect_hw_caps(void) {
 #endif
 }
 
-/* -1 = uninitialized, 0 = disabled, 1 = enabled */
-#if defined(_MSC_VER)
-static volatile long g_ktv_simd_enable = -1;
+/* -1 = uninitialized, >= 0 = cached active capability bitmask (0 when disabled) */
+#if KTV_USE_C11_ATOMICS
+_Atomic int32_t g_ktv_simd_caps_cache = -1;
 #else
-static int32_t g_ktv_simd_enable = -1;
+volatile long g_ktv_simd_caps_cache = -1;
 #endif
 
-static int32_t ktv_read_simd_enable(void) {
-#if defined(_MSC_VER)
-    long v = _InterlockedCompareExchange(&g_ktv_simd_enable, -1, -1);
-    if (v < 0) {
-        const char *env = getenv("KOMETA_SIMD_DISABLE");
-        long init_val = (env != NULL && strcmp(env, "1") == 0) ? 0L : 1L;
-        long prev = _InterlockedCompareExchange(&g_ktv_simd_enable, init_val, -1);
-        v = (prev < 0) ? init_val : prev;
-    }
-    return v != 0 ? 1 : 0;
-#else
-    int32_t v = __atomic_load_n(&g_ktv_simd_enable, __ATOMIC_RELAXED);
-    if (v < 0) {
-        const char *env = getenv("KOMETA_SIMD_DISABLE");
-        int32_t init_val = (env != NULL && strcmp(env, "1") == 0) ? 0 : 1;
-        int32_t expected = -1;
-        if (__atomic_compare_exchange_n(&g_ktv_simd_enable, &expected, init_val, 0, __ATOMIC_RELAXED,
-                                        __ATOMIC_RELAXED)) {
-            v = init_val;
-        } else {
-            v = expected;
-        }
-    }
-    return v != 0 ? 1 : 0;
-#endif
+static int32_t ktv_env_simd_enable(void) {
+    const char *env = getenv("KOMETA_SIMD_DISABLE");
+    return (env != NULL && strcmp(env, "1") == 0) ? 0 : 1;
 }
 
 void ktv_set_simd_enable(int32_t enable) {
-#if defined(_MSC_VER)
-    _InterlockedExchange(&g_ktv_simd_enable, enable != 0 ? 1L : 0L);
+    int32_t next_caps = (enable != 0) ? ktv_detect_hw_caps() : 0;
+#if KTV_USE_C11_ATOMICS
+    atomic_store_explicit(&g_ktv_simd_caps_cache, next_caps, memory_order_release);
 #else
-    __atomic_store_n(&g_ktv_simd_enable, enable != 0 ? 1 : 0, __ATOMIC_RELAXED);
+    _InterlockedExchange(&g_ktv_simd_caps_cache, (long)next_caps);
 #endif
 }
 
 int32_t ktv_simd_caps(void) {
-    if (!ktv_read_simd_enable()) return 0;
-    return ktv_detect_hw_caps();
+#if KTV_USE_C11_ATOMICS
+    int32_t cached = atomic_load_explicit(&g_ktv_simd_caps_cache, memory_order_acquire);
+    if (cached >= 0) return cached;
+    int32_t init_caps = ktv_env_simd_enable() ? ktv_detect_hw_caps() : 0;
+    int32_t expected = -1;
+    // CAS from -1 prevents cold init from overwriting a concurrent ktv_set_simd_enable().
+    if (atomic_compare_exchange_strong_explicit(&g_ktv_simd_caps_cache, &expected, init_caps, memory_order_acq_rel,
+                                                memory_order_acquire)) {
+        return init_caps;
+    }
+    return expected;
+#else
+    long cached = _InterlockedCompareExchange(&g_ktv_simd_caps_cache, -1, -1);
+    if (cached >= 0) return (int32_t)cached;
+    int32_t init_caps = ktv_env_simd_enable() ? ktv_detect_hw_caps() : 0;
+    long prev = _InterlockedCompareExchange(&g_ktv_simd_caps_cache, (long)init_caps, -1L);
+    return (prev < 0) ? init_caps : (int32_t)prev;
+#endif
 }
 
 int32_t ktv_simd_is_enabled(void) {
-    return ktv_simd_caps() != 0 ? 1 : 0;
+    return ktv_simd_active_caps() != 0 ? 1 : 0;
 }
 
 /* =========================================================================

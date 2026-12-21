@@ -8,6 +8,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if !defined(__STDC_NO_ATOMICS__) && (!defined(_MSC_VER) || defined(__clang__))
+#define KTV_USE_C11_ATOMICS 1
+#include <stdatomic.h>
+#else
+#define KTV_USE_C11_ATOMICS 0
+#endif
+
 #ifndef KTV_X86
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #define KTV_X86 1
@@ -113,9 +120,25 @@ _Static_assert(offsetof(ktv_u32_rw, len) == sizeof(void *), "ktv_u32_rw len offs
 #define KTV_CAP_AVX2  (1 << 1)
 #define KTV_CAP_FMA   (1 << 2)
 
+#if KTV_USE_C11_ATOMICS
+extern _Atomic int32_t g_ktv_simd_caps_cache;
+#else
+extern volatile long g_ktv_simd_caps_cache;
+#endif
+
 int32_t ktv_simd_caps(void);
 void ktv_set_simd_enable(int32_t enable);
 int32_t ktv_simd_is_enabled(void);
+
+static inline int32_t ktv_simd_active_caps(void) {
+#if KTV_USE_C11_ATOMICS
+    int32_t caps = atomic_load_explicit(&g_ktv_simd_caps_cache, memory_order_acquire);
+#else
+    int32_t caps = (int32_t)_InterlockedCompareExchange(&g_ktv_simd_caps_cache, -1, -1);
+#endif
+    if (caps >= 0) return caps;
+    return ktv_simd_caps();
+}
 
 int32_t ktv_yuv420_to_rgba(
     ktv_bytes_ro y,

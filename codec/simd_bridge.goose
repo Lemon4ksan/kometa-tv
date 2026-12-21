@@ -184,22 +184,22 @@ extern fn ktv_hdr10_to_rgba8(
 ) -> i32 = "ktv_hdr10_to_rgba8";
 
 // Returns the active SIMD capability bitmask (`0` when disabled or unsupported).
-fn simd_caps() -> i32 {
+inline fn simd_caps() -> i32 {
     return ktv_simd_caps();
 }
 
 // Returns true when hardware SIMD kernels are enabled and supported at runtime.
-fn simd_enabled() -> bool {
+inline fn simd_enabled() -> bool {
     return ktv_simd_is_enabled() != 0;
 }
 
 // Enables or disables runtime SIMD dispatch (`false` matches `KOMETA_SIMD_DISABLE=1`).
-fn simd_set_enabled(enable: bool) {
+inline fn simd_set_enabled(enable: bool) {
     ktv_set_simd_enable(if enable { 1 } else { 0 });
 }
 
 // Packs `width` 16-bit samples clamped to `[0, 255]` into `dst` bytes.
-fn simd_pack_u16_to_u8(dst: u8[:], src: const u16[:], width: i64) {
+checkfree inline fn simd_pack_u16_to_u8(dst: u8[:], src: const u16[:], width: i64) {
     guard width > 0 && dst.len >= width && src.len >= width else { return; }
     if simd_enabled() {
         ktv_pack_u16_to_u8_avx2(dst, src, width);
@@ -211,54 +211,54 @@ fn simd_pack_u16_to_u8(dst: u8[:], src: const u16[:], width: i64) {
     }
 }
 
-// Zeroes `dst` bytes using native `memset` when SIMD is active or pure Goose otherwise.
-fn simd_zero_u8(dst: u8[:]) {
+// Zeroes `dst` bytes inline for short spans and via `ktv_zero_u8` for larger spans when SIMD is active.
+checkfree inline fn simd_zero_u8(dst: u8[:]) {
     guard dst.len > 0 else { return; }
-    if simd_enabled() {
-        ktv_zero_u8(dst);
+    if dst.len < 64 || !simd_enabled() {
+        fill(dst, 0);
         return;
     }
-    fill(dst, 0);
+    ktv_zero_u8(dst);
 }
 
-// Zeroes `dst` 16-bit elements using native `memset` when SIMD is active or pure Goose otherwise.
-fn simd_zero_u16(dst: u16[:]) {
+// Zeroes `dst` 16-bit elements inline for short spans and via `ktv_zero_u16` for larger spans when SIMD is active.
+checkfree inline fn simd_zero_u16(dst: u16[:]) {
     guard dst.len > 0 else { return; }
-    if simd_enabled() {
-        ktv_zero_u16(dst);
+    if dst.len < 32 || !simd_enabled() {
+        fill(dst, 0);
         return;
     }
-    fill(dst, 0);
+    ktv_zero_u16(dst);
 }
 
-// Zeroes `dst` 32-bit signed elements using native `memset` when SIMD is active or pure Goose otherwise.
-fn simd_zero_i32(dst: i32[:]) {
+// Zeroes `dst` 32-bit signed elements inline for short spans and via `ktv_zero_i32` for larger spans when SIMD is active.
+checkfree inline fn simd_zero_i32(dst: i32[:]) {
     guard dst.len > 0 else { return; }
-    if simd_enabled() {
-        ktv_zero_i32(dst);
+    if dst.len < 16 || !simd_enabled() {
+        fill(dst, 0);
         return;
     }
-    fill(dst, 0);
+    ktv_zero_i32(dst);
 }
 
-// Copies `min(dst.len, src.len)` bytes using `memmove` when SIMD is active or pure Goose otherwise.
-fn simd_copy_u8(dst: u8[:], src: const u8[:]) {
+// Copies `min(dst.len, src.len)` bytes inline for short spans and via `ktv_copy_u8` for larger spans when SIMD is active.
+checkfree inline fn simd_copy_u8(dst: u8[:], src: const u8[:]) {
     let n = min(dst.len, src.len);
     guard n > 0 else { return; }
-    if simd_enabled() {
-        ktv_copy_u8(dst, src);
+    if n < 64 || !simd_enabled() {
+        dst[0..n].move_from(src[0..n]);
         return;
     }
-    dst[0..n].move_from(src[0..n]);
+    ktv_copy_u8(dst, src);
 }
 
-// Copies `min(dst.len, src.len)` 16-bit elements using `memmove` when SIMD is active or pure Goose otherwise.
-fn simd_copy_u16(dst: u16[:], src: const u16[:]) {
+// Copies `min(dst.len, src.len)` 16-bit elements inline for short spans and via `ktv_copy_u16` for larger spans when SIMD is active.
+checkfree inline fn simd_copy_u16(dst: u16[:], src: const u16[:]) {
     let n = min(dst.len, src.len);
     guard n > 0 else { return; }
-    if simd_enabled() {
-        ktv_copy_u16(dst, src);
+    if n < 32 || !simd_enabled() {
+        dst[0..n].move_from(src[0..n]);
         return;
     }
-    dst[0..n].move_from(src[0..n]);
+    ktv_copy_u16(dst, src);
 }

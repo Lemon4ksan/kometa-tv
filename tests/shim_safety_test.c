@@ -498,6 +498,41 @@ static void test_common_simd_and_color(void) {
     int32_t cpus = ktv_cpu_count();
     assert(cpus >= 1 && cpus <= 64);
 
+    // Runtime SIMD enable toggle parity and cached capability checks
+    {
+        const int32_t orig_en = ktv_simd_is_enabled();
+        const int32_t orig_caps = ktv_simd_caps();
+        assert(ktv_simd_active_caps() == orig_caps);
+
+        uint8_t dst_on[1024], dst_off[1024];
+        memset(dst_on, 0, sizeof(dst_on));
+        memset(dst_off, 0, sizeof(dst_off));
+
+        ktv_set_simd_enable(1);
+        const int32_t caps_on = ktv_simd_caps();
+        assert(ktv_simd_active_caps() == caps_on);
+        assert(ktv_simd_is_enabled() == (caps_on != 0 ? 1 : 0));
+        assert(ktv_yuv420_to_rgba(yr, ur, vr, (ktv_bytes_rw){dst_on, sizeof(dst_on)},
+                                  13, 7, 17, 11, 55, 16, 19077, 26149, 6419, 13320, 33050, 0) == 0);
+        uint8_t pack_on[64], pack_off[64];
+        ktv_pack_u16_to_u8_avx2((ktv_bytes_rw){pack_on, 37}, (ktv_u16_ro){u16src, 37}, 37);
+
+        ktv_set_simd_enable(0);
+        assert(ktv_simd_caps() == 0);
+        assert(ktv_simd_active_caps() == 0);
+        assert(ktv_simd_is_enabled() == 0);
+        assert(ktv_yuv420_to_rgba(yr, ur, vr, (ktv_bytes_rw){dst_off, sizeof(dst_off)},
+                                  13, 7, 17, 11, 55, 16, 19077, 26149, 6419, 13320, 33050, 0) == 0);
+        assert(memcmp(dst_on, dst_off, 7 * 55) == 0);
+        ktv_pack_u16_to_u8_avx2((ktv_bytes_rw){pack_off, 37}, (ktv_u16_ro){u16src, 37}, 37);
+        assert(memcmp(pack_on, pack_off, 37) == 0);
+
+        ktv_set_simd_enable(orig_en);
+        assert(ktv_simd_caps() == orig_caps);
+        assert(ktv_simd_active_caps() == orig_caps);
+        assert(ktv_simd_is_enabled() == orig_en);
+    }
+
     // Adversarial inputs
     ktv_bytes_ro null_ro = {NULL, 4096}, zero_ro = {tiny, 0}, one_ro = {tiny, 1};
     ktv_bytes_rw null_rw = {NULL, 4096}, zero_rw = {tiny, 0}, one_rw = {tiny, 1};
