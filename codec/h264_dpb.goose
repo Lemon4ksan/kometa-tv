@@ -935,17 +935,153 @@ checkfree inline fn h264_dpb_clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
     return if v < lo { lo } else if v > hi { hi } else { v };
 }
 
-checkfree fn h264_dpb_pack_col_mvs_row(
+checkfree inline fn h264_dpb_fill_col_mb_corners(
+    dst_i32: i32[:],
+    base:    i64,
+    s4:      i64,
+    xy:      i32,
+    rpoc:    i32,
+    ruid:    i32,
+    ridx:    i32,
+) -> bool {
+    let o0 = base * 4;
+    let o3 = (base + 3 * s4) * 4;
+    let e0 = o0 + 16;
+    let e3 = o3 + 16;
+    guard o0 >= 0 && o0 <= e0 && e0 <= dst_i32.len && o3 >= 0 && o3 <= e3 && e3 <= dst_i32.len else {
+        return false;
+    }
+    let d0 = dst_i32[o0..e0];
+    let d3 = dst_i32[o3..e3];
+    guard d0.len >= 16 && d3.len >= 16 else { return false; }
+    d0[0] = xy;
+    d0[1] = rpoc;
+    d0[2] = ruid;
+    d0[3] = ridx;
+    d0[12] = xy;
+    d0[13] = rpoc;
+    d0[14] = ruid;
+    d0[15] = ridx;
+    d3[0] = xy;
+    d3[1] = rpoc;
+    d3[2] = ruid;
+    d3[3] = ridx;
+    d3[12] = xy;
+    d3[13] = rpoc;
+    d3[14] = ruid;
+    d3[15] = ridx;
+    return true;
+}
+
+checkfree inline fn h264_dpb_pack_col_mb_corners_uniform(
     dst_i32:   i32[:],
     mv_l0:     const H264Mv[:],
     mv_l1:     const H264Mv[:],
-    mb_info:   const H264MbDeblockInfo[:],
-    mb_w:      i64,
-    mb_y:      i64,
+    base:      i64,
+    s4:        i64,
     snap_uids: const i32[:],
     snap_pocs: const i32[:],
-    cnt:       i64,
+    sc:        i64,
     have_l1:   bool,
+    l_uid:     i32&,
+    l_poc:     i32&,
+) -> bool {
+    guard base >= 0 && base < mv_l0.len else { return false; }
+    let m0 = mv_l0[base];
+    let m1 = if have_l1 && base < mv_l1.len { mv_l1[base] } else { H264Mv { ref_idx: -1 } };
+    let mv = if m0.ref_idx >= 0 { m0 } else if have_l1 && m1.ref_idx >= 0 { m1 } else { H264Mv { ref_idx: -1 } };
+    if mv.ref_idx < 0 { return h264_dpb_fill_col_mb_corners(dst_i32, base, s4, 0, 0, -1, -1); }
+    if mv.ref_id != l_uid {
+        l_uid = mv.ref_id;
+        l_poc = h264_dpb_find_snap_poc(snap_uids, snap_pocs, sc, l_uid);
+    }
+    let xy = ((mv.y as! i32) << 16) | ((mv.x as! i32) & 0xFFFF);
+    return h264_dpb_fill_col_mb_corners(dst_i32, base, s4, xy, l_poc, l_uid, mv.ref_idx);
+}
+
+checkfree inline fn h264_dpb_pack_col_mb_corners_grid(
+    dst_i32:   i32[:],
+    mv_l0:     const H264Mv[:],
+    mv_l1:     const H264Mv[:],
+    base:      i64,
+    s4:        i64,
+    snap_uids: const i32[:],
+    snap_pocs: const i32[:],
+    sc:        i64,
+    have_l1:   bool,
+    l_uid:     i32&,
+    l_poc:     i32&,
+) -> bool {
+    let m3 = base + 3 * s4;
+    let e0 = base + 4;
+    let e3 = m3 + 4;
+    let o0 = base * 4;
+    let o3 = m3 * 4;
+    let de0 = o0 + 16;
+    let de3 = o3 + 16;
+    guard base >= 0 && base <= e0 && e0 <= mv_l0.len && m3 >= 0 && m3 <= e3 && e3 <= mv_l0.len
+        && o0 >= 0 && o0 <= de0 && de0 <= dst_i32.len && o3 >= 0 && o3 <= de3 && de3 <= dst_i32.len else {
+        return false;
+    }
+    let d0 = dst_i32[o0..de0];
+    let d3 = dst_i32[o3..de3];
+    let m0r0 = mv_l0[base..e0];
+    let m0r3 = mv_l0[m3..e3];
+    guard d0.len >= 16 && d3.len >= 16 && m0r0.len >= 4 && m0r3.len >= 4 else { return false; }
+    if have_l1 && e0 <= mv_l1.len && e3 <= mv_l1.len {
+        let m1r0 = mv_l1[base..e0];
+        let m1r3 = mv_l1[m3..e3];
+        guard m1r0.len >= 4 && m1r3.len >= 4 else { return false; }
+        h264_dpb_pack_col_entry(d0, 0, m0r0[0], m1r0[0], true, snap_uids, snap_pocs, sc, l_uid, l_poc);
+        h264_dpb_pack_col_entry(d0, 12, m0r0[3], m1r0[3], true, snap_uids, snap_pocs, sc, l_uid, l_poc);
+        h264_dpb_pack_col_entry(d3, 0, m0r3[0], m1r3[0], true, snap_uids, snap_pocs, sc, l_uid, l_poc);
+        h264_dpb_pack_col_entry(d3, 12, m0r3[3], m1r3[3], true, snap_uids, snap_pocs, sc, l_uid, l_poc);
+        return true;
+    }
+    h264_dpb_pack_col_entry(d0, 0, m0r0[0], m0r0[0], false, snap_uids, snap_pocs, sc, l_uid, l_poc);
+    h264_dpb_pack_col_entry(d0, 12, m0r0[3], m0r0[3], false, snap_uids, snap_pocs, sc, l_uid, l_poc);
+    h264_dpb_pack_col_entry(d3, 0, m0r3[0], m0r3[0], false, snap_uids, snap_pocs, sc, l_uid, l_poc);
+    h264_dpb_pack_col_entry(d3, 12, m0r3[3], m0r3[3], false, snap_uids, snap_pocs, sc, l_uid, l_poc);
+    return true;
+}
+
+checkfree inline fn h264_dpb_pack_col_mb_corners(
+    dst_i32:   i32[:],
+    mv_l0:     const H264Mv[:],
+    mv_l1:     const H264Mv[:],
+    info:      const H264MbDeblockInfo&,
+    base:      i64,
+    s4:        i64,
+    snap_uids: const i32[:],
+    snap_pocs: const i32[:],
+    sc:        i64,
+    have_l1:   bool,
+    l_uid:     i32&,
+    l_poc:     i32&,
+) -> bool {
+    if !have_l1 && info.is_intra { return h264_dpb_fill_col_mb_corners(dst_i32, base, s4, 0, 0, -1, -1); }
+    if info.mv_uniform {
+        return h264_dpb_pack_col_mb_corners_uniform(
+            dst_i32, mv_l0, mv_l1, base, s4, snap_uids, snap_pocs, sc, have_l1, l_uid, l_poc,
+        );
+    }
+    return h264_dpb_pack_col_mb_corners_grid(
+        dst_i32, mv_l0, mv_l1, base, s4, snap_uids, snap_pocs, sc, have_l1, l_uid, l_poc,
+    );
+}
+
+checkfree fn h264_dpb_pack_col_mvs_row(
+    dst_i32:      i32[:],
+    mv_l0:        const H264Mv[:],
+    mv_l1:        const H264Mv[:],
+    mb_info:      const H264MbDeblockInfo[:],
+    mb_w:         i64,
+    mb_y:         i64,
+    snap_uids:    const i32[:],
+    snap_pocs:    const i32[:],
+    cnt:          i64,
+    have_l1:      bool,
+    corners_only: bool = false,
 ) {
     guard mb_w > 0 && mb_y >= 0 else { return; }
     let s4 = mb_w * 4;
@@ -963,10 +1099,17 @@ checkfree fn h264_dpb_pack_col_mvs_row(
     var l_uid: i32 = -1;
     var l_poc: i32 = 0;
     for mb_x in mb_w {
-        let ok = h264_dpb_pack_col_mb(
-            dst_i32, mv_l0, mv_l1, info_row[mb_x], mv_row_base + mb_x * 4, s4,
-            snap_uids, snap_pocs, sc, have_l1, l_uid, l_poc,
-        );
+        let ok = if corners_only {
+            h264_dpb_pack_col_mb_corners(
+                dst_i32, mv_l0, mv_l1, info_row[mb_x], mv_row_base + mb_x * 4, s4,
+                snap_uids, snap_pocs, sc, have_l1, l_uid, l_poc,
+            )
+        } else {
+            h264_dpb_pack_col_mb(
+                dst_i32, mv_l0, mv_l1, info_row[mb_x], mv_row_base + mb_x * 4, s4,
+                snap_uids, snap_pocs, sc, have_l1, l_uid, l_poc,
+            )
+        };
         if !ok { return; }
     }
 }
@@ -1281,17 +1424,142 @@ checkfree inline fn h264_dpb_save_col_mb(
     return h264_dpb_save_col_mb_grid(dst, mv_l0, mv_l1, base, s4, snap_uids, snap_pocs, sc, have_l1, l_uid, l_poc);
 }
 
-checkfree fn h264_dpb_save_col_mvs_mb_range(
+checkfree inline fn h264_dpb_write_col_mb_corners(dst: H264ColMv[:], s4: i64, mb_x: i64, mb_y: i64, val: H264ColMv) {
+    let o0 = (mb_y * 4) * s4 + mb_x * 4;
+    let o3 = o0 + 3 * s4;
+    let e0 = o0 + 4;
+    let e3 = o3 + 4;
+    guard o0 >= 0 && o0 <= e0 && e0 <= dst.len && o3 >= 0 && o3 <= e3 && e3 <= dst.len else { return; }
+    let d0 = dst[o0..e0];
+    let d3 = dst[o3..e3];
+    guard d0.len >= 4 && d3.len >= 4 else { return; }
+    d0[0] = val;
+    d0[3] = val;
+    d3[0] = val;
+    d3[3] = val;
+}
+
+checkfree inline fn h264_dpb_save_col_mb_corners_grid(
     dst:       H264ColMv[:],
     mv_l0:     const H264Mv[:],
     mv_l1:     const H264Mv[:],
-    mb_info:   const H264MbDeblockInfo[:],
-    mb_w:      i64,
-    mb_h:      i64,
+    o0:        i64,
+    s4:        i64,
     snap_uids: const i32[:],
     snap_pocs: const i32[:],
-    cnt:       i64,
+    sc:        i64,
     have_l1:   bool,
+    l_uid:     i32&,
+    l_poc:     i32&,
+) -> bool {
+    let o3 = o0 + 3 * s4;
+    let e0 = o0 + 4;
+    let e3 = o3 + 4;
+    guard o0 >= 0 && o0 <= e0 && e0 <= dst.len && e0 <= mv_l0.len && o3 >= 0 && o3 <= e3 && e3 <= dst.len && e3 <= mv_l0.len else {
+        return false;
+    }
+    let d0 = dst[o0..e0];
+    let d3 = dst[o3..e3];
+    let m0r0 = mv_l0[o0..e0];
+    let m0r3 = mv_l0[o3..e3];
+    guard d0.len >= 4 && d3.len >= 4 && m0r0.len >= 4 && m0r3.len >= 4 else { return false; }
+    if have_l1 && e0 <= mv_l1.len && e3 <= mv_l1.len {
+        let m1r0 = mv_l1[o0..e0];
+        let m1r3 = mv_l1[o3..e3];
+        guard m1r0.len >= 4 && m1r3.len >= 4 else { return false; }
+        d0[0] = h264_dpb_col_mv_from_pair(m0r0[0], m1r0[0], true, snap_uids, snap_pocs, sc, l_uid, l_poc);
+        d0[3] = h264_dpb_col_mv_from_pair(m0r0[3], m1r0[3], true, snap_uids, snap_pocs, sc, l_uid, l_poc);
+        d3[0] = h264_dpb_col_mv_from_pair(m0r3[0], m1r3[0], true, snap_uids, snap_pocs, sc, l_uid, l_poc);
+        d3[3] = h264_dpb_col_mv_from_pair(m0r3[3], m1r3[3], true, snap_uids, snap_pocs, sc, l_uid, l_poc);
+        return true;
+    }
+    d0[0] = h264_dpb_col_mv_from_pair(m0r0[0], m0r0[0], false, snap_uids, snap_pocs, sc, l_uid, l_poc);
+    d0[3] = h264_dpb_col_mv_from_pair(m0r0[3], m0r0[3], false, snap_uids, snap_pocs, sc, l_uid, l_poc);
+    d3[0] = h264_dpb_col_mv_from_pair(m0r3[0], m0r3[0], false, snap_uids, snap_pocs, sc, l_uid, l_poc);
+    d3[3] = h264_dpb_col_mv_from_pair(m0r3[3], m0r3[3], false, snap_uids, snap_pocs, sc, l_uid, l_poc);
+    return true;
+}
+
+checkfree inline fn h264_dpb_save_col_mb_corners(
+    dst:       H264ColMv[:],
+    mv_l0:     const H264Mv[:],
+    mv_l1:     const H264Mv[:],
+    info:      const H264MbDeblockInfo&,
+    mb_x:      i64,
+    mb_y:      i64,
+    s4:        i64,
+    snap_uids: const i32[:],
+    snap_pocs: const i32[:],
+    sc:        i64,
+    have_l1:   bool,
+    l_uid:     i32&,
+    l_poc:     i32&,
+) -> bool {
+    if !have_l1 && info.is_intra {
+        h264_dpb_write_col_mb_corners(dst, s4, mb_x, mb_y, H264ColMv {});
+        return true;
+    }
+    let o0 = (mb_y * 4) * s4 + mb_x * 4;
+    guard o0 >= 0 && o0 < mv_l0.len else { return false; }
+    if info.mv_uniform {
+        let m1 = if have_l1 && o0 < mv_l1.len { mv_l1[o0] } else { H264Mv { ref_idx: -1 } };
+        let cmv = h264_dpb_col_mv_from_pair(mv_l0[o0], m1, have_l1, snap_uids, snap_pocs, sc, l_uid, l_poc);
+        h264_dpb_write_col_mb_corners(dst, s4, mb_x, mb_y, cmv);
+        return true;
+    }
+    return h264_dpb_save_col_mb_corners_grid(dst, mv_l0, mv_l1, o0, s4, snap_uids, snap_pocs, sc, have_l1, l_uid, l_poc);
+}
+
+checkfree inline fn h264_dpb_save_col_mvs_row(
+    dst:          H264ColMv[:],
+    mv_l0:        const H264Mv[:],
+    mv_l1:        const H264Mv[:],
+    mb_info:      const H264MbDeblockInfo[:],
+    mb_w:         i64,
+    mb_y:         i64,
+    s4:           i64,
+    snap_uids:    const i32[:],
+    snap_pocs:    const i32[:],
+    sc:           i64,
+    have_l1:      bool,
+    corners_only: bool,
+    l_uid:        i32&,
+    l_poc:        i32&,
+) -> bool {
+    let mb_row = mb_y * mb_w;
+    let mb_row_end = mb_row + mb_w;
+    guard mb_row >= 0 && mb_row <= mb_row_end && mb_row_end <= mb_info.len else { return false; }
+    let info_row = mb_info[mb_row..mb_row_end];
+    guard info_row.len >= mb_w else { return false; }
+    for mb_x in mb_w {
+        let ok = if corners_only {
+            h264_dpb_save_col_mb_corners(
+                dst, mv_l0, mv_l1, info_row[mb_x], mb_x, mb_y, s4,
+                snap_uids, snap_pocs, sc, have_l1, l_uid, l_poc,
+            )
+        } else {
+            h264_dpb_save_col_mb(
+                dst, mv_l0, mv_l1, info_row[mb_x], mb_x, mb_y, s4,
+                snap_uids, snap_pocs, sc, have_l1, l_uid, l_poc,
+            )
+        };
+        if !ok { return false; }
+    }
+    return true;
+}
+
+checkfree fn h264_dpb_save_col_mvs_mb_range(
+    dst:          H264ColMv[:],
+    mv_l0:        const H264Mv[:],
+    mv_l1:        const H264Mv[:],
+    mb_info:      const H264MbDeblockInfo[:],
+    mb_w:         i64,
+    mb_h:         i64,
+    snap_uids:    const i32[:],
+    snap_pocs:    const i32[:],
+    cnt:          i64,
+    have_l1:      bool,
+    corners_only: bool = false,
 ) {
     let n_mb = mb_w * mb_h;
     let s4 = mb_w * 4;
@@ -1304,17 +1572,10 @@ checkfree fn h264_dpb_save_col_mvs_mb_range(
     var l_uid: i32 = -1;
     var l_poc: i32 = 0;
     for mb_y in mb_h {
-        let mb_row = mb_y * mb_w;
-        let mb_row_end = mb_row + mb_w;
-        guard mb_row >= 0 && mb_row <= mb_row_end && mb_row_end <= mb_info.len else { return; }
-        let info_row = mb_info[mb_row..mb_row_end];
-        guard info_row.len >= mb_w else { return; }
-        for mb_x in mb_w {
-            let ok = h264_dpb_save_col_mb(
-                dst, mv_l0, mv_l1, info_row[mb_x], mb_x, mb_y, s4,
-                snap_uids, snap_pocs, sc, have_l1, l_uid, l_poc,
-            );
-            if !ok { return; }
+        if !h264_dpb_save_col_mvs_row(
+            dst, mv_l0, mv_l1, mb_info, mb_w, mb_y, s4, snap_uids, snap_pocs, sc, have_l1, corners_only, l_uid, l_poc,
+        ) {
+            return;
         }
     }
 }
@@ -1481,15 +1742,16 @@ fn h264_dpb_reclaim_slot(dpb: H264Dpb&, is_ref: bool) -> i32 {
 }
 
 fn h264_dpb_store_ref_col_mvs(
-    dpb:       H264Dpb&,
-    dst_slot:  i32,
-    sh:        const H264SliceHdr&,
-    mv_l0:     const H264Mv[:],
-    mv_l1:     const H264Mv[:],
-    have_l1:   bool,
-    mb_info:   const H264MbDeblockInfo[:],
-    snap_uids: const i32[:],
-    snap_pocs: const i32[:],
+    dpb:          H264Dpb&,
+    dst_slot:     i32,
+    sh:           const H264SliceHdr&,
+    mv_l0:        const H264Mv[:],
+    mv_l1:        const H264Mv[:],
+    have_l1:      bool,
+    mb_info:      const H264MbDeblockInfo[:],
+    snap_uids:    const i32[:],
+    snap_pocs:    const i32[:],
+    corners_only: bool = false,
 ) {
     let n4 = dpb.mb_w * dpb.mb_h * 16;
     let s: i64 = dst_slot;
@@ -1503,7 +1765,7 @@ fn h264_dpb_store_ref_col_mvs(
     if dst_ok && mb_info.len >= dpb.mb_w * dpb.mb_h && mv_l0.len >= n4 && (!have_l1 || mv_l1.len >= n4) {
         h264_dpb_save_col_mvs_mb_range(
             dpb.col_mvs[base..end], mv_l0, mv_l1, mb_info, dpb.mb_w, dpb.mb_h,
-            snap_uids, snap_pocs, dpb.num_slots, have_l1,
+            snap_uids, snap_pocs, dpb.num_slots, have_l1, corners_only,
         );
         return;
     }
@@ -1549,7 +1811,10 @@ fn h264_dpb_store_frame_mb(
             dpb, dst_slot, sps, sh, store_ref, need_out, cur_is_lt, cur_lt, store_poc, mmco5, y, u, v,
         );
         if store_ref {
-            h264_dpb_store_ref_col_mvs(dpb, dst_slot, sh, mv_l0, mv_l1, have_l1, mb_info, snap_uids[..], snap_pocs[..]);
+            h264_dpb_store_ref_col_mvs(
+                dpb, dst_slot, sh, mv_l0, mv_l1, have_l1, mb_info, snap_uids[..], snap_pocs[..],
+                sps.direct_8x8_inf,
+            );
         }
     }
     return dst_slot;

@@ -1980,6 +1980,30 @@ checkfree fn h264_cabac_dec_sig_pack_4x4_bp(
     return n_sig;
 }
 
+checkfree inline fn h264_cabac_dequant_level4_bp(
+    abs_ctx:   u8[:],
+    r:         u32&,
+    off:       u64&,
+    bp:        i64&,
+    rbsp:      const u8[:],
+    mul:       i64,
+    round_add: i64,
+    sh_u:      u32,
+    num_eq1:   i64&,
+    num_gt1:   i64&,
+) -> i32 {
+    guard abs_ctx.len >= 10 else { return 0; }
+    let inc0 = if num_gt1 != 0 { 0 } else { h264_cabac_clamp_i64(1 + num_eq1, 1, 4) };
+    if h264_cabac_dec_bin_bl_bp(abs_ctx, r, off, bp, rbsp, inc0) == 0 {
+        num_eq1 += 1;
+        let sm:   i64 = 0 - (h264_cabac_dec_bypass_bp(r, off, bp, rbsp) as! i64);
+        let smul: i64 = (mul ^ sm) - sm;
+        return ((smul + round_add) >> sh_u) as! i32;
+    }
+    let sval = h264_cabac_dec_gt1_bp(abs_ctx, r, off, bp, rbsp, 4, num_gt1);
+    return ((sval * mul + round_add) >> sh_u) as! i32;
+}
+
 // Separate register-clean residual level + sparse inverse-quant loop for 4x4 blocks.
 checkfree fn h264_cabac_dec_dequant_levels_4x4_bp(
     ctx_arr:   u8[:],
@@ -2013,11 +2037,12 @@ checkfree fn h264_cabac_dec_dequant_levels_4x4_bp(
     for _ in n_sig {
         let idx = ((spack as! i64) + sp) & 15;
         spack >>= 4;
-        let sval = h264_cabac_dec_signed_level4_bp(abs_ctx, r, off, bp, rbsp, num_eq1, num_gt1);
         let p: i64 = dq_pack[idx];
         let rpos = p & 15;
         let mul = p >> 4;
-        scaled[rpos] = ((sval * mul + round_add) >> sh_u) as! i32;
+        scaled[rpos] = h264_cabac_dequant_level4_bp(
+            abs_ctx, r, off, bp, rbsp, mul, round_add, sh_u, num_eq1, num_gt1,
+        );
     }
     range = r;
     offset = off;
@@ -2101,11 +2126,12 @@ checkfree fn h264_cabac_dec_dequant_levels_8x8_pack_bp(
         guard rev >= 0 && rev < sig_pos.len else { break; }
         let idx: i64 = sig_pos[rev];
         guard idx >= 0 && idx < 64 else { break; }
-        let sval = h264_cabac_dec_signed_level4_bp(abs_ctx, r, off, bp, rbsp, num_eq1, num_gt1);
         let p:    i64 = dq_pack[idx];
         let rpos: i64 = p & 63;
         let mul:  i64 = p >> 6;
-        scaled[rpos] = ((sval * mul + round_add) >> sh_u) as! i32;
+        scaled[rpos] = h264_cabac_dequant_level4_bp(
+            abs_ctx, r, off, bp, rbsp, mul, round_add, sh_u, num_eq1, num_gt1,
+        );
     }
     range = r;
     offset = off;

@@ -334,7 +334,7 @@ checkfree fn h264_mt_commit_col_range(
     for ry in (c_from as! i64)..c_to {
         h264_dpb_pack_col_mvs_row(
             ctx.mt_col_i32[..], ctx.mv_grid[..], mv_l1, ctx.mb_deblock[..], ctx.mb_w, ry,
-            ctx.mt_snap_uids[..], ctx.mt_snap_pocs[..], dpb_num, have_l1,
+            ctx.mt_snap_uids[..], ctx.mt_snap_pocs[..], dpb_num, have_l1, ctx.mt_direct_8x8_inf,
         );
     }
     let c_to32 = c_to as! i32;
