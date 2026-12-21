@@ -399,13 +399,33 @@ fn vp8_read_intra_mb_mode(
     mb.ref_frame = VP8_REF_CURRENT;
 }
 
-checkfree inline fn vp8_clamp_mv(mv_x: i32, mv_y: i32, bounds: const Vp8MvClampRect&) -> i32, i32 {
-    var x = mv_x;
-    var y = mv_y;
+checkfree inline fn vp8_clamp_mv_inplace(x: i32&, y: i32&, bounds: const Vp8MvClampRect&) {
     if x < bounds.to_left { x = bounds.to_left; }
     if x > bounds.to_right { x = bounds.to_right; }
     if y < bounds.to_top { y = bounds.to_top; }
     if y > bounds.to_bottom { y = bounds.to_bottom; }
+}
+
+checkfree inline fn vp8_apply_mv_bias_inplace(
+    src_ref:   i32,
+    cur_ref:   i32,
+    sign_bias: const bool[:],
+    mv_x:      i32&,
+    mv_y:      i32&,
+) {
+    let sr: i64 = src_ref;
+    let cr: i64 = cur_ref;
+    guard sr >= 0 && sr < sign_bias.len && cr >= 0 && cr < sign_bias.len else { return; }
+    if sign_bias[sr] != sign_bias[cr] {
+        mv_x = -mv_x;
+        mv_y = -mv_y;
+    }
+}
+
+checkfree inline fn vp8_clamp_mv(mv_x: i32, mv_y: i32, bounds: const Vp8MvClampRect&) -> i32, i32 {
+    var x = mv_x;
+    var y = mv_y;
+    vp8_clamp_mv_inplace(x, y, bounds);
     return x, y;
 }
 
@@ -509,7 +529,9 @@ inline fn vp8_accum_near_mv(
         return idx;
     }
     var nidx = idx;
-    let bx, by = vp8_apply_mv_bias(nbr.ref_frame, cur_ref, sb, nbr.mv_x, nbr.mv_y);
+    var bx = nbr.mv_x;
+    var by = nbr.mv_y;
+    vp8_apply_mv_bias_inplace(nbr.ref_frame, cur_ref, sb, bx, by);
     if !dup_chk || bx != near_x[nidx] || by != near_y[nidx] {
         nidx += 1;
         near_x[nidx] = bx;
@@ -725,25 +747,33 @@ inline fn vp8_apply_inter_mv_mode(
 ) {
     let ym = mb.y_mode;
     if ym == VP8_NEARESTMV {
-        let cx, cy = vp8_clamp_mv(near_x[1], near_y[1], bounds);
+        var cx = near_x[1];
+        var cy = near_y[1];
+        vp8_clamp_mv_inplace(cx, cy, bounds);
         mb.mv_x = cx;
         mb.mv_y = cy;
     } else if ym == VP8_NEARMV {
-        let cx, cy = vp8_clamp_mv(near_x[2], near_y[2], bounds);
+        var cx = near_x[2];
+        var cy = near_y[2];
+        vp8_clamp_mv_inplace(cx, cy, bounds);
         mb.mv_x = cx;
         mb.mv_y = cy;
     } else if ym == VP8_ZEROMV {
         mb.mv_x = 0;
         mb.mv_y = 0;
     } else if ym == VP8_NEWMV {
-        let bx, by = vp8_clamp_mv(near_x[0], near_y[0], bounds);
+        var bx = near_x[0];
+        var by = near_y[0];
+        vp8_clamp_mv_inplace(bx, by, bounds);
         var dx: i32 = 0;
         var dy: i32 = 0;
         vp8_read_mv(rng, val, bc, pos_ov, src, ent.mv_probs[..], dx, dy);
         mb.mv_x = bx + dx;
         mb.mv_y = by + dy;
     } else {
-        let bx, by = vp8_clamp_mv(near_x[0], near_y[0], bounds);
+        var bx = near_x[0];
+        var by = near_y[0];
+        vp8_clamp_mv_inplace(bx, by, bounds);
         vp8_read_split_mv(rng, val, bc, pos_ov, src, mb, left, above, ent, bx, by);
     }
 }
