@@ -642,7 +642,7 @@ static void test_common_simd_and_color(void) {
         assert(memcmp(pack_on, pack_off, 37) == 0);
         ktv_copy_u10_to_u8_le_rect((ktv_bytes_rw){u10_off, sizeof(u10_off)}, 76, (ktv_u16_ro){u10src, 160}, 5, 41, 37, 3);
         assert(memcmp(u10_on, u10_off, sizeof(u10_on)) == 0);
-        assert((u10_on[0] | ((uint16_t)u10_on[1] << 8)) == (u10src[5] & 0x03FFu));
+        assert(((uint32_t)u10_on[0] | ((uint32_t)u10_on[1] << 8)) == (uint32_t)(u10src[5] & 0x03FFu));
 
         ktv_set_simd_enable(orig_en);
         assert(ktv_simd_caps() == orig_caps);
