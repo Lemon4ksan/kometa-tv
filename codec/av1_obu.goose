@@ -272,7 +272,7 @@ struct Av1FrameHeader {
     tile_grp_end:               i32                = 0,
 }
 
-fn av1_get_poc_diff(bits: i32, a: i32, b: i32) -> i32 {
+checkfree inline fn av1_get_poc_diff(bits: i32, a: i32, b: i32) -> i32 {
     if bits <= 0 { return 0; }
     let diff = a - b;
     let m: i32 = 1 << ((bits - 1) as! u32);

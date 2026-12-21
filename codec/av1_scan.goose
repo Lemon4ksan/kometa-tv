@@ -255,12 +255,12 @@ const AV1_SCAN_32X32: u16[1024] = [
     863, 895, 926, 957, 988, 1019, 1020, 989, 958, 927, 959, 990, 1021, 1022, 991, 1023,
 ];
 
-fn av1_scan_pick(tbl: const u16[:], idx: i64) -> i64 {
+checkfree inline fn av1_scan_pick(tbl: const u16[:], idx: i64) -> i64 {
     guard idx >= 0 && idx < tbl.len else { return 0; }
     return tbl[idx];
 }
 
-fn av1_scan_table_hi(txsz: i32) -> const u16[:] {
+checkfree inline fn av1_scan_table_hi(txsz: i32) -> const u16[:] {
     if txsz == 9 || txsz == 17 { return AV1_SCAN_16X32[..]; }
     if txsz == 10 || txsz == 18 { return AV1_SCAN_32X16[..]; }
     if txsz == 13 { return AV1_SCAN_4X16[..]; }
@@ -270,7 +270,7 @@ fn av1_scan_table_hi(txsz: i32) -> const u16[:] {
     return AV1_SCAN_32X32[..];
 }
 
-fn av1_scan_table(txsz: i32) -> const u16[:] {
+checkfree inline fn av1_scan_table(txsz: i32) -> const u16[:] {
     if txsz == 0 { return AV1_SCAN_4X4[..]; }
     if txsz == 1 { return AV1_SCAN_8X8[..]; }
     if txsz == 2 { return AV1_SCAN_16X16[..]; }
@@ -282,6 +282,6 @@ fn av1_scan_table(txsz: i32) -> const u16[:] {
     return av1_scan_table_hi(txsz);
 }
 
-fn av1_scan_pos(txsz: i32, idx: i64) -> i64 {
+checkfree inline fn av1_scan_pos(txsz: i32, idx: i64) -> i64 {
     return av1_scan_pick(av1_scan_table(txsz), idx);
 }

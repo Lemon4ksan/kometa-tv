@@ -456,8 +456,21 @@ fn av1_mask_inter_inner_h(f: Av1Filter&, txa: const u8[:], by4: i32, bx4: i32, w
     }
 }
 
-fn av1_mask_edges_inter_splits(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i32, skip: bool, max_tx: i32, tm0: u16, tm1: u16, a: u8[:], l: u8[:]) {
-    var txa: u8[4096] = [0; 4096];
+fn av1_mask_edges_inter_splits_buf(
+    f:      Av1Filter&,
+    txa:    u8[:],
+    by4:    i32,
+    bx4:    i32,
+    w4:     i32,
+    h4:     i32,
+    skip:   bool,
+    max_tx: i32,
+    tm0:    u16,
+    tm1:    u16,
+    a:      u8[:],
+    l:      u8[:],
+) {
+    guard txa.len >= 4096 else { return; }
     let tw = AV1_TXFM_DIMS[max_tx * 8] as! i32;
     let th = AV1_TXFM_DIMS[max_tx * 8 + 1] as! i32;
     var yo: i32 = 0;
@@ -466,7 +479,7 @@ fn av1_mask_edges_inter_splits(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i
         var xo: i32 = 0;
         var x = 0;
         while x < w4 {
-            av1_decomp_tx(txa[..], max_tx, 0, yo, xo, tm0, tm1);
+            av1_decomp_tx(txa, max_tx, 0, yo, xo, tm0, tm1);
             x += tw; xo += 1;
         }
         y += th; yo += 1;
@@ -478,11 +491,16 @@ fn av1_mask_edges_inter_splits(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i
         av1_or_fy(f, 1, by4, av1_imin(txa[2048 + xi], a[xi]), bx4 + xi);
     }
     if !skip {
-        av1_mask_inter_inner_v(f, txa[..], by4, bx4, w4, h4);
-        av1_mask_inter_inner_h(f, txa[..], by4, bx4, w4, h4);
+        av1_mask_inter_inner_v(f, txa, by4, bx4, w4, h4);
+        av1_mask_inter_inner_h(f, txa, by4, bx4, w4, h4);
     }
     for yi in 0..h4 { l[yi] = txa[yi * 32 + w4 - 1]; }
     for xi in 0..w4 { a[xi] = txa[2048 + (h4 - 1) * 32 + xi]; }
+}
+
+fn av1_mask_edges_inter_splits(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i32, skip: bool, max_tx: i32, tm0: u16, tm1: u16, a: u8[:], l: u8[:]) {
+    var txa: u8[4096] = [0; 4096];
+    av1_mask_edges_inter_splits_buf(f, txa[..], by4, bx4, w4, h4, skip, max_tx, tm0, tm1, a, l);
 }
 
 fn av1_mask_edges_inter_grid(
@@ -496,21 +514,29 @@ fn av1_mask_edges_inter_grid(
     lwc: i32,
     lhc: i32,
 ) {
+    let vmask: u32 = ((((1 as! u64) << (h4 as! u32)) - 1) << (by4 as! u32)) as! u32;
+    let vm0 = (vmask & 65535) as! u16;
+    let vm1 = (vmask >> 16) as! u16;
     var x = tw;
     while x < w4 {
-        for yi in 0..h4 { av1_or_fy(f, 0, bx4 + x, lwc, by4 + yi); }
+        if vm0 != 0 { f.filter_y[av1_fy_idx(0, bx4 + x, lwc, 0)] |= vm0; }
+        if vm1 != 0 { f.filter_y[av1_fy_idx(0, bx4 + x, lwc, 1)] |= vm1; }
         x += tw;
     }
+    let mask: u32 = ((((1 as! u64) << (w4 as! u32)) - 1) << (bx4 as! u32)) as! u32;
+    let m0 = (mask & 65535) as! u16;
+    let m1 = (mask >> 16) as! u16;
     var y = th;
     while y < h4 {
-        for xi in 0..w4 { av1_or_fy(f, 1, by4 + y, lhc, bx4 + xi); }
+        if m0 != 0 { f.filter_y[av1_fy_idx(1, by4 + y, lhc, 0)] |= m0; }
+        if m1 != 0 { f.filter_y[av1_fy_idx(1, by4 + y, lhc, 1)] |= m1; }
         y += th;
     }
 }
 
-fn av1_mask_edges_inter(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i32, skip: bool, max_tx: i32, tm0: u16, tm1: u16, a: u8[:], l: u8[:]) {
+fn av1_mask_edges_inter_buf(f: Av1Filter&, txa: u8[:], by4: i32, bx4: i32, w4: i32, h4: i32, skip: bool, max_tx: i32, tm0: u16, tm1: u16, a: u8[:], l: u8[:]) {
     if (tm0 != 0 || tm1 != 0) && max_tx != 0 {
-        av1_mask_edges_inter_splits(f, by4, bx4, w4, h4, skip, max_tx, tm0, tm1, a, l);
+        av1_mask_edges_inter_splits_buf(f, txa, by4, bx4, w4, h4, skip, max_tx, tm0, tm1, a, l);
         return;
     }
     let base = max_tx * 8;
@@ -529,7 +555,33 @@ fn av1_mask_edges_inter(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i32, ski
     for xi in 0..w4 { a[xi] = lhc as! u8; }
 }
 
-fn av1_fill_lf_lvl_plane(lvl: u8[:], b4_stride: i64, bx4: i32, by4: i32, w4: i32, h4: i32, v0: u8, v1: u8, slot: i64) {
+fn av1_mask_edges_inter(f: Av1Filter&, by4: i32, bx4: i32, w4: i32, h4: i32, skip: bool, max_tx: i32, tm0: u16, tm1: u16, a: u8[:], l: u8[:]) {
+    if (tm0 != 0 || tm1 != 0) && max_tx != 0 {
+        av1_mask_edges_inter_splits(f, by4, bx4, w4, h4, skip, max_tx, tm0, tm1, a, l);
+        return;
+    }
+    var dummy: u8[1] = [0];
+    av1_mask_edges_inter_buf(f, dummy[..], by4, bx4, w4, h4, skip, max_tx, tm0, tm1, a, l);
+}
+
+inline fn av1_fill_lf_lvl_plane(lvl: u8[:], b4_stride: i64, bx4: i32, by4: i32, w4: i32, h4: i32, v0: u8, v1: u8, slot: i64) {
+    if w4 <= 4 && h4 <= 4 && bx4 >= 0 && by4 >= 0 && w4 > 0 && h4 > 0 && (slot == 0 || slot == 2) {
+        let step = b4_stride * 4;
+        var off = by4 * step + bx4 * 4 + slot;
+        let last = off + (h4 - 1) * step + (w4 - 1) * 4 + 1;
+        if last < lvl.len {
+            for _ in 0..h4 {
+                var r = off;
+                for _ in 0..w4 {
+                    lvl[r] = v0;
+                    lvl[r + 1] = v1;
+                    r += 4;
+                }
+                off += step;
+            }
+            return;
+        }
+    }
     ktv_av1_fill_lf_lvl_plane(lvl, b4_stride, bx4, by4, w4, h4, v0, v1, slot);
 }
 
@@ -582,8 +634,9 @@ fn av1_create_lf_mask_intra(
     av1_mask_edges_chroma(f, cby4 & (31 >> ss_ver), cbx4 & (31 >> ss_hor), cw4, ch4, false, uvtx, auv, luv, ss_hor, ss_ver);
 }
 
-fn av1_create_lf_mask_inter(
+fn av1_create_lf_mask_inter_buf(
     f:         Av1Filter&,
+    txa:       u8[:],
     lf_lvl:    u8[:],
     b4_stride: i64,
     lut_vals:  const u8[:],
@@ -613,7 +666,7 @@ fn av1_create_lf_mask_inter(
     let w4 = av1_imin(bw4, iw4 - bx4);
     let h4 = av1_imin(bh4, ih4 - by4);
     av1_fill_lf_lvl_plane(lf_lvl, b4_stride, bx4, by4, w4, h4, lut_vals[base], lut_vals[base + 16], 0);
-    av1_mask_edges_inter(f, by4 & 31, bx4 & 31, w4, h4, skip, max_ytx, tm0, tm1, ay, ly);
+    av1_mask_edges_inter_buf(f, txa, by4 & 31, bx4 & 31, w4, h4, skip, max_ytx, tm0, tm1, ay, ly);
     if !skip { av1_fill_noskip_mask(f, by4 & 31, bx4 & 31, w4, h4); }
     if !has_uv { return; }
     let cbx4 = bx4 >> ss_hor;
@@ -622,6 +675,37 @@ fn av1_create_lf_mask_inter(
     let ch4 = av1_imin((bh4 + ss_ver) >> ss_ver, ((ih4 + ss_ver) >> ss_ver) - cby4);
     av1_fill_lf_lvl_plane(lf_lvl, b4_stride, cbx4, cby4, cw4, ch4, lut_vals[base + 32], lut_vals[base + 48], 2);
     av1_mask_edges_chroma(f, cby4 & (31 >> ss_ver), cbx4 & (31 >> ss_hor), cw4, ch4, skip, uvtx, auv, luv, ss_hor, ss_ver);
+}
+
+fn av1_create_lf_mask_inter(
+    f:         Av1Filter&,
+    lf_lvl:    u8[:],
+    b4_stride: i64,
+    lut_vals:  const u8[:],
+    seg_id:    i32,
+    ref_slot:  i32,
+    is_global: i32,
+    bx4:       i32,
+    by4:       i32,
+    iw4:       i32,
+    ih4:       i32,
+    bw4:       i32,
+    bh4:       i32,
+    skip:      bool,
+    max_ytx:   i32,
+    tm0:       u16,
+    tm1:       u16,
+    uvtx:      i32,
+    ss_hor:    i32,
+    ss_ver:    i32,
+    has_uv:    bool,
+    ay:        u8[:],
+    ly:        u8[:],
+    auv:       u8[:],
+    luv:       u8[:],
+) {
+    var txa: u8[4096] = [0; 4096];
+    av1_create_lf_mask_inter_buf(f, txa[..], lf_lvl, b4_stride, lut_vals, seg_id, ref_slot, is_global, bx4, by4, iw4, ih4, bw4, bh4, skip, max_ytx, tm0, tm1, uvtx, ss_hor, ss_ver, has_uv, ay, ly, auv, luv);
 }
 
 fn av1_loop_filter_sb_cell(
@@ -1066,17 +1150,55 @@ fn av1_cdef_find_dir(src: const u8[:], off: i64, stride: i64, variance: i32&) ->
     return d;
 }
 
-fn av1_cdef_pack_one_sb(f: const Av1Filter&, cidx: u8[:], coff: i64, nsm: u16[:], noff: i64) {
+checkfree inline fn av1_cdef_pack_one_sb(f: const Av1Filter&, cidx: u8[:], coff: i64, nsm: u16[:], noff: i64) {
+    guard coff >= 0 && coff + 4 <= cidx.len && noff >= 0 && noff + 32 <= nsm.len else { return; }
     for k in 4 { cidx[coff + k] = f.cdef_idx[k] as! u8; }
     for k in 32 { nsm[noff + k] = f.noskip_mask[k]; }
 }
 
-fn av1_cdef_pack_masks(masks: const Av1Filter[:], sb128w: i32, sb128h: i32, cidx: u8[:], nsm: u16[:]) {
+checkfree fn av1_cdef_pack_masks(masks: const Av1Filter[:], sb128w: i32, sb128h: i32, cidx: u8[:], nsm: u16[:]) {
     let nsb = (sb128w as! i64) * sb128h;
     let lim = if masks.len < nsb { masks.len } else { nsb };
     for i in 0..lim {
+        guard i < masks.len else { break; }
         av1_cdef_pack_one_sb(masks[i], cidx, i * 4, nsm, i * 32);
     }
+}
+
+fn av1_cdef_frame_with_bufs(
+    y:         u8[:],
+    u:         u8[:],
+    v:         u8[:],
+    pre_y:     const u8[:],
+    pre_u:     const u8[:],
+    pre_v:     const u8[:],
+    y_stride:  i64,
+    uv_stride: i64,
+    pw:        i32,
+    ph:        i32,
+    iw4:       i32,
+    ih4:       i32,
+    ss_hor:    i32,
+    ss_ver:    i32,
+    has_uv:    bool,
+    hdr:       const Av1FrameHeader&,
+    masks:     const Av1Filter[:],
+    sb128w:    i32,
+    cidx_buf:  u8[>..]&,
+    nsm_buf:   u16[>..]&,
+) {
+    let sb128h: i32 = (ih4 + 31) >> 5;
+    let nsb = (sb128w as! i64) * sb128h;
+    guard nsb > 0 && masks.len >= nsb else { return; }
+    if cidx_buf.len < nsb * 4 { cidx_buf.resize(nsb * 4, 255); }
+    if nsm_buf.len < nsb * 32 { nsm_buf.resize(nsb * 32, 0); }
+    av1_cdef_pack_masks(masks, sb128w, sb128h, cidx_buf[..], nsm_buf[..]);
+    ktv_av1_cdef_frame_u8(
+        y, u, v, pre_y, pre_u, pre_v, y_stride, uv_stride,
+        pw, ph, iw4, ih4, ss_hor, ss_ver, if has_uv { 1 } else { 0 },
+        hdr.cdef.damping, hdr.cdef.y_strength[..], hdr.cdef.uv_strength[..],
+        cidx_buf[0..(nsb * 4)], nsm_buf[0..(nsb * 32)], sb128w, sb128h,
+    );
 }
 
 fn av1_cdef_frame(
@@ -1099,19 +1221,48 @@ fn av1_cdef_frame(
     masks:     const Av1Filter[:],
     sb128w:    i32,
 ) {
+    var cidx_buf: u8[>..]  = [];
+    var nsm_buf:  u16[>..] = [];
+    av1_cdef_frame_with_bufs(
+        y, u, v, pre_y, pre_u, pre_v, y_stride, uv_stride,
+        pw, ph, iw4, ih4, ss_hor, ss_ver, has_uv, hdr, masks, sb128w, cidx_buf, nsm_buf,
+    );
+}
+
+fn av1_cdef_frame_u16_with_bufs(
+    y:         u16[:],
+    u:         u16[:],
+    v:         u16[:],
+    pre_y:     const u16[:],
+    pre_u:     const u16[:],
+    pre_v:     const u16[:],
+    y_stride:  i64,
+    uv_stride: i64,
+    pw:        i32,
+    ph:        i32,
+    iw4:       i32,
+    ih4:       i32,
+    ss_hor:    i32,
+    ss_ver:    i32,
+    has_uv:    bool,
+    hdr:       const Av1FrameHeader&,
+    masks:     const Av1Filter[:],
+    sb128w:    i32,
+    bd:        i32,
+    cidx_buf:  u8[>..]&,
+    nsm_buf:   u16[>..]&,
+) {
     let sb128h: i32 = (ih4 + 31) >> 5;
     let nsb = (sb128w as! i64) * sb128h;
     guard nsb > 0 && masks.len >= nsb else { return; }
-    var cidx_buf: u8[>..]  = [];
-    var nsm_buf:  u16[>..] = [];
-    cidx_buf.resize(nsb * 4, 255);
-    nsm_buf.resize(nsb * 32, 0);
+    if cidx_buf.len < nsb * 4 { cidx_buf.resize(nsb * 4, 255); }
+    if nsm_buf.len < nsb * 32 { nsm_buf.resize(nsb * 32, 0); }
     av1_cdef_pack_masks(masks, sb128w, sb128h, cidx_buf[..], nsm_buf[..]);
-    ktv_av1_cdef_frame_u8(
+    ktv_av1_cdef_frame_u16(
         y, u, v, pre_y, pre_u, pre_v, y_stride, uv_stride,
         pw, ph, iw4, ih4, ss_hor, ss_ver, if has_uv { 1 } else { 0 },
         hdr.cdef.damping, hdr.cdef.y_strength[..], hdr.cdef.uv_strength[..],
-        cidx_buf[..], nsm_buf[..], sb128w, sb128h,
+        cidx_buf[0..(nsb * 4)], nsm_buf[0..(nsb * 32)], sb128w, sb128h, bd,
     );
 }
 
@@ -1136,19 +1287,11 @@ fn av1_cdef_frame_u16(
     sb128w:    i32,
     bd:        i32,
 ) {
-    let sb128h: i32 = (ih4 + 31) >> 5;
-    let nsb = (sb128w as! i64) * sb128h;
-    guard nsb > 0 && masks.len >= nsb else { return; }
     var cidx_buf: u8[>..]  = [];
     var nsm_buf:  u16[>..] = [];
-    cidx_buf.resize(nsb * 4, 255);
-    nsm_buf.resize(nsb * 32, 0);
-    av1_cdef_pack_masks(masks, sb128w, sb128h, cidx_buf[..], nsm_buf[..]);
-    ktv_av1_cdef_frame_u16(
+    av1_cdef_frame_u16_with_bufs(
         y, u, v, pre_y, pre_u, pre_v, y_stride, uv_stride,
-        pw, ph, iw4, ih4, ss_hor, ss_ver, if has_uv { 1 } else { 0 },
-        hdr.cdef.damping, hdr.cdef.y_strength[..], hdr.cdef.uv_strength[..],
-        cidx_buf[..], nsm_buf[..], sb128w, sb128h, bd,
+        pw, ph, iw4, ih4, ss_hor, ss_ver, has_uv, hdr, masks, sb128w, bd, cidx_buf, nsm_buf,
     );
 }
 

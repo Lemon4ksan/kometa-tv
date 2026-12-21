@@ -24,9 +24,9 @@ struct Av1CdfContext {
     coef_eob_bin_512:     u16[32]         = [0; 32],
     coef_eob_bin_1024:    u16[32]         = [0; 32],
     coef_eob_base_tok:    u16[144]        = [0; 144],
-    coef_base_tok_2d:     u16[936]        = [0; 936],
-    coef_base_tok_1d:     u16[360]        = [0; 360],
-    coef_br_tok:          u16[672]        = [0; 672],
+    coef_base_tok_2d:     u64[234]        = [0; 234],
+    coef_base_tok_1d:     u64[90]         = [0; 90],
+    coef_br_tok:          u64[168]        = [0; 168],
     coef_eob_hi_bit:      u16[162]        = [0; 162],
     coef_skip:            u16[130]        = [0; 130],
     m_uv_mode:            u16[416]        = [0; 416],
@@ -90,6 +90,41 @@ fn av1_cdf_copy_u16(dst: u16[:], src: const u16[:], src_off: i64) {
     for i in dst.len { dst[i] = src[src_off + i]; }
 }
 
+fn av1_cdf_pack_u64(dst: u64[:], src: const u16[:], src_off: i64) {
+    for i in dst.len {
+        let b = src_off + i * 4;
+        dst[i] = src[b] |
+                 ((src[b + 1] as! u64) << 16) |
+                 ((src[b + 2] as! u64) << 32) |
+                 ((src[b + 3] as! u64) << 48);
+    }
+}
+
+fn av1_cdf_put_u64(dst: u16[:], pos: i64&, src: const u64[:]) {
+    guard pos >= 0 && pos + src.len * 4 <= dst.len else { return; }
+    for i in src.len {
+        let w = src[i];
+        let b = pos + i * 4;
+        dst[b] = (w & 0xffff) as! u16;
+        dst[b + 1] = ((w >> 16) & 0xffff) as! u16;
+        dst[b + 2] = ((w >> 32) & 0xffff) as! u16;
+        dst[b + 3] = (w >> 48) as! u16;
+    }
+    pos += src.len * 4;
+}
+
+fn av1_cdf_get_u64(src: const u16[:], pos: i64&, dst: u64[:]) {
+    guard pos >= 0 && pos + dst.len * 4 <= src.len else { return; }
+    for i in dst.len {
+        let b = pos + i * 4;
+        dst[i] = src[b] |
+                 ((src[b + 1] as! u64) << 16) |
+                 ((src[b + 2] as! u64) << 32) |
+                 ((src[b + 3] as! u64) << 48);
+    }
+    pos += dst.len * 4;
+}
+
 fn av1_cdf_zero_counts(buf: u16[:], groups: i64, stride: i64, count_idx: i64) {
     for g in groups { buf[g * stride + count_idx] = 0; }
 }
@@ -104,9 +139,9 @@ fn av1_cdf_init_coef(ctx: Av1CdfContext&, qcat: i64) {
     av1_cdf_copy_u16(ctx.coef_eob_bin_512[..], AV1_DEF_COEF_EOB_BIN_512[..], c * 32);
     av1_cdf_copy_u16(ctx.coef_eob_bin_1024[..], AV1_DEF_COEF_EOB_BIN_1024[..], c * 32);
     av1_cdf_copy_u16(ctx.coef_eob_base_tok[..], AV1_DEF_COEF_EOB_BASE_TOK[..], c * 144);
-    av1_cdf_copy_u16(ctx.coef_base_tok_2d[..], AV1_DEF_COEF_BASE_TOK_2D[..], c * 936);
-    av1_cdf_copy_u16(ctx.coef_base_tok_1d[..], AV1_DEF_COEF_BASE_TOK_1D[..], c * 360);
-    av1_cdf_copy_u16(ctx.coef_br_tok[..], AV1_DEF_COEF_BR_TOK[..], c * 672);
+    av1_cdf_pack_u64(ctx.coef_base_tok_2d[..], AV1_DEF_COEF_BASE_TOK_2D[..], c * 936);
+    av1_cdf_pack_u64(ctx.coef_base_tok_1d[..], AV1_DEF_COEF_BASE_TOK_1D[..], c * 360);
+    av1_cdf_pack_u64(ctx.coef_br_tok[..], AV1_DEF_COEF_BR_TOK[..], c * 672);
     av1_cdf_copy_u16(ctx.coef_eob_hi_bit[..], AV1_DEF_COEF_EOB_HI_BIT[..], c * 162);
     av1_cdf_copy_u16(ctx.coef_skip[..], AV1_DEF_COEF_SKIP[..], c * 130);
 }
@@ -199,9 +234,9 @@ fn av1_cdf_clear_coef_counts(dst: Av1CdfContext&) {
     av1_cdf_zero_counts(dst.coef_eob_bin_512[..], 2, 16, 9);
     av1_cdf_zero_counts(dst.coef_eob_bin_1024[..], 2, 16, 10);
     av1_cdf_zero_counts(dst.coef_eob_base_tok[..], 36, 4, 2);
-    av1_cdf_zero_counts(dst.coef_base_tok_2d[..], 9 * 26, 4, 3);
-    av1_cdf_zero_counts(dst.coef_base_tok_1d[..], 6 * 15, 4, 3);
-    av1_cdf_zero_counts(dst.coef_br_tok[..], 4 * 2 * 21, 4, 3);
+    for g in 234 { dst.coef_base_tok_2d[g] &= 0x0000ffffffffffff; }
+    for g in 90 { dst.coef_base_tok_1d[g] &= 0x0000ffffffffffff; }
+    for g in 168 { dst.coef_br_tok[g] &= 0x0000ffffffffffff; }
     av1_cdf_zero_counts(dst.coef_eob_hi_bit[..], 9 * 9, 2, 1);
     av1_cdf_zero_counts(dst.coef_skip[..], 5 * 13, 2, 1);
 }
@@ -359,13 +394,13 @@ fn av1_cdf_end_update(dst: Av1CdfContext&, src: const Av1CdfContext&, key_or_int
 
 const AV1_CDF_U16_LEN: i64 = 6254;
 
-fn av1_cdf_put_u16(dst: u16[:], pos: i64&, src: const u16[:]) {
+inline fn av1_cdf_put_u16(dst: u16[:], pos: i64&, src: const u16[:]) {
     guard pos >= 0 && pos + src.len <= dst.len else { return; }
     simd_copy_u16(dst[pos..(pos + src.len)], src);
     pos += src.len;
 }
 
-fn av1_cdf_get_u16(src: const u16[:], pos: i64&, dst: u16[:]) {
+inline fn av1_cdf_get_u16(src: const u16[:], pos: i64&, dst: u16[:]) {
     guard pos >= 0 && pos + dst.len <= src.len else { return; }
     simd_copy_u16(dst, src[pos..(pos + dst.len)]);
     pos += dst.len;
@@ -380,9 +415,9 @@ fn av1_cdf_pack_coef(ctx: const Av1CdfContext&, dst: u16[:], pos: i64&) {
     av1_cdf_put_u16(dst, pos, ctx.coef_eob_bin_512[..]);
     av1_cdf_put_u16(dst, pos, ctx.coef_eob_bin_1024[..]);
     av1_cdf_put_u16(dst, pos, ctx.coef_eob_base_tok[..]);
-    av1_cdf_put_u16(dst, pos, ctx.coef_base_tok_2d[..]);
-    av1_cdf_put_u16(dst, pos, ctx.coef_base_tok_1d[..]);
-    av1_cdf_put_u16(dst, pos, ctx.coef_br_tok[..]);
+    av1_cdf_put_u64(dst, pos, ctx.coef_base_tok_2d[..]);
+    av1_cdf_put_u64(dst, pos, ctx.coef_base_tok_1d[..]);
+    av1_cdf_put_u64(dst, pos, ctx.coef_br_tok[..]);
     av1_cdf_put_u16(dst, pos, ctx.coef_eob_hi_bit[..]);
     av1_cdf_put_u16(dst, pos, ctx.coef_skip[..]);
 }
@@ -473,9 +508,9 @@ fn av1_cdf_unpack_coef(src: const u16[:], pos: i64&, dst: Av1CdfContext&) {
     av1_cdf_get_u16(src, pos, dst.coef_eob_bin_512[..]);
     av1_cdf_get_u16(src, pos, dst.coef_eob_bin_1024[..]);
     av1_cdf_get_u16(src, pos, dst.coef_eob_base_tok[..]);
-    av1_cdf_get_u16(src, pos, dst.coef_base_tok_2d[..]);
-    av1_cdf_get_u16(src, pos, dst.coef_base_tok_1d[..]);
-    av1_cdf_get_u16(src, pos, dst.coef_br_tok[..]);
+    av1_cdf_get_u64(src, pos, dst.coef_base_tok_2d[..]);
+    av1_cdf_get_u64(src, pos, dst.coef_base_tok_1d[..]);
+    av1_cdf_get_u64(src, pos, dst.coef_br_tok[..]);
     av1_cdf_get_u16(src, pos, dst.coef_eob_hi_bit[..]);
     av1_cdf_get_u16(src, pos, dst.coef_skip[..]);
 }

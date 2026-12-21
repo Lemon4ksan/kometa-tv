@@ -120,7 +120,7 @@ struct Av1BlockCtx {
     pal_sz:    u8[32] = [0; 32],
 }
 
-checkfree fn av1_fill_u8(buf: u8[:], off: i64, cnt: i64, val: u8) {
+checkfree inline fn av1_fill_u8(buf: u8[:], off: i64, cnt: i64, val: u8) {
     if cnt <= 0 { return; }
     guard off >= 0 && off <= buf.len else { return; }
     let sub = buf[off..];
@@ -128,7 +128,7 @@ checkfree fn av1_fill_u8(buf: u8[:], off: i64, cnt: i64, val: u8) {
     for i in cnt { sub[i] = val; }
 }
 
-checkfree fn av1_fill_u16(buf: u16[:], off: i64, cnt: i64, val: u16) {
+checkfree inline fn av1_fill_u16(buf: u16[:], off: i64, cnt: i64, val: u16) {
     if cnt <= 0 { return; }
     guard off >= 0 && off <= buf.len else { return; }
     let sub = buf[off..];
@@ -136,7 +136,7 @@ checkfree fn av1_fill_u16(buf: u16[:], off: i64, cnt: i64, val: u16) {
     for i in cnt { sub[i] = val; }
 }
 
-checkfree fn av1_fill_i8(buf: i8[:], off: i64, cnt: i64, val: i8) {
+checkfree inline fn av1_fill_i8(buf: i8[:], off: i64, cnt: i64, val: i8) {
     if cnt <= 0 { return; }
     guard off >= 0 && off <= buf.len else { return; }
     let sub = buf[off..];
@@ -168,7 +168,7 @@ fn av1_reset_block_ctx(ctx: Av1BlockCtx&, keyframe: bool) {
     av1_fill_u8(ctx.pal_sz[..], 0, 32, 0);
 }
 
-fn av1_ctx_intra(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32, has_t: bool, has_l: bool) -> i64 {
+checkfree inline fn av1_ctx_intra(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32, has_t: bool, has_l: bool) -> i64 {
     if has_l && has_t {
         let c: i64 = (l.intra[by4] as! i64) + a.intra[bx4];
         return c + (if c == 2 { 1 } else { 0 });
@@ -178,35 +178,41 @@ fn av1_ctx_intra(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i3
     return 0;
 }
 
-fn av1_ctx_tx(a: const Av1BlockCtx&, l: const Av1BlockCtx&, lw: i32, lh: i32, by4: i32, bx4: i32) -> i64 {
+checkfree inline fn av1_ctx_tx(a: const Av1BlockCtx&, l: const Av1BlockCtx&, lw: i32, lh: i32, by4: i32, bx4: i32) -> i64 {
     return (if l.tx_intra[by4] >= (lh as! i8) { 1 } else { 0 }) +
            (if a.tx_intra[bx4] >= (lw as! i8) { 1 } else { 0 });
 }
 
-fn av1_ctx_partition(a: const Av1BlockCtx&, l: const Av1BlockCtx&, bl: i32, by8: i32, bx8: i32) -> i64 {
+checkfree inline fn av1_ctx_partition(a: const Av1BlockCtx&, l: const Av1BlockCtx&, bl: i32, by8: i32, bx8: i32) -> i64 {
     let sh: u32 = (4 - bl) as! u32;
     return ((a.partition[bx8] >> sh) & 1) + (((l.partition[by8] >> sh) & 1) << 1);
 }
 
-fn av1_gather_left_part_prob(pc: const u16[:], off: i64, bl: i32) -> u32 {
-    var out: i32 = (pc[off + AV1_PARTITION_H - 1] as! i32) - pc[off + AV1_PARTITION_H];
-    out += (pc[off + AV1_PARTITION_SPLIT - 1] as! i32) - pc[off + AV1_PARTITION_T_LEFT_SPLIT];
+checkfree inline fn av1_gather_left_part_prob(pc: const u16[:], off: i64, bl: i32) -> u32 {
+    guard off >= 0 && off <= pc.len else { return 0; }
+    let p = pc[off..];
+    guard p.len >= 10 else { return 0; }
+    var out: i32 = (p[AV1_PARTITION_H - 1] as! i32) - p[AV1_PARTITION_H];
+    out += (p[AV1_PARTITION_SPLIT - 1] as! i32) - p[AV1_PARTITION_T_LEFT_SPLIT];
     if bl != AV1_BL_128X128 {
-        out += (pc[off + AV1_PARTITION_H4 - 1] as! i32) - pc[off + AV1_PARTITION_H4];
+        out += (p[AV1_PARTITION_H4 - 1] as! i32) - p[AV1_PARTITION_H4];
     }
     return out as! u32;
 }
 
-fn av1_gather_top_part_prob(pc: const u16[:], off: i64, bl: i32) -> u32 {
-    var out: i32 = (pc[off + AV1_PARTITION_V - 1] as! i32) - pc[off + AV1_PARTITION_T_TOP_SPLIT];
-    out += pc[off + AV1_PARTITION_T_LEFT_SPLIT - 1];
+checkfree inline fn av1_gather_top_part_prob(pc: const u16[:], off: i64, bl: i32) -> u32 {
+    guard off >= 0 && off <= pc.len else { return 0; }
+    let p = pc[off..];
+    guard p.len >= 10 else { return 0; }
+    var out: i32 = (p[AV1_PARTITION_V - 1] as! i32) - p[AV1_PARTITION_T_TOP_SPLIT];
+    out += p[AV1_PARTITION_T_LEFT_SPLIT - 1];
     if bl != AV1_BL_128X128 {
-        out += (pc[off + AV1_PARTITION_V4 - 1] as! i32) - pc[off + AV1_PARTITION_T_RIGHT_SPLIT];
+        out += (p[AV1_PARTITION_V4 - 1] as! i32) - p[AV1_PARTITION_T_RIGHT_SPLIT];
     }
     return out as! u32;
 }
 
-fn av1_uv_inter_txtp(max_tx: i32, min_tx: i32, ytxtp: i32) -> i32 {
+checkfree inline fn av1_uv_inter_txtp(max_tx: i32, min_tx: i32, ytxtp: i32) -> i32 {
     if max_tx == AV1_TX_32X32 {
         return if ytxtp == AV1_IDTX { AV1_IDTX } else { AV1_DCT_DCT };
     }
@@ -217,7 +223,7 @@ fn av1_uv_inter_txtp(max_tx: i32, min_tx: i32, ytxtp: i32) -> i32 {
     return ytxtp;
 }
 
-fn av1_ctx_filter(a: const Av1BlockCtx&, l: const Av1BlockCtx&, comp: i32, dir: i32, r0: i32, by4: i32, bx4: i32) -> i64 {
+checkfree inline fn av1_ctx_filter(a: const Av1BlockCtx&, l: const Av1BlockCtx&, comp: i32, dir: i32, r0: i32, by4: i32, bx4: i32) -> i64 {
     let ref_i = r0 as! i8;
     let af:  i32 = if a.ref_i[bx4] == ref_i || a.ref_i[32 + bx4] == ref_i { a.filter[dir * 32 + bx4] } else { 3 };
     let lf:  i32 = if l.ref_i[by4] == ref_i || l.ref_i[32 + by4] == ref_i { l.filter[dir * 32 + by4] } else { 3 };
@@ -225,12 +231,12 @@ fn av1_ctx_filter(a: const Av1BlockCtx&, l: const Av1BlockCtx&, comp: i32, dir: 
     return comp * 4 + res;
 }
 
-fn av1_comp_single_ctx(intra: u8, bwd: i64) -> i64 {
+checkfree inline fn av1_comp_single_ctx(intra: u8, bwd: i64) -> i64 {
     if intra != 0 { return 3; }
     return 2 + bwd;
 }
 
-fn av1_ctx_comp_both(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32) -> i64 {
+checkfree inline fn av1_ctx_comp_both(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32) -> i64 {
     let ac = a.comp_type[bx4] != 0;
     let lc = l.comp_type[by4] != 0;
     let ab = if a.ref_i[bx4] >= 4 { 1 } else { 0 };
@@ -241,30 +247,30 @@ fn av1_ctx_comp_both(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4
     return if ab != lb { 1 } else { 0 };
 }
 
-fn av1_ctx_comp(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32, has_t: bool, has_l: bool) -> i64 {
+checkfree inline fn av1_ctx_comp(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32, has_t: bool, has_l: bool) -> i64 {
     if has_t && has_l { return av1_ctx_comp_both(a, l, by4, bx4); }
     if has_t { return if a.comp_type[bx4] != 0 { 3 } else if a.ref_i[bx4] >= 4 { 1 } else { 0 }; }
     if has_l { return if l.comp_type[by4] != 0 { 3 } else if l.ref_i[by4] >= 4 { 1 } else { 0 }; }
     return 1;
 }
 
-fn av1_has_uni_comp(e: const Av1BlockCtx&, off: i32) -> i64 {
+checkfree inline fn av1_has_uni_comp(e: const Av1BlockCtx&, off: i32) -> i64 {
     return if (e.ref_i[off] < 4) == (e.ref_i[32 + off] < 4) { 1 } else { 0 };
 }
 
-fn av1_ctx_comp_dir_one(e: const Av1BlockCtx&, off: i32) -> i64 {
+checkfree inline fn av1_ctx_comp_dir_one(e: const Av1BlockCtx&, off: i32) -> i64 {
     if e.intra[off] != 0 || e.comp_type[off] == 0 { return 2; }
     return 4 * av1_has_uni_comp(e, off);
 }
 
-fn av1_ctx_comp_dir_one_intra(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32, ai: bool) -> i64 {
+checkfree inline fn av1_ctx_comp_dir_one_intra(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32, ai: bool) -> i64 {
     let comp = if ai { l.comp_type[by4] } else { a.comp_type[bx4] };
     if comp == 0 { return 2; }
     let u = if ai { av1_has_uni_comp(l, by4) } else { av1_has_uni_comp(a, bx4) };
     return 1 + 2 * u;
 }
 
-fn av1_ctx_comp_dir_both_comp(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32) -> i64 {
+checkfree inline fn av1_ctx_comp_dir_both_comp(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32) -> i64 {
     let au = av1_has_uni_comp(a, bx4);
     let lu = av1_has_uni_comp(l, by4);
     if au == 0 && lu == 0 { return 0; }
@@ -272,7 +278,7 @@ fn av1_ctx_comp_dir_both_comp(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4:
     return 3 + (if (a.ref_i[bx4] == 4) == (l.ref_i[by4] == 4) { 1 } else { 0 });
 }
 
-fn av1_ctx_comp_dir_dual(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32, ac: bool, lc: bool) -> i64 {
+checkfree inline fn av1_ctx_comp_dir_dual(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32, ac: bool, lc: bool) -> i64 {
     if ac && lc { return av1_ctx_comp_dir_both_comp(a, l, by4, bx4); }
     let same = (a.ref_i[bx4] >= 4) == (l.ref_i[by4] >= 4);
     let sbit = if same { 1 } else { 0 };
@@ -281,7 +287,7 @@ fn av1_ctx_comp_dir_dual(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32,
     return if u == 0 { 1 } else { 3 + sbit };
 }
 
-fn av1_ctx_comp_dir_both(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32) -> i64 {
+checkfree inline fn av1_ctx_comp_dir_both(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32) -> i64 {
     let ai = a.intra[bx4] != 0;
     let li = l.intra[by4] != 0;
     if ai && li { return 2; }
@@ -289,14 +295,14 @@ fn av1_ctx_comp_dir_both(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32,
     return av1_ctx_comp_dir_dual(a, l, by4, bx4, a.comp_type[bx4] != 0, l.comp_type[by4] != 0);
 }
 
-fn av1_ctx_comp_dir(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32, has_t: bool, has_l: bool) -> i64 {
+checkfree inline fn av1_ctx_comp_dir(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32, has_t: bool, has_l: bool) -> i64 {
     if has_t && has_l { return av1_ctx_comp_dir_both(a, l, by4, bx4); }
     if has_l { return av1_ctx_comp_dir_one(l, by4); }
     if has_t { return av1_ctx_comp_dir_one(a, bx4); }
     return 2;
 }
 
-fn av1_ctx_jnt_comp(
+checkfree inline fn av1_ctx_jnt_comp(
     oh_bits: i32,
     poc:     i32,
     r0poc:   i32,
@@ -314,18 +320,18 @@ fn av1_ctx_jnt_comp(
     return off + ac + lc;
 }
 
-fn av1_ctx_mask_comp(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32) -> i64 {
+checkfree inline fn av1_ctx_mask_comp(a: const Av1BlockCtx&, l: const Av1BlockCtx&, by4: i32, bx4: i32) -> i64 {
     let ac: i32 = if a.comp_type[bx4] >= (AV1_COMP_INTER_SEG as! u8) { 1 } else if a.ref_i[bx4] == 6 { 3 } else { 0 };
     let lc: i32 = if l.comp_type[by4] >= (AV1_COMP_INTER_SEG as! u8) { 1 } else if l.ref_i[by4] == 6 { 3 } else { 0 };
     return av1_imin(ac + lc, 5);
 }
 
-fn av1_count_ref_in(r: i8, lo0: i8, hi0: i8, lo1: i8, hi1: i8, c0: i32&, c1: i32&) {
+checkfree inline fn av1_count_ref_in(r: i8, lo0: i8, hi0: i8, lo1: i8, hi1: i8, c0: i32&, c1: i32&) {
     if r >= lo0 && r <= hi0 { c0 += 1; }
     else if r >= lo1 && r <= hi1 { c1 += 1; }
 }
 
-fn av1_ctx_ref_range(
+checkfree inline fn av1_ctx_ref_range(
     a:     const Av1BlockCtx&,
     l:     const Av1BlockCtx&,
     by4:   i32,
@@ -351,12 +357,12 @@ fn av1_ctx_ref_range(
     return if c0 < c1 { 0 } else { 2 };
 }
 
-fn av1_ctx_drl(mvstack: const Av1RefMvCand[:], idx: i64) -> i64 {
+checkfree inline fn av1_ctx_drl(mvstack: const Av1RefMvCand[:], idx: i64) -> i64 {
     return (if mvstack[idx].weight < 640 { 1 } else { 0 }) +
            (if mvstack[idx + 1].weight < 640 { 1 } else { 0 });
 }
 
-fn av1_neg_deinterleave(diff: i32, ref_v: i32, max_v: i32) -> i32 {
+checkfree inline fn av1_neg_deinterleave(diff: i32, ref_v: i32, max_v: i32) -> i32 {
     if ref_v == 0 { return diff; }
     if ref_v >= max_v - 1 { return max_v - diff - 1; }
     if 2 * ref_v < max_v {
@@ -371,7 +377,7 @@ fn av1_neg_deinterleave(diff: i32, ref_v: i32, max_v: i32) -> i32 {
     return max_v - (diff + 1);
 }
 
-fn av1_get_prev_segid(by4: i32, bx4: i32, w4: i32, h4: i32, segmap: const u8[:], stride: i64) -> i32 {
+inline fn av1_get_prev_segid(by4: i32, bx4: i32, w4: i32, h4: i32, segmap: const u8[:], stride: i64) -> i32 {
     var seg_id:  i32 = 8;
     var row_off: i64 = by4 * stride + bx4;
     for _ in h4 {
@@ -399,12 +405,15 @@ fn av1_get_cur_segid(by4: i32, bx4: i32, has_t: bool, has_l: bool, segmap: const
     return 0;
 }
 
-inline fn av1_any_non_skip(buf: const u8[:], off: i64, cnt: i64) -> i64 {
-    for i in cnt { if buf[off + i] != 0x40 { return 1; } }
+checkfree inline fn av1_any_non_skip(buf: const u8[:], off: i64, cnt: i64) -> i64 {
+    guard off >= 0 && cnt >= 0 && off <= buf.len else { return 0; }
+    let sub = buf[off..];
+    guard cnt <= sub.len else { return 0; }
+    for i in cnt { if sub[i] != 0x40 { return 1; } }
     return 0;
 }
 
-fn av1_ctx_skip_chroma(
+inline fn av1_ctx_skip_chroma(
     a:      const u8[:],
     a_off:  i64,
     l:      const u8[:],
@@ -424,7 +433,21 @@ fn av1_ctx_skip_chroma(
     return 7 + (if not_one { 3 } else { 0 }) + av1_any_non_skip(a, a_off, tw4) + av1_any_non_skip(l, l_off, th4);
 }
 
-fn av1_ctx_skip(
+checkfree inline fn av1_ctx_skip_luma(a: const u8[:], a_off: i64, l: const u8[:], l_off: i64, tw4: i64, th4: i64) -> i64 {
+    guard a_off >= 0 && l_off >= 0 && tw4 > 0 && th4 > 0 && a_off <= a.len && l_off <= l.len else { return 0; }
+    let sa = a[a_off..];
+    let sl = l[l_off..];
+    guard tw4 <= sa.len && th4 <= sl.len else { return 0; }
+    var la: i32 = 0;
+    var ll: i32 = 0;
+    for i in tw4 { la |= sa[i]; }
+    for j in th4 { ll |= sl[j]; }
+    let idx: i64 = av1_imin(la & 0x3f, 4) * 5 + av1_imin(ll & 0x3f, 4);
+    guard idx >= 0 && idx < 25 else { return 0; }
+    return AV1_SKIP_CTX[idx];
+}
+
+checkfree inline fn av1_ctx_skip(
     tx:     i32,
     bs:     i32,
     a:      const u8[:],
@@ -435,19 +458,16 @@ fn av1_ctx_skip(
     ss_hor: i32,
     ss_ver: i32,
 ) -> i64 {
-    let lw:  i32 = AV1_TXFM_DIMS[tx * 8 + 2];
-    let lh:  i32 = AV1_TXFM_DIMS[tx * 8 + 3];
-    let tw4: i64 = 1 << lw;
-    let th4: i64 = 1 << lh;
+    guard tx >= 0 && tx < 19 && bs >= 0 && bs < 22 else { return 0; }
+    let lw:  i32 = (AV1_TXFM_DIMS[tx * 8 + 2] as! i32) & 7;
+    let lh:  i32 = (AV1_TXFM_DIMS[tx * 8 + 3] as! i32) & 7;
+    let tw4: i64 = 1 << (if lw <= 4 { lw } else { 4 });
+    let th4: i64 = 1 << (if lh <= 4 { lh } else { 4 });
     let blw: i32 = AV1_BLOCK_DIMS[bs * 4 + 2];
     let blh: i32 = AV1_BLOCK_DIMS[bs * 4 + 3];
     if chroma { return av1_ctx_skip_chroma(a, a_off, l, l_off, tw4, th4, lw, lh, blw, blh, ss_hor, ss_ver); }
     if blw == lw && blh == lh { return 0; }
-    var la: i32 = 0;
-    var ll: i32 = 0;
-    for i in tw4 { la |= a[a_off + i]; }
-    for j in th4 { ll |= l[l_off + j]; }
-    return AV1_SKIP_CTX[av1_imin(la & 0x3f, 4) * 5 + av1_imin(ll & 0x3f, 4)];
+    return av1_ctx_skip_luma(a, a_off, l, l_off, tw4, th4);
 }
 
 inline fn av1_ctx_dc_sign(tx: i32, a: const u8[:], a_off: i64, l: const u8[:], l_off: i64) -> i64 {
@@ -459,7 +479,7 @@ inline fn av1_ctx_dc_sign(tx: i32, a: const u8[:], a_off: i64, l: const u8[:], l
     return (if s != 0 { 1 } else { 0 }) + (if s > 0 { 1 } else { 0 });
 }
 
-fn av1_ctx_lo(levels: const u8[:], off: i64, tx_class: i32, hi_mag: i32&, lo_off: i64, x: i64, y: i64, stride: i64) -> i64 {
+inline fn av1_ctx_lo(levels: const u8[:], off: i64, tx_class: i32, hi_mag: i32&, lo_off: i64, x: i64, y: i64, stride: i64) -> i64 {
     var mag:    i32 = (levels[off + 1] as! i32) + levels[off + stride];
     var offset: i64 = 0;
     if tx_class == AV1_TX_CLASS_2D {
@@ -555,6 +575,20 @@ struct Av1TileState {
 root struct Av1TileWork {
     inited:          bool                = false,
     mt_ctx_id:       i64                 = -1,
+    mt_zc:           bool                = false,
+    zc_x0:           i32                 = 0,
+    zc_y0:           i32                 = 0,
+    zc_x1:           i32                 = 0,
+    zc_y1:           i32                 = 0,
+    zc_sb_y0:        i32                 = 0,
+    zc_tmp:          u8[>..]             = [],
+    zc_tmp16:        u16[>..]            = [],
+    zc_top_y:        u8[>..]             = [],
+    zc_top_u:        u8[>..]             = [],
+    zc_top_v:        u8[>..]             = [],
+    zc_top_y16:      u16[>..]            = [],
+    zc_top_u16:      u16[>..]            = [],
+    zc_top_v16:      u16[>..]            = [],
     tree128:         Av1EdgeNode[>..]    = [],
     tree64:          Av1EdgeNode[>..]    = [],
     last_col_lut:    Av1LastColLut       = av1_last_col_lut_new(),
@@ -571,6 +605,7 @@ root struct Av1TileWork {
     emu:             u8[>..]             = [],
     emu16:           u16[>..]            = [],
     levels:          u8[1280]            = [0; 1280],
+    txa_buf:         u8[4096]            = [0; 4096],
     edge_buf:        u8[512]             = [0; 512],
     edge_buf16:      u16[512]            = [0; 512],
     ii_tmp:          u8[1024]            = [0; 1024],
@@ -659,6 +694,8 @@ root struct Av1TileWork {
     in_cdf:          Av1CdfContext       = Av1CdfContext {},
     out_cdf:         Av1CdfContext       = Av1CdfContext {},
     slot_cdf:        Av1CdfContext[>..]  = [],
+    cdef_cidx:       u8[>..]             = [],
+    cdef_nsm:        u16[>..]            = [],
 }
 
 fn av1_work_init(w: Av1TileWork&) {
@@ -677,7 +714,7 @@ fn av1_work_init(w: Av1TileWork&) {
     w.inited = true;
 }
 
-fn av1_read_golomb(msac: Av1MsacDecoder&, src: const u8[:]) -> i32 {
+checkfree fn av1_read_golomb(msac: Av1MsacDecoder&, src: const u8[:]) -> i32 {
     var len: i32 = 0;
     var val: i64 = 1;
     while av1_msac_decode_bool_equi(msac, src) == 0 && len < 32 { len += 1; }

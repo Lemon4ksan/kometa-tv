@@ -67,10 +67,11 @@ extern fn ktv_av1_mc_prep_u16(
     bias:       i32,
 ) = "ktv_av1_mc_prep_u16";
 
-fn av1_subpel_tap_off(flt: i32, subpel: i32, sz: i64) -> i64 {
-    if subpel == 0 { return -1; }
-    let set_idx: i32 = if sz > 4 { flt } else { 3 + (flt & 1) };
-    return (set_idx * 15 + (subpel - 1)) * 8;
+checkfree inline fn av1_subpel_tap_off(flt: i32, subpel: i32, sz: i64) -> i64 {
+    let m = subpel & 15;
+    if m == 0 { return -1; }
+    let set_idx: i32 = if flt == AV1_FILTER_BILINEAR { 5 } else if sz > 4 { flt & 3 } else { 3 + (flt & 1) };
+    return ((set_idx as! i64) * 15 + (m - 1)) * 8;
 }
 
 fn av1_tap8_u8(src: const u8[:], off: i64, s: i64, foff: i64) -> i32 {
@@ -159,6 +160,16 @@ fn av1_mc_put_bilin_1d(
     }
 }
 
+inline fn av1_mc_bilin_can_c(src_off: i64, src_stride: i64, src_len: i64, w: i64, h: i64, mx: i32, my: i32) -> bool {
+    let pad_l: i64 = if mx != 0 { 3 } else { 0 };
+    let pad_r: i64 = if mx != 0 { 4 } else { 0 };
+    let pad_t: i64 = if my != 0 { 3 } else { 0 };
+    let pad_b: i64 = if my != 0 { 4 } else { 0 };
+    return w <= 128 && h <= 128 && src_stride >= w + pad_l + pad_r &&
+           src_off >= pad_t * src_stride + pad_l &&
+           src_off + (h - 1 + pad_b) * src_stride + w + pad_r <= src_len;
+}
+
 fn av1_mc_put(
     dst:        u8[:],
     dst_off:    i64,
@@ -174,11 +185,10 @@ fn av1_mc_put(
     flt_v:      i32,
     mid:        i16[:],
 ) {
-    if flt_h == AV1_FILTER_BILINEAR {
+    if flt_h == AV1_FILTER_BILINEAR && (mx != 0 || my != 0) && !av1_mc_bilin_can_c(src_off, src_stride, src.len, w, h, mx, my) {
         if mx != 0 && my != 0 { av1_mc_put_bilin_hv(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, my, mid); return; }
         if mx != 0 { av1_mc_put_bilin_1d(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, 1); return; }
-        if my != 0 { av1_mc_put_bilin_1d(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, my, src_stride); return; }
-        ktv_av1_mc_put_u8(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, -1, -1, mid);
+        av1_mc_put_bilin_1d(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, my, src_stride);
         return;
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
@@ -251,11 +261,10 @@ fn av1_mc_prep(
     flt_v:      i32,
     mid:        i16[:],
 ) {
-    if flt_h == AV1_FILTER_BILINEAR {
+    if flt_h == AV1_FILTER_BILINEAR && (mx != 0 || my != 0) && !av1_mc_bilin_can_c(src_off, src_stride, src.len, w, h, mx, my) {
         if mx != 0 && my != 0 { av1_mc_prep_bilin_hv(tmp, src, src_off, src_stride, w, h, mx, my, mid); return; }
         if mx != 0 { av1_mc_prep_bilin_1d(tmp, src, src_off, src_stride, w, h, mx, 1); return; }
-        if my != 0 { av1_mc_prep_bilin_1d(tmp, src, src_off, src_stride, w, h, my, src_stride); return; }
-        ktv_av1_mc_prep_u8(tmp, src, src_off, src_stride, w, h, -1, -1, mid);
+        av1_mc_prep_bilin_1d(tmp, src, src_off, src_stride, w, h, my, src_stride);
         return;
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
@@ -627,6 +636,35 @@ fn av1_blend_h(dst: u8[:], dst_off: i64, stride: i64, tmp: const u8[:], w: i64, 
     }
 }
 
+extern fn ktv_av1_emu_edge_u8(
+    bw:         i64,
+    bh:         i64,
+    iw:         i64,
+    ih:         i64,
+    x:          i64,
+    y:          i64,
+    dst:        u8[:],
+    dst_stride: i64,
+    ref_px:     const u8[:],
+    ref_off:    i64,
+    ref_stride: i64,
+) = "ktv_av1_emu_edge_u8";
+
+extern fn ktv_av1_emu_edge_u16(
+    bw:         i64,
+    bh:         i64,
+    iw:         i64,
+    ih:         i64,
+    x:          i64,
+    y:          i64,
+    dst:        u16[:],
+    dst_stride: i64,
+    ref_px:     const u16[:],
+    ref_off:    i64,
+    ref_stride: i64,
+    max_px:     i32,
+) = "ktv_av1_emu_edge_u16";
+
 fn av1_emu_edge(
     bw:         i64,
     bh:         i64,
@@ -640,35 +678,7 @@ fn av1_emu_edge(
     ref_off:    i64,
     ref_stride: i64,
 ) {
-    let ry = av1_iclip64(y, 0, ih - 1);
-    let rx = av1_iclip64(x, 0, iw - 1);
-    var rbase: i64 = ref_off + ry * ref_stride + rx;
-    let left_ext:  i64 = av1_iclip64(-x, 0, bw - 1);
-    let right_ext: i64 = av1_iclip64(x + bw - iw, 0, bw - 1);
-    let top_ext:   i64 = av1_iclip64(-y, 0, bh - 1);
-    let bot_ext:   i64 = av1_iclip64(y + bh - ih, 0, bh - 1);
-    let cw = bw - left_ext - right_ext;
-    let ch = bh - top_ext - bot_ext;
-    var blk = top_ext * dst_stride;
-    for _ in ch {
-        for i in cw { dst[blk + left_ext + i] = ref_px[rbase + i]; }
-        let lv = dst[blk + left_ext];
-        for i in left_ext { dst[blk + i] = lv; }
-        let rv = dst[blk + left_ext + cw - 1];
-        for i in right_ext { dst[blk + left_ext + cw + i] = rv; }
-        rbase += ref_stride;
-        blk += dst_stride;
-    }
-    let first_row = top_ext * dst_stride;
-    for ty in top_ext {
-        let doff = ty * dst_stride;
-        for i in bw { dst[doff + i] = dst[first_row + i]; }
-    }
-    let last_valid = (top_ext + ch - 1) * dst_stride;
-    for by in bot_ext {
-        let doff = (top_ext + ch + by) * dst_stride;
-        for i in bw { dst[doff + i] = dst[last_valid + i]; }
-    }
+    ktv_av1_emu_edge_u8(bw, bh, iw, ih, x, y, dst, dst_stride, ref_px, ref_off, ref_stride);
 }
 
 fn av1_superres_resize(
@@ -969,11 +979,10 @@ fn av1_mc_put_u16(
     bd:         i32,
 ) {
     let max_px: i32 = (1 << bd) - 1;
-    if flt_h == AV1_FILTER_BILINEAR {
+    if flt_h == AV1_FILTER_BILINEAR && (mx != 0 || my != 0) && (bd > 10 || !av1_mc_bilin_can_c(src_off, src_stride, src.len, w, h, mx, my)) {
         if mx != 0 && my != 0 { av1_mc_put_bilin_hv_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, my, mid, max_px); return; }
         if mx != 0 { av1_mc_put_bilin_1d_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, mx, 1, max_px); return; }
-        if my != 0 { av1_mc_put_bilin_1d_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, my, src_stride, max_px); return; }
-        ktv_av1_mc_put_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, -1, -1, mid, max_px);
+        av1_mc_put_bilin_1d_u16(dst, dst_off, dst_stride, src, src_off, src_stride, w, h, my, src_stride, max_px);
         return;
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
@@ -1038,11 +1047,10 @@ fn av1_mc_prep_u16(
     bd:         i32,
 ) {
     let bias: i32 = if bd > 8 { 8192 } else { 0 };
-    if flt_h == AV1_FILTER_BILINEAR {
+    if flt_h == AV1_FILTER_BILINEAR && (mx != 0 || my != 0) && (bd > 10 || !av1_mc_bilin_can_c(src_off, src_stride, src.len, w, h, mx, my)) {
         if mx != 0 && my != 0 { av1_mc_prep_bilin_hv_u16(tmp, src, src_off, src_stride, w, h, mx, my, mid, bias); return; }
         if mx != 0 { av1_mc_prep_bilin_1d_u16(tmp, src, src_off, src_stride, w, h, mx, 1, bias); return; }
-        if my != 0 { av1_mc_prep_bilin_1d_u16(tmp, src, src_off, src_stride, w, h, my, src_stride, bias); return; }
-        ktv_av1_mc_prep_u16(tmp, src, src_off, src_stride, w, h, -1, -1, mid, bias);
+        av1_mc_prep_bilin_1d_u16(tmp, src, src_off, src_stride, w, h, my, src_stride, bias);
         return;
     }
     let fh_off = av1_subpel_tap_off(flt_h, mx, w);
@@ -1415,35 +1423,7 @@ fn av1_emu_edge_u16(
     bd:         i32,
 ) {
     let max_px: i32 = (1 << bd) - 1;
-    let ry = av1_iclip64(y, 0, ih - 1);
-    let rx = av1_iclip64(x, 0, iw - 1);
-    var rbase: i64 = ref_off + ry * ref_stride + rx;
-    let left_ext:  i64 = av1_iclip64(-x, 0, bw - 1);
-    let right_ext: i64 = av1_iclip64(x + bw - iw, 0, bw - 1);
-    let top_ext:   i64 = av1_iclip64(-y, 0, bh - 1);
-    let bot_ext:   i64 = av1_iclip64(y + bh - ih, 0, bh - 1);
-    let cw = bw - left_ext - right_ext;
-    let ch = bh - top_ext - bot_ext;
-    var blk = top_ext * dst_stride;
-    for _ in ch {
-        for i in cw { dst[blk + left_ext + i] = av1_iclip(ref_px[rbase + i], 0, max_px) as! u16; }
-        let lv = dst[blk + left_ext];
-        for i in left_ext { dst[blk + i] = lv; }
-        let rv = dst[blk + left_ext + cw - 1];
-        for i in right_ext { dst[blk + left_ext + cw + i] = rv; }
-        rbase += ref_stride;
-        blk += dst_stride;
-    }
-    let first_row = top_ext * dst_stride;
-    for ty in top_ext {
-        let doff = ty * dst_stride;
-        for i in bw { dst[doff + i] = dst[first_row + i]; }
-    }
-    let last_valid = (top_ext + ch - 1) * dst_stride;
-    for by in bot_ext {
-        let doff = (top_ext + ch + by) * dst_stride;
-        for i in bw { dst[doff + i] = dst[last_valid + i]; }
-    }
+    ktv_av1_emu_edge_u16(bw, bh, iw, ih, x, y, dst, dst_stride, ref_px, ref_off, ref_stride, max_px);
 }
 
 fn av1_superres_resize_u16(
