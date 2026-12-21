@@ -1821,16 +1821,44 @@ checkfree inline fn h264_cabac_dec_bin_bp(
     return ((c ^ 1) & 1) as! i32;
 }
 
+checkfree inline fn h264_cabac_dec_bin_bl_bp(
+    ctx_arr: u8[:],
+    r:       u32&,
+    off:     u64&,
+    bp:      i64&,
+    rbsp:    const u8[:],
+    idx:     i64,
+) -> i32 {
+    guard idx >= 0 && idx < ctx_arr.len else { return 0; }
+    let c: u64 = ctx_arr[idx];
+    let st = (c & 127) as! i64;
+    let q = ((r & 0xC0) << 1) as! i64;
+    let lps_u8 = H264_CABAC_FLAT[q + st];
+    let lps: u32 = lps_u8;
+    let r_mps = r - lps;
+    let off_hi = (off >> 48) as! u32;
+    let lps_m = (((r_mps as! i32) - 1 - (off_hi as! i32)) >> 31) as! u32;
+    let lps_bit = (lps_m & 1) as! i64;
+    ctx_arr[idx] = H264_CABAC_FLAT[512 + st + (lps_bit << 7)];
+    let mps_sh = ((((r_mps as! i32) - 256) >> 31) as! u32) & 1;
+    let lps_sh: u32 = H264_CABAC_FLAT[768 + (lps_u8 as! i64)];
+    let sh = (mps_sh ^ ((mps_sh ^ lps_sh) & lps_m)) & 31;
+    let r_base = r_mps ^ ((r_mps ^ lps) & lps_m);
+    let sub = ((r_mps & lps_m) as! u64) << 48;
+    r = r_base << sh;
+    off = (off - sub) << sh;
+    if (off as! u32) == 0 { h264_cabac_refill_bp(off, bp, rbsp); }
+    return ((c ^ (lps_bit as! u64)) & 1) as! i32;
+}
+
 checkfree inline fn h264_cabac_dec_bypass_bp(r: u32, off: u64&, bp: i64&, rbsp: const u8[:]) -> i32 {
     off <<= 1;
     let r64 = (r as! u64) << 48;
-    var bit: i32 = 0;
-    if off >= r64 {
-        off -= r64;
-        bit = 1;
-    }
+    let diff: i32 = ((off >> 48) as! i32) - (r as! i32);
+    let ge_m: i32 = ~(diff >> 31);
+    off -= r64 & (ge_m as! u64);
     if (off as! u32) == 0 { h264_cabac_refill_bp(off, bp, rbsp); }
-    return bit;
+    return ge_m & 1;
 }
 
 checkfree inline fn h264_cabac_dec_eg0_level_bp(r: u32, off: u64&, bp: i64&, rbsp: const u8[:]) -> i32 {
@@ -1861,7 +1889,7 @@ checkfree inline fn h264_cabac_dec_gt1_bp(
     let inc1 = 5 + h264_cabac_clamp_i64(cur_gt1, 0, max_gt1);
     var abs_m1: i32 = 1;
     for _ in 13 {
-        if h264_cabac_dec_bin_bp(abs_ctx, r, off, bp, rbsp, inc1) == 0 { break; }
+        if h264_cabac_dec_bin_bl_bp(abs_ctx, r, off, bp, rbsp, inc1) == 0 { break; }
         abs_m1 += 1;
     }
     var mag: i32 = abs_m1 + 1;
@@ -1870,7 +1898,8 @@ checkfree inline fn h264_cabac_dec_gt1_bp(
     }
     let sign = h264_cabac_dec_bypass_bp(r, off, bp, rbsp);
     num_gt1 += 1;
-    let sval: i64 = if sign != 0 { -(mag as! i64) } else { mag };
+    let sm:   i64 = 0 - (sign as! i64);
+    let sval: i64 = (mag ^ sm) - sm;
     return h264_cabac_clamp_i64(sval, -32768, 32767);
 }
 
@@ -1886,10 +1915,10 @@ checkfree inline fn h264_cabac_dec_signed_level_bp(
 ) -> i64 {
     guard abs_ctx.len >= 10 else { return 0; }
     let inc0 = if num_gt1 != 0 { 0 } else { h264_cabac_clamp_i64(1 + num_eq1, 1, 4) };
-    if h264_cabac_dec_bin_bp(abs_ctx, r, off, bp, rbsp, inc0) == 0 {
+    if h264_cabac_dec_bin_bl_bp(abs_ctx, r, off, bp, rbsp, inc0) == 0 {
         num_eq1 += 1;
         let sign = h264_cabac_dec_bypass_bp(r, off, bp, rbsp);
-        return if sign != 0 { -1 } else { 1 };
+        return 1 - (sign << 1);
     }
     return h264_cabac_dec_gt1_bp(abs_ctx, r, off, bp, rbsp, max_gt1, num_gt1);
 }
@@ -1931,10 +1960,10 @@ checkfree fn h264_cabac_dec_sig_pack_4x4_bp(
     var n_sig: i64 = 0;
     var ended = false;
     for i in limit {
-        if h264_cabac_dec_bin_bp(sl, r, off, bp, rbsp, i) != 0 {
+        if h264_cabac_dec_bin_bl_bp(sl, r, off, bp, rbsp, i) != 0 {
             spack = (spack << 4) | (i as! u64);
             n_sig += 1;
-            if h264_cabac_dec_bin_bp(sl, r, off, bp, rbsp, i + 61) != 0 {
+            if h264_cabac_dec_bin_bl_bp(sl, r, off, bp, rbsp, i + 61) != 0 {
                 ended = true;
                 break;
             }
@@ -2019,12 +2048,12 @@ checkfree fn h264_cabac_dec_sig_pos_8x8_bp(
             byte_pos = bp;
             return n_sig;
         }
-        if h264_cabac_dec_bin_bp(sl, r, off, bp, rbsp, inc_sig) != 0 {
+        if h264_cabac_dec_bin_bl_bp(sl, r, off, bp, rbsp, inc_sig) != 0 {
             if n_sig < 64 {
                 sig_pos[n_sig] = i as! u8;
                 n_sig += 1;
             }
-            if h264_cabac_dec_bin_bp(sl, r, off, bp, rbsp, 15 + inc_last) != 0 {
+            if h264_cabac_dec_bin_bl_bp(sl, r, off, bp, rbsp, 15 + inc_last) != 0 {
                 range = r;
                 offset = off;
                 byte_pos = bp;

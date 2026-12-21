@@ -455,37 +455,35 @@ checkfree fn h264_cabac_set_skip_flags_cbfs(
     return true;
 }
 
+checkfree inline fn h264_cabac_zero_border_u64(arr: u64[:], base: i64, s4: i64) {
+    let i0 = base + 3;
+    let i1 = i0 + s4;
+    let i2 = i1 + s4;
+    let r3 = base + 3 * s4;
+    let e3 = r3 + 4;
+    guard i0 >= 0 && i1 >= 0 && i2 >= 0 && i0 < arr.len && i1 < arr.len && i2 < arr.len
+        && r3 >= 0 && r3 <= e3 && e3 <= arr.len else {
+        return;
+    }
+    arr[i0] = 0;
+    arr[i1] = 0;
+    arr[i2] = 0;
+    let row = arr[r3..e3];
+    guard row.len >= 4 else { return; }
+    row[0] = 0;
+    row[1] = 0;
+    row[2] = 0;
+    row[3] = 0;
+}
+
 checkfree fn h264_cabac_zero_mb_mvd_ctx(ctx: H264FrameView&, mb_x: i64, mb_y: i64, clear_l1: bool) {
     let s4 = ctx.cabac_mb_w * 4;
     let gx = mb_x * 4;
     let gy = mb_y * 4;
     guard mb_x >= 0 && mb_y >= 0 && gx + 4 <= s4 else { return; }
     let base = gy * s4 + gx;
-    let last_end = base + 3 * s4 + 4;
-    if base >= 0 && last_end <= ctx.cabac_mv_l0.len {
-        const for <DY> in [0, 1, 2, 3] {
-            let p = base + DY * s4;
-            let e = p + 4;
-            guard p >= 0 && p <= e && e <= ctx.cabac_mv_l0.len else { return; }
-            let row = ctx.cabac_mv_l0[p..e];
-            guard row.len >= 4 else { return; }
-            row[0] = 0;
-            row[1] = 0;
-            row[2] = 0;
-            row[3] = 0;
-        }
-    }
-    if clear_l1 && ctx.cabac_l1_ready && base >= 0 && last_end <= ctx.cabac_mv_l1.len {
-        const for <DY> in [0, 1, 2, 3] {
-            let p = base + DY * s4;
-            let e = p + 4;
-            guard p >= 0 && p <= e && e <= ctx.cabac_mv_l1.len else { return; }
-            let row = ctx.cabac_mv_l1[p..e];
-            guard row.len >= 4 else { return; }
-            row[0] = 0;
-            row[1] = 0;
-            row[2] = 0;
-            row[3] = 0;
-        }
+    h264_cabac_zero_border_u64(ctx.cabac_mv_l0, base, s4);
+    if clear_l1 && ctx.cabac_l1_ready {
+        h264_cabac_zero_border_u64(ctx.cabac_mv_l1, base, s4);
     }
 }

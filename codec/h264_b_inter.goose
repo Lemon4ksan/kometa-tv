@@ -1042,6 +1042,58 @@ checkfree inline fn h264_b_1t_mc_bi_simd(
     return true;
 }
 
+checkfree inline fn h264_b_apply_mt_simd(
+    ctx:      H264FrameView&,
+    dpb:      const H264DpbView&,
+    sh:       const H264SliceHdr&,
+    gx:       i64,
+    gy:       i64,
+    bw:       i64,
+    bh:       i64,
+    s0:       i32,
+    r0:       H264Mv,
+    use0:     bool,
+    s1:       i32,
+    r1:       H264Mv,
+    use1:     bool,
+    weighted: bool,
+    wy0:      i32,
+    wy1:      i32,
+) -> bool {
+    if !use0 || !use1 {
+        let s = if use0 { s0 } else { s1 };
+        let r = if use0 { r0 } else { r1 };
+        return h264_b_mt_mc_uni_simd(ctx, dpb, sh, gx, gy, bw, bh, s, r, !use0);
+    }
+    return h264_b_mt_mc_bi_simd(ctx, dpb, gx, gy, bw, bh, s0, r0, s1, r1, weighted, wy0, wy1);
+}
+
+checkfree inline fn h264_b_apply_1t_simd(
+    ctx:      H264FrameView&,
+    dpb:      const H264DpbView&,
+    sh:       const H264SliceHdr&,
+    gx:       i64,
+    gy:       i64,
+    bw:       i64,
+    bh:       i64,
+    s0:       i32,
+    r0:       H264Mv,
+    use0:     bool,
+    s1:       i32,
+    r1:       H264Mv,
+    use1:     bool,
+    weighted: bool,
+    wy0:      i32,
+    wy1:      i32,
+) -> bool {
+    if !use0 || !use1 {
+        let s = if use0 { s0 } else { s1 };
+        let r = if use0 { r0 } else { r1 };
+        return h264_b_1t_mc_uni_simd(ctx, dpb, sh, gx, gy, bw, bh, s, r, !use0);
+    }
+    return h264_b_1t_mc_bi_simd(ctx, dpb, gx, gy, bw, bh, s0, r0, s1, r1, weighted, wy0, wy1);
+}
+
 checkfree inline fn h264_b_apply_resolved_rect_simd(
     ctx:     H264FrameView&,
     dpb:     const H264DpbView&,
@@ -1067,13 +1119,9 @@ checkfree inline fn h264_b_apply_resolved_rect_simd(
         weighted = wy0 != 32 || wy1 != 32;
     }
     if ctx.mt_ctx_id >= 0 {
-        if !use1 { return h264_b_mt_mc_uni_simd(ctx, dpb, sh, gx, gy, bw, bh, s0, r0, false); }
-        if !use0 { return h264_b_mt_mc_uni_simd(ctx, dpb, sh, gx, gy, bw, bh, s1, r1, true); }
-        return h264_b_mt_mc_bi_simd(ctx, dpb, gx, gy, bw, bh, s0, r0, s1, r1, weighted, wy0, wy1);
+        return h264_b_apply_mt_simd(ctx, dpb, sh, gx, gy, bw, bh, s0, r0, use0, s1, r1, use1, weighted, wy0, wy1);
     }
-    if !use1 { return h264_b_1t_mc_uni_simd(ctx, dpb, sh, gx, gy, bw, bh, s0, r0, false); }
-    if !use0 { return h264_b_1t_mc_uni_simd(ctx, dpb, sh, gx, gy, bw, bh, s1, r1, true); }
-    return h264_b_1t_mc_bi_simd(ctx, dpb, gx, gy, bw, bh, s0, r0, s1, r1, weighted, wy0, wy1);
+    return h264_b_apply_1t_simd(ctx, dpb, sh, gx, gy, bw, bh, s0, r0, use0, s1, r1, use1, weighted, wy0, wy1);
 }
 
 checkfree inline fn h264_b_mt_ensure_pair_rows(
@@ -1093,7 +1141,7 @@ checkfree inline fn h264_b_mt_ensure_pair_rows(
     return !use1 || h264_mt_ensure_ref_rows(ctx, dpb, s1, gy, bh, r1.y);
 }
 
-checkfree inline fn h264_b_mt_pull_pair_rows(
+checkfree fn h264_b_mt_pull_pair_rows(
     ctx:  H264FrameView&,
     dpb:  const H264DpbView&,
     gy:   i64,
