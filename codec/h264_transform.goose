@@ -21,8 +21,8 @@ extern fn ktv_h264_idct8x8_add_inplace(
 ) = "ktv_h264_idct8x8_add_inplace";
 
 // Derives chroma quantization parameter QPc (0..39) from luma QPy and offset (Table 8-15).
-fn h264_chroma_qp(qp_y: i32, offset: i32) -> i32 {
-    var qpi = qp_y + offset;
+checkfree inline fn h264_chroma_qp(qp_y: i32, offset: i32) -> i32 {
+    var qpi: i64 = (qp_y as! i64) + offset;
     if qpi < 0 { qpi = 0; }
     if qpi > 51 { qpi = 51; }
     let qpc: i32 = H264_QPC_TABLE[qpi];
@@ -235,13 +235,7 @@ fn h264_idct4x4_residuals(c: const i32[:], out_res: i32[:]) {
     }
 }
 
-// Adds 4x4 residual from raster-order dequantized `c[0..16]` directly onto prediction pixels in `plane`.
-checkfree inline fn h264_idct4x4_add_inplace_ex(plane: u8[:], off: i64, stride: i64, c: const i32[:], simd_on: bool) {
-    guard c.len >= 16 && stride >= 4 && off >= 0 && off + 3 * stride + 4 <= plane.len else { return; }
-    if simd_on {
-        ktv_h264_idct4x4_add_inplace(plane, off, stride, c);
-        return;
-    }
+checkfree fn h264_idct4x4_add_inplace_scalar(plane: u8[:], off: i64, stride: i64, c: const i32[:]) {
     var res: i32[16] = [0; 16];
     h264_idct4x4_residuals(c, res[..]);
     for r in 4 {
@@ -258,14 +252,24 @@ checkfree inline fn h264_idct4x4_add_inplace_ex(plane: u8[:], off: i64, stride: 
     }
 }
 
+// Adds 4x4 residual from raster-order dequantized `c[0..16]` directly onto prediction pixels in `plane`.
+checkfree inline fn h264_idct4x4_add_inplace_ex(plane: u8[:], off: i64, stride: i64, c: const i32[:], simd_on: bool) {
+    guard c.len >= 16 && stride >= 4 && off >= 0 && off + 3 * stride + 4 <= plane.len else { return; }
+    if simd_on {
+        ktv_h264_idct4x4_add_inplace(plane, off, stride, c);
+        return;
+    }
+    h264_idct4x4_add_inplace_scalar(plane, off, stride, c);
+}
+
 fn h264_idct4x4_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]) {
     h264_idct4x4_add_inplace_ex(plane, off, stride, c, simd_enabled());
 }
 
 // Fast path adding a single DC-only 4x4 residual `(dc + 32) >> 6` in-place.
-checkfree fn h264_idct4x4_dc_add_inplace(plane: u8[:], off: i64, stride: i64, dc: i32) {
+checkfree inline fn h264_idct4x4_dc_add_inplace(plane: u8[:], off: i64, stride: i64, dc: i32) {
     guard stride >= 4 && off >= 0 && off + 3 * stride + 4 <= plane.len else { return; }
-    let delta = (dc + 32) >> 6;
+    let delta: i32 = (((dc as! i64) + 32) >> 6) as! i32;
     if delta == 0 { return; }
     for r in 4 {
         let ro = off + r * stride;
@@ -347,13 +351,7 @@ fn h264_idct8x8_residuals(c: const i32[:], out_res: i32[:]) {
     }
 }
 
-// Adds 8x8 residual from raster-order dequantized `c[0..64]` directly onto prediction pixels in `plane`.
-checkfree inline fn h264_idct8x8_add_inplace_ex(plane: u8[:], off: i64, stride: i64, c: const i32[:], simd_on: bool) {
-    guard c.len >= 64 && stride >= 8 && off >= 0 && off + 7 * stride + 8 <= plane.len else { return; }
-    if simd_on {
-        ktv_h264_idct8x8_add_inplace(plane, off, stride, c);
-        return;
-    }
+checkfree fn h264_idct8x8_add_inplace_scalar(plane: u8[:], off: i64, stride: i64, c: const i32[:]) {
     var res: i32[64] = [0; 64];
     h264_idct8x8_residuals(c, res[..]);
     for r in 8 {
@@ -368,6 +366,16 @@ checkfree inline fn h264_idct8x8_add_inplace_ex(plane: u8[:], off: i64, stride: 
             row[col] = clamp_u8(p + res[rb + col]);
         }
     }
+}
+
+// Adds 8x8 residual from raster-order dequantized `c[0..64]` directly onto prediction pixels in `plane`.
+checkfree inline fn h264_idct8x8_add_inplace_ex(plane: u8[:], off: i64, stride: i64, c: const i32[:], simd_on: bool) {
+    guard c.len >= 64 && stride >= 8 && off >= 0 && off + 7 * stride + 8 <= plane.len else { return; }
+    if simd_on {
+        ktv_h264_idct8x8_add_inplace(plane, off, stride, c);
+        return;
+    }
+    h264_idct8x8_add_inplace_scalar(plane, off, stride, c);
 }
 
 fn h264_idct8x8_add_inplace(plane: u8[:], off: i64, stride: i64, c: const i32[:]) {

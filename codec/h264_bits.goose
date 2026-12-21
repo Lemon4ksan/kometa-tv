@@ -59,7 +59,7 @@ fn h264_br_align(br: H264BitReader&) {
     if rem != 0 { br.bit_pos += 8 - rem; }
 }
 
-checkfree fn h264_br_read_bit(br: H264BitReader&, rbsp: const u8[:]) -> u32 {
+checkfree inline fn h264_br_read_bit(br: H264BitReader&, rbsp: const u8[:]) -> u32 {
     if br.bit_pos < 0 {
         br.overread = true;
         return 0;
@@ -74,7 +74,7 @@ checkfree fn h264_br_read_bit(br: H264BitReader&, rbsp: const u8[:]) -> u32 {
     return (rbsp[byte_i] >> shift) & 1;
 }
 
-fn h264_br_read_bits(br: H264BitReader&, rbsp: const u8[:], n: i32) -> u32 {
+inline fn h264_br_read_bits(br: H264BitReader&, rbsp: const u8[:], n: i32) -> u32 {
     guard n >= 0 && n <= 32 else {
         br.overread = true;
         return 0;
@@ -87,7 +87,7 @@ fn h264_br_read_bits(br: H264BitReader&, rbsp: const u8[:], n: i32) -> u32 {
 }
 
 // Unsigned Exp-Golomb code `ue(v)` per ITU-T H.264 Section 9.1.
-fn h264_br_read_ue(br: H264BitReader&, rbsp: const u8[:]) -> u32 {
+inline fn h264_br_read_ue(br: H264BitReader&, rbsp: const u8[:]) -> u32 {
     var lz: i32 = 0;
     while lz < 32 && h264_br_read_bit(br, rbsp) == 0 {
         if br.overread { return 0; }
@@ -104,7 +104,7 @@ fn h264_br_read_ue(br: H264BitReader&, rbsp: const u8[:]) -> u32 {
 }
 
 // Signed Exp-Golomb code `se(v)` per ITU-T H.264 Section 9.1.1.
-fn h264_br_read_se(br: H264BitReader&, rbsp: const u8[:]) -> i32 {
+inline fn h264_br_read_se(br: H264BitReader&, rbsp: const u8[:]) -> i32 {
     let k = h264_br_read_ue(br, rbsp);
     if k == 0 { return 0; }
     let mag = ((k + 1) >> 1) as! i32;
@@ -123,16 +123,19 @@ checkfree fn h264_unescape_rbsp(nal: const u8[:], rbsp: u8[>..]&) -> u8, u8 {
     var i:     i64 = 0;
     let n = pay.len;
     while i >= 0 && i + 2 < n {
-        guard i <= pay.len else { break; }
-        let tail = pay[i..];
-        if tail.len >= 3 && tail[0] == 0 && tail[1] == 0 && tail[2] == 3 {
+        let b2 = pay[i + 2];
+        if b2 == 0 {
+            i += 1;
+            continue;
+        }
+        if b2 == 3 && pay[i] == 0 && pay[i + 1] == 0 {
             let e = i + 2;
-            if start >= 0 && start <= e && e <= pay.len { rbsp.append(pay[start..e]); }
+            if start >= 0 && start <= e && e <= n { rbsp.append(pay[start..e]); }
             start = i + 3;
             i = start;
             continue;
         }
-        i += 1;
+        i += 3;
     }
     if start >= 0 && start < n { rbsp.append(pay[start..]); }
     return nal_ref_idc, nal_type;

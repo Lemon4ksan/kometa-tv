@@ -31,8 +31,8 @@ fn h264_cavlc_b_read_split_refs(
 
 fn h264_cavlc_b_read_one_list_mv(
     br:       H264BitReader&,
-    ctx:      H264FrameCtx&,
-    dpb:      const H264Dpb&,
+    ctx:      H264FrameView&,
+    dpb:      H264DpbView&,
     rbsp:     const u8[:],
     gx:       i64,
     gy:       i64,
@@ -70,8 +70,8 @@ fn h264_cavlc_b_read_one_list_mv(
 
 fn h264_cavlc_b_read_split_mvds(
     br:       H264BitReader&,
-    ctx:      H264FrameCtx&,
-    dpb:      const H264Dpb&,
+    ctx:      H264FrameView&,
+    dpb:      H264DpbView&,
     rbsp:     const u8[:],
     masks:    const i32[:],
     refs:     const i8[:],
@@ -110,8 +110,8 @@ fn h264_cavlc_b_read_split_mvds(
 
 fn h264_cavlc_decode_b_16_or_split(
     br:       H264BitReader&,
-    ctx:      H264FrameCtx&,
-    dpb:      const H264Dpb&,
+    ctx:      H264FrameView&,
+    dpb:      H264DpbView&,
     rbsp:     const u8[:],
     pps:      const H264Pps&,
     sh:       const H264SliceHdr&,
@@ -212,8 +212,8 @@ fn h264_cavlc_b_read_8x8_refs(
 
 fn h264_cavlc_b_read_sub_mvds(
     br:       H264BitReader&,
-    ctx:      H264FrameCtx&,
-    dpb:      const H264Dpb&,
+    ctx:      H264FrameView&,
+    dpb:      H264DpbView&,
     rbsp:     const u8[:],
     mb_x:     i64,
     mb_y:     i64,
@@ -245,8 +245,8 @@ fn h264_cavlc_b_read_sub_mvds(
 
 fn h264_cavlc_b_read_8x8_mvds(
     br:        H264BitReader&,
-    ctx:       H264FrameCtx&,
-    dpb:       const H264Dpb&,
+    ctx:       H264FrameView&,
+    dpb:       H264DpbView&,
     rbsp:      const u8[:],
     sub_types: const i32[:],
     refs:      const i8[:],
@@ -284,8 +284,8 @@ fn h264_cavlc_b_read_8x8_mvds(
 
 fn h264_cavlc_decode_b_8x8(
     br:             H264BitReader&,
-    ctx:            H264FrameCtx&,
-    dpb:            const H264Dpb&,
+    ctx:            H264FrameView&,
+    dpb:            H264DpbView&,
     rbsp:           const u8[:],
     pps:            const H264Pps&,
     sh:             const H264SliceHdr&,
@@ -331,7 +331,7 @@ fn h264_cavlc_decode_b_8x8(
     return h264_apply_mv_batch(ctx, dpb, pps, sh, cur_poc, parts[..], n_parts, mv_l1, true);
 }
 
-fn h264_cavlc_b_set_mb_flags(ctx: H264FrameCtx&, mb_idx: i64, slice_id: i32, is_skip: bool) -> bool {
+fn h264_cavlc_b_set_mb_flags(ctx: H264FrameView&, mb_idx: i64, slice_id: i32, is_skip: bool) -> bool {
     guard mb_idx >= 0 && mb_idx < ctx.mb_slice_id.len && mb_idx < ctx.mb_is_intra.len else { return false; }
     ctx.mb_slice_id[mb_idx] = slice_id;
     ctx.mb_is_intra[mb_idx] = false;
@@ -340,8 +340,8 @@ fn h264_cavlc_b_set_mb_flags(ctx: H264FrameCtx&, mb_idx: i64, slice_id: i32, is_
 }
 
 fn h264_cavlc_b_skip_mb(
-    ctx:            H264FrameCtx&,
-    dpb:            const H264Dpb&,
+    ctx:            H264FrameView&,
+    dpb:            H264DpbView&,
     pps:            const H264Pps&,
     sh:             const H264SliceHdr&,
     cur_poc:        i32,
@@ -366,8 +366,8 @@ fn h264_cavlc_b_skip_mb(
 
 fn h264_cavlc_decode_b_inter_mb(
     br:             H264BitReader&,
-    ctx:            H264FrameCtx&,
-    dpb:            const H264Dpb&,
+    ctx:            H264FrameView&,
+    dpb:            H264DpbView&,
     rbsp:           const u8[:],
     pps:            const H264Pps&,
     sh:             const H264SliceHdr&,
@@ -404,8 +404,8 @@ fn h264_cavlc_decode_b_inter_mb(
 
 fn h264_cavlc_decode_coded_b(
     br:             H264BitReader&,
-    ctx:            H264FrameCtx&,
-    dpb:            const H264Dpb&,
+    ctx:            H264FrameView&,
+    dpb:            H264DpbView&,
     rbsp:           const u8[:],
     pps:            const H264Pps&,
     sh:             const H264SliceHdr&,
@@ -433,8 +433,8 @@ fn h264_cavlc_decode_coded_b(
 }
 
 fn h264_cavlc_b_skip_run(
-    ctx:            H264FrameCtx&,
-    dpb:            const H264Dpb&,
+    ctx:            H264FrameView&,
+    dpb:            H264DpbView&,
     br:             H264BitReader&,
     rbsp:           const u8[:],
     pps:            const H264Pps&,
@@ -453,6 +453,7 @@ fn h264_cavlc_b_skip_run(
     for _s in skip_run {
         let sx = mb_addr % ctx.mb_w;
         let sy = mb_addr / ctx.mb_w;
+        if ctx.mt_ctx_id >= 0 && !h264_mt_ensure_col_rows(ctx, dpb, sy) { return false; }
         if !h264_cavlc_b_skip_mb(ctx, dpb, pps, sh, cur_poc, direct_8x8_inf, sx, sy, slice_id, qp_y, mv_l1) {
             return false;
         }
@@ -467,8 +468,8 @@ fn h264_cavlc_b_skip_run(
 }
 
 fn h264_cavlc_b_slice_step(
-    ctx:            H264FrameCtx&,
-    dpb:            const H264Dpb&,
+    ctx:            H264FrameView&,
+    dpb:            H264DpbView&,
     br:             H264BitReader&,
     rbsp:           const u8[:],
     pps:            const H264Pps&,
@@ -500,8 +501,8 @@ fn h264_cavlc_b_slice_step(
 
 // Decodes all macroblocks of one CAVLC B slice starting at `sh.first_mb_in_slice`.
 fn h264_decode_cavlc_b_slice(
-    ctx:            H264FrameCtx&,
-    dpb:            const H264Dpb&,
+    ctx:            H264FrameView&,
+    dpb:            H264DpbView&,
     br:             H264BitReader&,
     rbsp:           const u8[:],
     pps:            const H264Pps&,
@@ -518,11 +519,26 @@ fn h264_decode_cavlc_b_slice(
 
     var qp_y = sh.slice_qp_y;
     var done = false;
+    var col_mby: i64 = -1;
     while !done && mb_addr < total_mb {
+        let cur_mby = mb_addr / ctx.mb_w;
+        if ctx.mt_ctx_id >= 0 && cur_mby != col_mby {
+            if !h264_mt_ensure_col_rows(ctx, dpb, cur_mby) { return false; }
+            col_mby = cur_mby;
+        }
         if !h264_cavlc_b_slice_step(
             ctx, dpb, br, rbsp, pps, sh, cur_poc, direct_8x8_inf, slice_id, total_mb, qp_y, mv_l1, mb_addr, done,
         ) {
             return false;
+        }
+        if ctx.mt_ctx_id >= 0 && ctx.mt_dst_buf >= 0 && mb_addr > 0 {
+            let fin_mby = (mb_addr - 1) / ctx.mb_w;
+            if done || (mb_addr % ctx.mb_w) == 0 {
+                h264_mt_commit_finished_row(ctx, dpb, mv_l1, true, fin_mby);
+            } else if fin_mby > 0 {
+                h264_mt_commit_finished_row(ctx, dpb, mv_l1, true, fin_mby - 1);
+            }
+            if fin_mby > col_mby { col_mby = fin_mby; }
         }
     }
     out_mbs = mb_addr - sh.first_mb_in_slice;
