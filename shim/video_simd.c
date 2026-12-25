@@ -1013,7 +1013,7 @@ int32_t ktv_yuv420_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 0, 1)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
     int64_t pair_rows = height >> 1;
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
@@ -1074,7 +1074,7 @@ int32_t ktv_yuv422_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 1, 1)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1121,7 +1121,7 @@ int32_t ktv_yuv444_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 2, 1)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1160,7 +1160,7 @@ int32_t ktv_yuv420p10_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 0, 2)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
     int64_t pair_rows = height >> 1;
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
@@ -1212,7 +1212,7 @@ int32_t ktv_yuv422p10_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 1, 2)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1251,7 +1251,7 @@ int32_t ktv_yuv444p10_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 2, 2)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1283,7 +1283,7 @@ int32_t ktv_gray8_to_rgba(
     int32_t cy) {
     ktv_bytes_ro empty = {NULL, 0};
     if (!ktv_validate_planar_bounds(y, empty, empty, dst, width, height, y_stride, 0, dst_stride, 3, 1)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1316,7 +1316,7 @@ int32_t ktv_gray10_to_rgba(
     int32_t cy) {
     ktv_bytes_ro empty = {NULL, 0};
     if (!ktv_validate_planar_bounds(y, empty, empty, dst, width, height, y_stride, 0, dst_stride, 3, 2)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1349,7 +1349,7 @@ int32_t ktv_rgba8_to_bgra(
     int64_t row_bytes = width * 4;
     if (!ktv_plane_bounds_ok(src.len, 0, src_stride, row_bytes, height)) return -1;
     if (!ktv_plane_bounds_ok(dst.len, 0, dst_stride, row_bytes, height)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1738,7 +1738,7 @@ int32_t ktv_hdr10_to_rgba8(
     int32_t c_shift = (subsampling == 2) ? 0 : 1;
     int32_t is_420 = (subsampling == 0) ? 1 : 0;
 
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if ((caps & (KTV_CAP_AVX2 | KTV_CAP_FMA)) == (KTV_CAP_AVX2 | KTV_CAP_FMA)) {
         for (int64_t r = 0; r < height; r++) {
@@ -1822,7 +1822,7 @@ void ktv_pack_u16_to_u8_avx2(ktv_bytes_rw dst, ktv_u16_ro src, int64_t width) {
     if (width > src.len) width = src.len;
     if (width <= 0) return;
 #if defined(__x86_64__) || defined(_M_X64)
-    if (ktv_simd_caps() & KTV_CAP_AVX2) {
+    if (ktv_simd_active_caps() & KTV_CAP_AVX2) {
         ktv_pack_u16_to_u8_avx2_impl(dst.data, src.data, width);
         return;
     }

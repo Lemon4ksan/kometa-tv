@@ -196,7 +196,7 @@ fn ensure_plane_len(buf: u8[>..]&, len: i64, val: u8) -> bool {
 
 fn fill_plane(buf: u8[>..]&, len: i64, val: u8) {
     if !ensure_plane_len(buf, len, val) && len > 0 {
-        for i in buf.len { buf[i] = val; }
+        fill(buf[..], val);
     }
 }
 
@@ -291,7 +291,7 @@ fn alloc_frame(
     return VideoError.Ok;
 }
 
-fn plane_copy_valid(
+inline fn plane_copy_valid(
     dst_len:    i64,
     dst_stride: i64,
     src_len:    i64,
@@ -312,7 +312,7 @@ fn pad_plane_tail(dst: u8[:], stride: i64, w: i64, h: i64, val: u8) {
         let end = (r + 1) * stride;
         guard start >= 0 && start <= end && end <= dst.len else { return; }
         let tail = dst[start..end];
-        for i in tail.len { tail[i] = val; }
+        fill(tail, val);
     }
 }
 
@@ -326,6 +326,13 @@ fn pad_plane_tail_u16_le(dst: u8[:], stride: i64, w_bytes: i64, h: i64, val: u16
         let end = (r + 1) * stride;
         guard start >= 0 && start <= end && end <= dst.len else { return; }
         let tail = dst[start..end];
+        if lo == hi {
+            let even_bytes = (tail.len >> 1) * 2;
+            if even_bytes > 0 && even_bytes <= tail.len {
+                fill(tail[0..even_bytes], lo);
+            }
+            continue;
+        }
         let pairs = tail.len >> 1;
         guard pairs * 2 <= tail.len else { return; }
         for i in pairs {

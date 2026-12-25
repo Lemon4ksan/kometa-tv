@@ -15,7 +15,7 @@ Pure-Goose video codecs, container demuxers, Sans-IO A/V playback engine, and de
 `kometa-tv` keeps **100% of container demuxing, bitstream parsing, entropy decoding (CABAC/CAVLC, VP8/VP9/AV1 bool/symbol entropy), and DPB state management in pure Goose**, paired with thin, zero-malloc, stateless AVX2/SSSE3 numeric leaf shims (`shim/*.c`) for transforms, intra/inter prediction, loop/deblock/CDEF filtering, and YUV/HDR-to-RGBA8 color conversion:
 
 - `codec/` (`namespace kometa_video`): freestanding Sans-IO video decoders for H.264 (CAVLC/CABAC, Main/High B-slices), VP8, VP9 (8-bit Profiles 0/1 and 10-bit Profiles 2/3), and AV1 (8-bit and 10-bit), image codecs (GIF LZW, Deflate, WebP VP8L), runtime SIMD dispatch bridge (`codec/simd_bridge.goose`), and opt-in per-frame `FrameTelemetry` and `BitrateHistory`.
-- `shim/` (`video_simd.h` 446 lines, `video_simd.c` 1,926 lines, `video_simd_vp89.c` 10,318 lines, `video_simd_h264.c` 5,022 lines, `video_simd_av1.c` 11,904 lines; `29,616` lines total): zero-malloc (`0` `malloc`/`calloc`/`realloc`/`free` calls, `0` C bitstream/entropy parsers), stateless C11 AVX2/SSSE3 leaf kernels with runtime CPUID detection, `KOMETA_SIMD_DISABLE=1` scalar parity, and UBSan + adversarial bounds verification via `tests/shim_safety_test.c`.
+- `shim/` (`video_simd.h` 446 lines, `video_simd.c` 1,926 lines, `video_simd_vp89.c` 10,263 lines, `video_simd_h264.c` 5,058 lines, `video_simd_av1.c` 11,902 lines; `29,595` lines total): zero-malloc (`0` `malloc`/`calloc`/`realloc`/`free` calls, `0` C bitstream/entropy parsers), stateless C11 AVX2/SSSE3 leaf kernels with runtime CPUID detection, `KOMETA_SIMD_DISABLE=1` scalar parity, and UBSan + adversarial bounds verification via `tests/shim_safety_test.c`.
 - `render/` (`namespace kometa_video`): planar `VideoFrame` buffers (8-bit and 10-bit YUV 4:2:0, 4:2:2, 4:4:4, Gray, RGBA8), BT.601/BT.709/BT.2020 color conversion (`to_rgba8`), and HDR10 PQ (ST 2084) / HLG (ARIB STD-B67) tone mapping with BT.2020-to-BT.709 gamut mapping to sRGB.
 - `media/` (`namespace kometa_tv`): Sans-IO container demuxers for MP4/fMP4 (including `Mp4AudioCursor` fragmented audio demuxing) and MKV/WebM (with chapter extraction plus multi-audio and embedded subtitle track inspection), IVF, H.264 Annex B, and animated GIF/APNG/WebP.
 - `player/` (`namespace kometa_tv`): unified `VideoDecoder` facade, `default_codec_work()` single-call codec workspace builder, and progressive/streaming `VideoStreamPipeline` (`open_video_bytes`, `decode_next_rgba`, `pipeline_seek_ms`).
@@ -29,26 +29,26 @@ See [docs/architecture.md](docs/architecture.md) for the `stage/` slice and glos
 
 ## 1080p performance
 
-Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 Model 151 Stepping 5`, i5-12400F, 12 logical cores) comparing the pre-optimization baseline (`465ee0f`) -> current (`perf/beat-ffmpeg`, merged from `214ce21`) against `ffmpeg 9.0.2`:
+Measured via `tools/bench_vs_ref.py --runs 3` on Windows x64 (`Intel64 Family 6 Model 151 Stepping 5`, i5-12400F, 12 logical cores) comparing the pre-optimization baseline (`465ee0f`) -> current (`perf/beat-ffmpeg`, merged from `240737f`) against `ffmpeg 9.0.2`:
 
 | Case | Mode | T | Baseline (fps) | Kometa (fps) | Speedup | Current (MPix/s) | FFmpeg (fps) | Kometa/FFmpeg |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `h264_1080p_1t` | `h264_decode` | 1 | 51.17 | 180.64 | 3.53x | 374.58 | 253.43 | 0.713x |
-| `h264_1080p_mt` | `h264_decode` | 6 | - | 649.61 | - | 1347.03 | 931.96 | 0.697x |
-| `vp8_1080p_1t` | `vp8_decode` | 1 | 56.90 | 319.78 | 5.62x | 663.09 | 405.70 | 0.788x |
-| `vp9_8bit_1080p_1t` | `vp9_decode` | 1 | 20.76 | 169.81 | 8.18x | 352.11 | 223.62 | 0.759x |
-| `vp9_8bit_1080p_mt` | `vp9_decode` | 6 | 22.53 | 363.82 | 16.15x | 754.42 | 390.05 | 0.933x |
-| `vp9_10bit_1080p_1t` | `vp9_decode` | 1 | 22.56 | 155.51 | 6.89x | 322.46 | 176.99 | 0.879x |
-| `vp9_10bit_1080p_mt` | `vp9_decode` | 6 | 23.30 | 320.78 | 13.77x | 665.17 | 352.34 | 0.910x |
-| `av1_8bit_1080p_1t` | `av1_decode` | 1 | 16.87 | 162.42 | 9.63x | 336.79 | 249.11 | 0.652x |
-| `av1_8bit_1080p_mt` | `av1_decode` | 6 | 11.34 | 310.26 | 27.36x | 643.35 | 939.76 | 0.330x |
-| `av1_10bit_1080p_1t` | `av1_decode` | 1 | 23.72 | 130.90 | 5.52x | 271.44 | 199.98 | 0.655x |
-| `av1_10bit_1080p_mt` | `av1_decode` | 6 | 8.13 | 256.81 | 31.59x | 532.52 | 788.98 | 0.326x |
-| `yuv8_rgba_1080p` | `yuv8_rgba` | 1 | 609.88 | 1917.25 | 3.14x | 3975.61 | 346.48 | 5.534x |
-| `yuv10_rgba_1080p` | `yuv10_rgba` | 1 | 680.00 | 1534.64 | 2.26x | 3182.22 | 248.95 | 6.165x |
-| `hdr10_rgba_1080p` | `hdr10_rgba` | 1 | 30.11 | 213.05 | 7.08x | 441.79 | 71.52 | 2.979x |
+| `h264_1080p_1t` | `h264_decode` | 1 | 51.17 | 175.25 | 3.42x | 363.40 | 237.26 | 0.739x |
+| `h264_1080p_mt` | `h264_decode` | 6 | - | 496.96 | - | 1030.50 | 786.71 | 0.632x |
+| `vp8_1080p_1t` | `vp8_decode` | 1 | 56.90 | 308.25 | 5.42x | 639.20 | 388.10 | 0.794x |
+| `vp9_8bit_1080p_1t` | `vp9_decode` | 1 | 20.76 | 165.69 | 7.98x | 343.56 | 207.63 | 0.798x |
+| `vp9_8bit_1080p_mt` | `vp9_decode` | 6 | 22.53 | 348.27 | 15.46x | 722.17 | 369.27 | 0.943x |
+| `vp9_10bit_1080p_1t` | `vp9_decode` | 1 | 22.56 | 143.65 | 6.37x | 297.88 | 174.63 | 0.823x |
+| `vp9_10bit_1080p_mt` | `vp9_decode` | 6 | 23.30 | 273.54 | 11.74x | 567.22 | 282.26 | 0.969x |
+| `av1_8bit_1080p_1t` | `av1_decode` | 1 | 16.87 | 141.85 | 8.41x | 294.14 | 223.38 | 0.635x |
+| `av1_8bit_1080p_mt` | `av1_decode` | 6 | 11.34 | 263.46 | 23.23x | 546.31 | 819.65 | 0.321x |
+| `av1_10bit_1080p_1t` | `av1_decode` | 1 | 23.72 | 118.47 | 4.99x | 245.67 | 172.49 | 0.687x |
+| `av1_10bit_1080p_mt` | `av1_decode` | 6 | 8.13 | 271.93 | 33.45x | 563.87 | 744.71 | 0.365x |
+| `yuv8_rgba_1080p` | `yuv8_rgba` | 1 | 609.88 | 1800.98 | 2.95x | 3734.51 | 314.07 | 5.734x |
+| `yuv10_rgba_1080p` | `yuv10_rgba` | 1 | 680.00 | 1497.97 | 2.20x | 3106.20 | 236.55 | 6.333x |
+| `hdr10_rgba_1080p` | `hdr10_rgba` | 1 | 30.11 | 207.79 | 6.90x | 430.87 | 90.15 | 2.305x |
 
-All 57 cases in `tools/diff_oracle.py` match `ffmpeg` bit-for-bit across both AVX2/SSSE3 and scalar `KOMETA_SIMD_DISABLE=1` execution. Color conversion runs `2.98x` to `6.17x` faster than FFmpeg (`hdr10_rgba_1080p`, `yuv8_rgba_1080p`, `yuv10_rgba_1080p`). Video decoding remains below `1.0x` FFmpeg because container parsing, bitstream/entropy decoding (CABAC/CAVLC, VP8/VP9/AV1 bool/symbol entropy), and DPB control stay in pure Goose: 1T decode reaches `0.652x` to `0.879x` of FFmpeg (`130.90`–`319.78` fps), while 6T reaches `0.933x` on 8-bit VP9 (`2.14x` scaling), `0.910x` on 10-bit VP9 (`2.06x`), `0.697x` on H.264 (`3.60x`), and `0.326x`–`0.330x` on AV1 (`1.91x`–`1.96x`, with CDEF and LR deferred to frame end for race safety).
+All 57 cases in `tools/diff_oracle.py` match `ffmpeg` bit-for-bit across both AVX2/SSSE3 and scalar `KOMETA_SIMD_DISABLE=1` execution. Color conversion runs `2.31x` to `6.33x` faster than FFmpeg (`hdr10_rgba_1080p`, `yuv8_rgba_1080p`, `yuv10_rgba_1080p`). Video decoding remains below `1.0x` FFmpeg because container parsing, bitstream/entropy decoding (CABAC/CAVLC, VP8/VP9/AV1 bool/symbol entropy), and DPB control stay in pure Goose: 1T decode reaches `0.635x` to `0.823x` of FFmpeg (`118.47`–`308.25` fps), while 6T reaches `0.943x` on 8-bit VP9 (`2.10x` scaling), `0.969x` on 10-bit VP9 (`1.90x`), `0.632x` on H.264 (`2.84x`), and `0.321x`–`0.365x` on AV1 (`1.86x`–`2.30x`, with incremental CDEF+LR overlap and `fm_done_y` gated at `all_done` for race safety). Note: this run overlapped with unrelated background CPU load (FFmpeg throughput was lower than the earlier `06f068d` calm run).
 
 ## Supported formats
 
