@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="4" y="4" width="56" height="56" rx="4" fill="#08080A" stroke="#282832" stroke-width="2"/>
+  <!-- Extra-heavy warehouse stencil pillar (x=10..22, y=10..54) -->
+  <rect x="10" y="10" width="11" height="44" fill="#F4F4F6"/>
+  <!-- Heavy 45-deg Acid Volt upper slash (4px stencil gap x=21..25) -->
+  <polygon points="40,10 54,10 34,30 25,30 25,25" fill="#D4FF00"/>
+  <!-- Heavy 45-deg Ivory lower leg -->
+  <polygon points="25,35 37,35 54,54 40,54" fill="#F4F4F6"/>
+</svg>
