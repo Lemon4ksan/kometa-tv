@@ -537,20 +537,20 @@ fn av1_inv_txfm_add_dst_u8(w: Av1TileWork&, pl: i32, x0: i64, y0: i64, eob: i32,
     }
     guard tx >= 0 && tx < 19 else { return; }
     let d_base: i64 = (tx as! i64) * 8;
-    let tw: i64 = (AV1_TXFM_DIMS[d_base] as! i64) * 4;
-    let th: i64 = (AV1_TXFM_DIMS[d_base + 1] as! i64) * 4;
-    let lw: i32 = AV1_TXFM_DIMS[d_base + 2];
-    let lh: i32 = AV1_TXFM_DIMS[d_base + 3];
-    let shift: i32 = AV1_TX_SHIFT[tx];
+    let tw:     i64 = (AV1_TXFM_DIMS[d_base] as! i64) * 4;
+    let th:     i64 = (AV1_TXFM_DIMS[d_base + 1] as! i64) * 4;
+    let lw:     i32 = AV1_TXFM_DIMS[d_base + 2];
+    let lh:     i32 = AV1_TXFM_DIMS[d_base + 3];
+    let shift:  i32 = AV1_TX_SHIFT[tx];
     let rect2 = (tw * 2 == th) || (th * 2 == tw);
     let r2: i32 = if rect2 { 1 } else { 0 };
     if txtp == AV1_DCT_DCT && eob < 1 {
         ktv_av1_mt_dc_add_dst_u8(w.mt_ctx_id, pl, x0, y0, w.zc_x0, w.zc_y0, w.zc_x1, w.zc_y1, w.cf[..], tw, th, shift, r2);
         return;
     }
-    let r1d: i32 = AV1_TX_ROW_1D[txtp];
-    let c1d: i32 = AV1_TX_COL_1D[txtp];
-    let sh: i32 = if th < 32 { th as! i32 } else { 32 };
+    let r1d:  i32 = AV1_TX_ROW_1D[txtp];
+    let c1d:  i32 = AV1_TX_COL_1D[txtp];
+    let sh:   i32 = if th < 32 { th as! i32 } else { 32 };
     let lcol: i64 = av1_last_nonzero_col(w.last_col_lut, tx, eob, r1d, c1d, lw, sh);
     ktv_av1_mt_inv_txfm_add_dst_u8(
         w.mt_ctx_id, pl, x0, y0, w.zc_x0, w.zc_y0, w.zc_x1, w.zc_y1,
@@ -567,20 +567,20 @@ fn av1_inv_txfm_add_dst_u16(w: Av1TileWork&, pl: i32, x0: i64, y0: i64, eob: i32
     }
     guard tx >= 0 && tx < 19 else { return; }
     let d_base: i64 = (tx as! i64) * 8;
-    let tw: i64 = (AV1_TXFM_DIMS[d_base] as! i64) * 4;
-    let th: i64 = (AV1_TXFM_DIMS[d_base + 1] as! i64) * 4;
-    let lw: i32 = AV1_TXFM_DIMS[d_base + 2];
-    let lh: i32 = AV1_TXFM_DIMS[d_base + 3];
-    let shift: i32 = AV1_TX_SHIFT[tx];
+    let tw:     i64 = (AV1_TXFM_DIMS[d_base] as! i64) * 4;
+    let th:     i64 = (AV1_TXFM_DIMS[d_base + 1] as! i64) * 4;
+    let lw:     i32 = AV1_TXFM_DIMS[d_base + 2];
+    let lh:     i32 = AV1_TXFM_DIMS[d_base + 3];
+    let shift:  i32 = AV1_TX_SHIFT[tx];
     let rect2 = (tw * 2 == th) || (th * 2 == tw);
     let r2: i32 = if rect2 { 1 } else { 0 };
     if txtp == AV1_DCT_DCT && eob < 1 {
         ktv_av1_mt_dc_add_dst_u16(w.mt_ctx_id, pl, x0, y0, w.zc_x0, w.zc_y0, w.zc_x1, w.zc_y1, w.cf[..], tw, th, shift, r2, w.bd);
         return;
     }
-    let r1d: i32 = AV1_TX_ROW_1D[txtp];
-    let c1d: i32 = AV1_TX_COL_1D[txtp];
-    let sh: i32 = if th < 32 { th as! i32 } else { 32 };
+    let r1d:  i32 = AV1_TX_ROW_1D[txtp];
+    let c1d:  i32 = AV1_TX_COL_1D[txtp];
+    let sh:   i32 = if th < 32 { th as! i32 } else { 32 };
     let lcol: i64 = av1_last_nonzero_col(w.last_col_lut, tx, eob, r1d, c1d, lw, sh);
     ktv_av1_mt_inv_txfm_add_dst_u16(
         w.mt_ctx_id, pl, x0, y0, w.zc_x0, w.zc_y0, w.zc_x1, w.zc_y1,
@@ -679,7 +679,7 @@ checkfree inline fn av1_decode_ac_hi_br_reg(
     mag63:     i32,
 ) -> i32 {
     let base: i64 = if y_flag { 14 } else { 7 };
-    let m: i64 = if mag63 > 12 { 6 } else { (mag63 + 1) >> 1 };
+    let m:    i64 = if mag63 > 12 { 6 } else { (mag63 + 1) >> 1 };
     let hi_c = (tx_ctx_lo * 2 + chroma) * 21 + base + m;
     return av1_msac_decode_hi_tok_swar_reg(dif_io, rng_io, cnt_io, pos_io, src, cdf, hi_c, upd);
 }
@@ -1728,9 +1728,9 @@ inline fn av1_decode_coefs_toks(
     let slw = av1_imin(AV1_TXFM_DIMS[tx * 8 + 2], 3);
     let slh = av1_imin(AV1_TXFM_DIMS[tx * 8 + 3], 3);
     let eob = av1_decode_eob(ts, src, tx_ctx, slw + slh, cflag, if tx_class != 0 { 1 } else { 0 });
-    var stride: i64 = 0;
-    var lo_off: i64 = 0;
-    var rc:     i64 = 0;
+    var stride:   i64 = 0;
+    var lo_off:   i64 = 0;
+    var rc:       i64 = 0;
     var clear_1d: i64 = 0;
     if eob > 0 { rc = av1_decode_coefs_ac(w, ts, src, tx, tx_class, eob, tx_ctx, tx_ctx_lo, cflag, slw, slh, stride, lo_off, clear_1d); }
     let dc_tok = av1_decode_dc_tok(w.levels[..], ts, src, eob, tx_class, tx_ctx, tx_ctx_lo, cflag, stride, lo_off);

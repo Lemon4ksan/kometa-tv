@@ -265,6 +265,7 @@ typedef struct {
 #endif
 } ktv_av1_mt_ctx;
 
+#if defined(_WIN32)
 typedef struct {
     int32_t valid;
     int32_t ctx_id;
@@ -278,7 +279,6 @@ static ktv_av1_fm_task g_fm_q[KTV_AV1_FM_Q_CAP];
 static int32_t g_fm_q_count = 0;
 static int32_t g_fm_q_quit = 0;
 static int32_t g_fm_q_seq_ctr = 0;
-#if defined(_WIN32)
 static SRWLOCK g_fm_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE g_fm_cv = CONDITION_VARIABLE_INIT;
 #endif
@@ -6113,7 +6113,6 @@ KTV_TARGET_AVX2 static void cdef_filter_8x8_u16_avx2(
         }
     }
 }
-#endif
 
 static void cdef_filter_8x8_u16_scalar(
     uint16_t *dst, const uint16_t *pre, int64_t stride, const int16_t *tmp,
@@ -6155,6 +6154,7 @@ static void cdef_filter_8x8_u16_scalar(
         }
     }
 }
+#endif
 
 static void av1_cdef_filter_block_u16_rows_ps(
     uint16_t *dst_base, const uint16_t *pre_base, int64_t dst_stride, int64_t pre_stride,
