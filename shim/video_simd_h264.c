@@ -113,129 +113,163 @@ static void h264_mc_copy_scalar(uint8_t *dst, int64_t dst_str, const uint8_t *sr
 static inline void h264_mc_copy_avx2(
     uint8_t *dst, int64_t dst_str, const uint8_t *src, int64_t src_str, int64_t w, int64_t h) {
     if (w == 16) {
+        const uint8_t *s = src;
+        uint8_t *d = dst;
+        int64_t s2 = src_str * 2;
+        int64_t d2 = dst_str * 2;
         int64_t r = 0;
         for (; r + 3 < h; r += 4) {
-            if (r + 7 < h) {
-                _mm_prefetch((const char *)(src + (r + 4) * src_str), _MM_HINT_T0);
-                _mm_prefetch((const char *)(src + (r + 5) * src_str), _MM_HINT_T0);
-                _mm_prefetch((const char *)(src + (r + 6) * src_str), _MM_HINT_T0);
-                _mm_prefetch((const char *)(src + (r + 7) * src_str), _MM_HINT_T0);
-            }
-            __m128i a0 = _mm_loadu_si128((const __m128i *)(src + (r + 0) * src_str));
-            __m128i a1 = _mm_loadu_si128((const __m128i *)(src + (r + 1) * src_str));
-            __m128i a2 = _mm_loadu_si128((const __m128i *)(src + (r + 2) * src_str));
-            __m128i a3 = _mm_loadu_si128((const __m128i *)(src + (r + 3) * src_str));
-            _mm_storeu_si128((__m128i *)(dst + (r + 0) * dst_str), a0);
-            _mm_storeu_si128((__m128i *)(dst + (r + 1) * dst_str), a1);
-            _mm_storeu_si128((__m128i *)(dst + (r + 2) * dst_str), a2);
-            _mm_storeu_si128((__m128i *)(dst + (r + 3) * dst_str), a3);
+            __m128i a0 = _mm_loadu_si128((const __m128i *)s);
+            __m128i a1 = _mm_loadu_si128((const __m128i *)(s + src_str));
+            s += s2;
+            __m128i a2 = _mm_loadu_si128((const __m128i *)s);
+            __m128i a3 = _mm_loadu_si128((const __m128i *)(s + src_str));
+            s += s2;
+            _mm_storeu_si128((__m128i *)d, a0);
+            _mm_storeu_si128((__m128i *)(d + dst_str), a1);
+            d += d2;
+            _mm_storeu_si128((__m128i *)d, a2);
+            _mm_storeu_si128((__m128i *)(d + dst_str), a3);
+            d += d2;
         }
         for (; r < h; r++) {
-            _mm_storeu_si128((__m128i *)(dst + r * dst_str), _mm_loadu_si128((const __m128i *)(src + r * src_str)));
+            _mm_storeu_si128((__m128i *)d, _mm_loadu_si128((const __m128i *)s));
+            s += src_str;
+            d += dst_str;
         }
         return;
     }
     if (w == 8) {
+        const uint8_t *s = src;
+        uint8_t *d = dst;
+        int64_t s2 = src_str * 2;
+        int64_t d2 = dst_str * 2;
         int64_t r = 0;
         for (; r + 3 < h; r += 4) {
-            uint64_t v0 = h264_load_u64(src + (r + 0) * src_str);
-            uint64_t v1 = h264_load_u64(src + (r + 1) * src_str);
-            uint64_t v2 = h264_load_u64(src + (r + 2) * src_str);
-            uint64_t v3 = h264_load_u64(src + (r + 3) * src_str);
-            h264_store_u64(dst + (r + 0) * dst_str, v0);
-            h264_store_u64(dst + (r + 1) * dst_str, v1);
-            h264_store_u64(dst + (r + 2) * dst_str, v2);
-            h264_store_u64(dst + (r + 3) * dst_str, v3);
+            uint64_t v0 = h264_load_u64(s);
+            uint64_t v1 = h264_load_u64(s + src_str);
+            s += s2;
+            uint64_t v2 = h264_load_u64(s);
+            uint64_t v3 = h264_load_u64(s + src_str);
+            s += s2;
+            h264_store_u64(d, v0);
+            h264_store_u64(d + dst_str, v1);
+            d += d2;
+            h264_store_u64(d, v2);
+            h264_store_u64(d + dst_str, v3);
+            d += d2;
         }
         for (; r < h; r++) {
-            h264_store_u64(dst + r * dst_str, h264_load_u64(src + r * src_str));
+            h264_store_u64(d, h264_load_u64(s));
+            s += src_str;
+            d += dst_str;
         }
         return;
     }
     if (w == 4) {
+        const uint8_t *s = src;
+        uint8_t *d = dst;
         int64_t r = 0;
         for (; r + 3 < h; r += 4) {
-            uint32_t v0 = h264_load_u32(src + (r + 0) * src_str);
-            uint32_t v1 = h264_load_u32(src + (r + 1) * src_str);
-            uint32_t v2 = h264_load_u32(src + (r + 2) * src_str);
-            uint32_t v3 = h264_load_u32(src + (r + 3) * src_str);
-            h264_store_u32(dst + (r + 0) * dst_str, v0);
-            h264_store_u32(dst + (r + 1) * dst_str, v1);
-            h264_store_u32(dst + (r + 2) * dst_str, v2);
-            h264_store_u32(dst + (r + 3) * dst_str, v3);
+            uint32_t v0 = h264_load_u32(s);
+            uint32_t v1 = h264_load_u32(s + src_str);
+            s += src_str * 2;
+            uint32_t v2 = h264_load_u32(s);
+            uint32_t v3 = h264_load_u32(s + src_str);
+            s += src_str * 2;
+            h264_store_u32(d, v0);
+            h264_store_u32(d + dst_str, v1);
+            d += dst_str * 2;
+            h264_store_u32(d, v2);
+            h264_store_u32(d + dst_str, v3);
+            d += dst_str * 2;
         }
         for (; r < h; r++) {
-            h264_store_u32(dst + r * dst_str, h264_load_u32(src + r * src_str));
+            h264_store_u32(d, h264_load_u32(s));
+            s += src_str;
+            d += dst_str;
         }
         return;
     }
-    if (w == 2) {
-        for (int64_t r = 0; r < h; r++) {
-            h264_store_u16(dst + r * dst_str, h264_load_u16(src + r * src_str));
-        }
-        return;
-    }
-    for (int64_t r = 0; r < h; r++) {
-        memcpy(dst + r * dst_str, src + r * src_str, (size_t)w);
-    }
+    h264_mc_copy_scalar(dst, dst_str, src, src_str, w, h);
 }
 
 static inline void h264_mc_copy_avg_avx2(
     uint8_t *dst, int64_t dst_str, const uint8_t *s0, int64_t s0_str, const uint8_t *s1, int64_t s1_str,
     int64_t w, int64_t h) {
     if (w == 16) {
+        const uint8_t *p0 = s0;
+        const uint8_t *p1 = s1;
+        uint8_t *d = dst;
+        int64_t s0_2 = s0_str * 2;
+        int64_t s1_2 = s1_str * 2;
+        int64_t d2 = dst_str * 2;
         int64_t r = 0;
         for (; r + 3 < h; r += 4) {
-            if (r + 7 < h) {
-                _mm_prefetch((const char *)(s0 + (r + 4) * s0_str), _MM_HINT_T0);
-                _mm_prefetch((const char *)(s1 + (r + 4) * s1_str), _MM_HINT_T0);
-                _mm_prefetch((const char *)(s0 + (r + 5) * s0_str), _MM_HINT_T0);
-                _mm_prefetch((const char *)(s1 + (r + 5) * s1_str), _MM_HINT_T0);
-                _mm_prefetch((const char *)(s0 + (r + 6) * s0_str), _MM_HINT_T0);
-                _mm_prefetch((const char *)(s1 + (r + 6) * s1_str), _MM_HINT_T0);
-                _mm_prefetch((const char *)(s0 + (r + 7) * s0_str), _MM_HINT_T0);
-                _mm_prefetch((const char *)(s1 + (r + 7) * s1_str), _MM_HINT_T0);
-            }
-            __m128i a0 = _mm_loadu_si128((const __m128i *)(s0 + (r + 0) * s0_str));
-            __m128i b0 = _mm_loadu_si128((const __m128i *)(s1 + (r + 0) * s1_str));
-            __m128i a1 = _mm_loadu_si128((const __m128i *)(s0 + (r + 1) * s0_str));
-            __m128i b1 = _mm_loadu_si128((const __m128i *)(s1 + (r + 1) * s1_str));
-            __m128i a2 = _mm_loadu_si128((const __m128i *)(s0 + (r + 2) * s0_str));
-            __m128i b2 = _mm_loadu_si128((const __m128i *)(s1 + (r + 2) * s1_str));
-            __m128i a3 = _mm_loadu_si128((const __m128i *)(s0 + (r + 3) * s0_str));
-            __m128i b3 = _mm_loadu_si128((const __m128i *)(s1 + (r + 3) * s1_str));
-            _mm_storeu_si128((__m128i *)(dst + (r + 0) * dst_str), _mm_avg_epu8(a0, b0));
-            _mm_storeu_si128((__m128i *)(dst + (r + 1) * dst_str), _mm_avg_epu8(a1, b1));
-            _mm_storeu_si128((__m128i *)(dst + (r + 2) * dst_str), _mm_avg_epu8(a2, b2));
-            _mm_storeu_si128((__m128i *)(dst + (r + 3) * dst_str), _mm_avg_epu8(a3, b3));
+            __m128i a0 = _mm_loadu_si128((const __m128i *)p0);
+            __m128i b0 = _mm_loadu_si128((const __m128i *)p1);
+            __m128i a1 = _mm_loadu_si128((const __m128i *)(p0 + s0_str));
+            __m128i b1 = _mm_loadu_si128((const __m128i *)(p1 + s1_str));
+            p0 += s0_2;
+            p1 += s1_2;
+            __m128i a2 = _mm_loadu_si128((const __m128i *)p0);
+            __m128i b2 = _mm_loadu_si128((const __m128i *)p1);
+            __m128i a3 = _mm_loadu_si128((const __m128i *)(p0 + s0_str));
+            __m128i b3 = _mm_loadu_si128((const __m128i *)(p1 + s1_str));
+            p0 += s0_2;
+            p1 += s1_2;
+            _mm_storeu_si128((__m128i *)d, _mm_avg_epu8(a0, b0));
+            _mm_storeu_si128((__m128i *)(d + dst_str), _mm_avg_epu8(a1, b1));
+            d += d2;
+            _mm_storeu_si128((__m128i *)d, _mm_avg_epu8(a2, b2));
+            _mm_storeu_si128((__m128i *)(d + dst_str), _mm_avg_epu8(a3, b3));
+            d += d2;
         }
         for (; r < h; r++) {
-            __m128i a = _mm_loadu_si128((const __m128i *)(s0 + r * s0_str));
-            __m128i b = _mm_loadu_si128((const __m128i *)(s1 + r * s1_str));
-            _mm_storeu_si128((__m128i *)(dst + r * dst_str), _mm_avg_epu8(a, b));
+            __m128i a = _mm_loadu_si128((const __m128i *)p0);
+            __m128i b = _mm_loadu_si128((const __m128i *)p1);
+            _mm_storeu_si128((__m128i *)d, _mm_avg_epu8(a, b));
+            p0 += s0_str;
+            p1 += s1_str;
+            d += dst_str;
         }
         return;
     }
     if (w == 8) {
+        const uint8_t *p0 = s0;
+        const uint8_t *p1 = s1;
+        uint8_t *d = dst;
+        int64_t s0_2 = s0_str * 2;
+        int64_t s1_2 = s1_str * 2;
+        int64_t d2 = dst_str * 2;
         int64_t r = 0;
         for (; r + 3 < h; r += 4) {
-            __m128i a0 = _mm_loadl_epi64((const __m128i *)(s0 + (r + 0) * s0_str));
-            __m128i b0 = _mm_loadl_epi64((const __m128i *)(s1 + (r + 0) * s1_str));
-            __m128i a1 = _mm_loadl_epi64((const __m128i *)(s0 + (r + 1) * s0_str));
-            __m128i b1 = _mm_loadl_epi64((const __m128i *)(s1 + (r + 1) * s1_str));
-            __m128i a2 = _mm_loadl_epi64((const __m128i *)(s0 + (r + 2) * s0_str));
-            __m128i b2 = _mm_loadl_epi64((const __m128i *)(s1 + (r + 2) * s1_str));
-            __m128i a3 = _mm_loadl_epi64((const __m128i *)(s0 + (r + 3) * s0_str));
-            __m128i b3 = _mm_loadl_epi64((const __m128i *)(s1 + (r + 3) * s1_str));
-            _mm_storel_epi64((__m128i *)(dst + (r + 0) * dst_str), _mm_avg_epu8(a0, b0));
-            _mm_storel_epi64((__m128i *)(dst + (r + 1) * dst_str), _mm_avg_epu8(a1, b1));
-            _mm_storel_epi64((__m128i *)(dst + (r + 2) * dst_str), _mm_avg_epu8(a2, b2));
-            _mm_storel_epi64((__m128i *)(dst + (r + 3) * dst_str), _mm_avg_epu8(a3, b3));
+            __m128i a0 = _mm_loadl_epi64((const __m128i *)p0);
+            __m128i b0 = _mm_loadl_epi64((const __m128i *)p1);
+            __m128i a1 = _mm_loadl_epi64((const __m128i *)(p0 + s0_str));
+            __m128i b1 = _mm_loadl_epi64((const __m128i *)(p1 + s1_str));
+            p0 += s0_2;
+            p1 += s1_2;
+            __m128i a2 = _mm_loadl_epi64((const __m128i *)p0);
+            __m128i b2 = _mm_loadl_epi64((const __m128i *)p1);
+            __m128i a3 = _mm_loadl_epi64((const __m128i *)(p0 + s0_str));
+            __m128i b3 = _mm_loadl_epi64((const __m128i *)(p1 + s1_str));
+            p0 += s0_2;
+            p1 += s1_2;
+            _mm_storel_epi64((__m128i *)d, _mm_avg_epu8(a0, b0));
+            _mm_storel_epi64((__m128i *)(d + dst_str), _mm_avg_epu8(a1, b1));
+            d += d2;
+            _mm_storel_epi64((__m128i *)d, _mm_avg_epu8(a2, b2));
+            _mm_storel_epi64((__m128i *)(d + dst_str), _mm_avg_epu8(a3, b3));
+            d += d2;
         }
         for (; r < h; r++) {
-            __m128i a = _mm_loadl_epi64((const __m128i *)(s0 + r * s0_str));
-            __m128i b = _mm_loadl_epi64((const __m128i *)(s1 + r * s1_str));
-            _mm_storel_epi64((__m128i *)(dst + r * dst_str), _mm_avg_epu8(a, b));
+            __m128i a = _mm_loadl_epi64((const __m128i *)p0);
+            __m128i b = _mm_loadl_epi64((const __m128i *)p1);
+            _mm_storel_epi64((__m128i *)d, _mm_avg_epu8(a, b));
+            p0 += s0_str;
+            p1 += s1_str;
+            d += dst_str;
         }
         return;
     }
@@ -4164,13 +4198,13 @@ typedef struct {
         _Alignas(64) volatile int32_t row_px;
         volatile int32_t col_mby;
         volatile int32_t aborted;
+        volatile int32_t waiters;
     } buf_prog[KTV_H264_MT_MAX_BUFS];
-    _Alignas(64) volatile int32_t row_waiters;
 #if defined(_WIN32)
     _Alignas(64) SRWLOCK job_lock;
     CONDITION_VARIABLE job_cv;
-    SRWLOCK row_lock;
-    CONDITION_VARIABLE row_cv;
+    SRWLOCK row_lock[KTV_H264_MT_MAX_BUFS];
+    CONDITION_VARIABLE row_cv[KTV_H264_MT_MAX_BUFS];
 #endif
 } ktv_h264_mt_ctx;
 
@@ -4187,12 +4221,12 @@ static inline void ktv_h264_mt_spin_unlock(void) {
     __atomic_store_n(&g_h264_mt_lock, 0, __ATOMIC_RELEASE);
 }
 
-static inline void ktv_h264_mt_wake_rows(ktv_h264_mt_ctx *c) {
-    if (__atomic_load_n(&c->row_waiters, __ATOMIC_SEQ_CST) > 0) {
+static inline void ktv_h264_mt_wake_rows(ktv_h264_mt_ctx *c, int32_t buf_id) {
+    if (__atomic_load_n(&c->buf_prog[buf_id].waiters, __ATOMIC_SEQ_CST) > 0) {
 #if defined(_WIN32)
-        AcquireSRWLockExclusive(&c->row_lock);
-        WakeAllConditionVariable(&c->row_cv);
-        ReleaseSRWLockExclusive(&c->row_lock);
+        AcquireSRWLockExclusive(&c->row_lock[buf_id]);
+        WakeAllConditionVariable(&c->row_cv[buf_id]);
+        ReleaseSRWLockExclusive(&c->row_lock[buf_id]);
 #endif
     }
 }
@@ -4206,8 +4240,10 @@ int64_t ktv_h264_mt_alloc_ctx(void) {
 #if defined(_WIN32)
             InitializeSRWLock(&g_h264_mt_ctxs[i].job_lock);
             InitializeConditionVariable(&g_h264_mt_ctxs[i].job_cv);
-            InitializeSRWLock(&g_h264_mt_ctxs[i].row_lock);
-            InitializeConditionVariable(&g_h264_mt_ctxs[i].row_cv);
+            for (int64_t b = 0; b < KTV_H264_MT_MAX_BUFS; b++) {
+                InitializeSRWLock(&g_h264_mt_ctxs[i].row_lock[b]);
+                InitializeConditionVariable(&g_h264_mt_ctxs[i].row_cv[b]);
+            }
 #endif
             __atomic_store_n(&g_h264_mt_ctxs[i].in_use, 1, __ATOMIC_RELEASE);
             found = i;
@@ -4334,7 +4370,7 @@ int32_t ktv_h264_mt_reset_buf(int64_t id, int32_t buf_id, int32_t gen) {
     __atomic_store_n(&c->buf_prog[buf_id].col_mby, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&c->buf_prog[buf_id].aborted, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&c->buf_gen_cl[buf_id].v, gen, __ATOMIC_SEQ_CST);
-    ktv_h264_mt_wake_rows(c);
+    ktv_h264_mt_wake_rows(c, buf_id);
     return 1;
 }
 
@@ -4345,7 +4381,7 @@ void ktv_h264_mt_abort_buf(int64_t id, int32_t buf_id, int32_t gen) {
     if (buf_id < 0 || buf_id >= c->mt_num_bufs) return;
     if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return;
     __atomic_store_n(&c->buf_prog[buf_id].aborted, 1, __ATOMIC_SEQ_CST);
-    ktv_h264_mt_wake_rows(c);
+    ktv_h264_mt_wake_rows(c, buf_id);
 }
 
 int32_t ktv_h264_mt_commit_rows(
@@ -4390,7 +4426,7 @@ int32_t ktv_h264_mt_commit_rows(
         memcpy(c->mt_v + dst_c_off, src_v.data + src_c_off, (size_t)c_span);
     }
     __atomic_store_n(&c->buf_prog[buf_id].row_px, ready_px, __ATOMIC_SEQ_CST);
-    ktv_h264_mt_wake_rows(c);
+    ktv_h264_mt_wake_rows(c, buf_id);
     return 1;
 }
 
@@ -4407,7 +4443,7 @@ static inline int32_t h264_mt_wait_rows_impl(
 
     int32_t cur_px = __atomic_load_n(&c->buf_prog[buf_id].row_px, __ATOMIC_ACQUIRE);
     if (cur_px < need_px) {
-        for (int32_t spin = 0; spin < 2048; spin++) {
+        for (int32_t spin = 0; spin < 8192; spin++) {
             if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return -1;
             cur_px = __atomic_load_n(&c->buf_prog[buf_id].row_px, __ATOMIC_ACQUIRE);
             if (cur_px >= need_px || __atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_ACQUIRE)) break;
@@ -4417,16 +4453,16 @@ static inline int32_t h264_mt_wait_rows_impl(
         }
 #if defined(_WIN32)
         if (cur_px < need_px && !__atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_ACQUIRE)) {
-            AcquireSRWLockExclusive(&c->row_lock);
-            __atomic_add_fetch(&c->row_waiters, 1, __ATOMIC_SEQ_CST);
+            AcquireSRWLockExclusive(&c->row_lock[buf_id]);
+            __atomic_add_fetch(&c->buf_prog[buf_id].waiters, 1, __ATOMIC_SEQ_CST);
             while (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_SEQ_CST) == gen &&
                    !__atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_SEQ_CST)) {
                 cur_px = __atomic_load_n(&c->buf_prog[buf_id].row_px, __ATOMIC_SEQ_CST);
                 if (cur_px >= need_px) break;
-                SleepConditionVariableSRW(&c->row_cv, &c->row_lock, INFINITE, 0);
+                SleepConditionVariableSRW(&c->row_cv[buf_id], &c->row_lock[buf_id], INFINITE, 0);
             }
-            __atomic_sub_fetch(&c->row_waiters, 1, __ATOMIC_RELAXED);
-            ReleaseSRWLockExclusive(&c->row_lock);
+            __atomic_sub_fetch(&c->buf_prog[buf_id].waiters, 1, __ATOMIC_RELAXED);
+            ReleaseSRWLockExclusive(&c->row_lock[buf_id]);
         }
 #else
         while (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) == gen &&
@@ -4520,7 +4556,7 @@ int32_t ktv_h264_mt_commit_col_rows(
         memcpy(c->mt_col_i32 + dst_off, src_col_i32.data + src_off, (size_t)span * sizeof(int32_t));
     }
     __atomic_store_n(&c->buf_prog[buf_id].col_mby, ready_mby, __ATOMIC_SEQ_CST);
-    ktv_h264_mt_wake_rows(c);
+    ktv_h264_mt_wake_rows(c, buf_id);
     return 1;
 }
 
@@ -4531,7 +4567,7 @@ static inline int32_t h264_mt_wait_col_rows_impl(
     if (from_mby < 0 || need_mby < from_mby || need_mby > c->mt_mb_h) return -1;
     int32_t cur_r = __atomic_load_n(&c->buf_prog[buf_id].col_mby, __ATOMIC_ACQUIRE);
     if (cur_r < need_mby) {
-        for (int32_t spin = 0; spin < 2048; spin++) {
+        for (int32_t spin = 0; spin < 8192; spin++) {
             if (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) != gen) return -1;
             cur_r = __atomic_load_n(&c->buf_prog[buf_id].col_mby, __ATOMIC_ACQUIRE);
             if (cur_r >= need_mby || __atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_ACQUIRE)) break;
@@ -4541,16 +4577,16 @@ static inline int32_t h264_mt_wait_col_rows_impl(
         }
 #if defined(_WIN32)
         if (cur_r < need_mby && !__atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_ACQUIRE)) {
-            AcquireSRWLockExclusive(&c->row_lock);
-            __atomic_add_fetch(&c->row_waiters, 1, __ATOMIC_SEQ_CST);
+            AcquireSRWLockExclusive(&c->row_lock[buf_id]);
+            __atomic_add_fetch(&c->buf_prog[buf_id].waiters, 1, __ATOMIC_SEQ_CST);
             while (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_SEQ_CST) == gen &&
                    !__atomic_load_n(&c->buf_prog[buf_id].aborted, __ATOMIC_SEQ_CST)) {
                 cur_r = __atomic_load_n(&c->buf_prog[buf_id].col_mby, __ATOMIC_SEQ_CST);
                 if (cur_r >= need_mby) break;
-                SleepConditionVariableSRW(&c->row_cv, &c->row_lock, INFINITE, 0);
+                SleepConditionVariableSRW(&c->row_cv[buf_id], &c->row_lock[buf_id], INFINITE, 0);
             }
-            __atomic_sub_fetch(&c->row_waiters, 1, __ATOMIC_RELAXED);
-            ReleaseSRWLockExclusive(&c->row_lock);
+            __atomic_sub_fetch(&c->buf_prog[buf_id].waiters, 1, __ATOMIC_RELAXED);
+            ReleaseSRWLockExclusive(&c->row_lock[buf_id]);
         }
 #else
         while (__atomic_load_n(&c->buf_gen_cl[buf_id].v, __ATOMIC_ACQUIRE) == gen &&

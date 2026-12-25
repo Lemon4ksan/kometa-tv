@@ -381,13 +381,12 @@ checkfree fn h264_mt_commit_finished_row(
 ) {
     if ctx.mt_ctx_id < 0 || ctx.mt_dst_buf < 0 { return; }
     let mb_h = ctx.mb_h;
-    let flush_now = (done_mby & 1) == 1 || done_mby + 1 >= mb_h;
-    if ctx.mt_is_ref && flush_now && done_mby >= ctx.mt_committed_col && done_mby < mb_h {
+    if ctx.mt_is_ref && done_mby >= ctx.mt_committed_col && done_mby < mb_h {
         h264_mt_commit_col_range(ctx, dpb.num_slots, mv_l1, have_l1, done_mby + 1);
     }
     if done_mby < 1 { return; }
     h264_mt_deblock_up_to(ctx, mv_l1, have_l1, done_mby);
-    if !ctx.mt_is_ref || !flush_now { return; }
+    if !ctx.mt_is_ref { return; }
     let ready_px = (ctx.mt_deblocked_rows * 16 - 4) as! i32;
     if ready_px > ctx.mt_committed_px {
         let _rr = ktv_h264_mt_commit_rows(

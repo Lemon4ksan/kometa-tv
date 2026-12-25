@@ -150,7 +150,7 @@ fn h264_cabac_dec_cbp(
         let i8y = B8 >> 1;
         let ca = h264_cabac_cbp_luma_cond(ctx, mb_x, mb_y, slice_id, i8x - 1, i8y, luma);
         let cb = h264_cabac_cbp_luma_cond(ctx, mb_x, mb_y, slice_id, i8x, i8y - 1, luma);
-        let bit = h264_cabac_dec_bin_bp(ctx_arr, range, off_s, byte_pos, rbsp, 73 + ca + 2 * cb);
+        let bit = h264_cabac_dec_bin_bl_bp(ctx_arr, range, off_s, byte_pos, rbsp, 73 + ca + 2 * cb);
         if bit != 0 { luma |= 1 << B8; }
     }
 
@@ -159,10 +159,10 @@ fn h264_cabac_dec_cbp(
     var ch: i32 = 0;
     let c0a = h264_cabac_cbp_chroma_cond(ctx, n_a, 0);
     let c0b = h264_cabac_cbp_chroma_cond(ctx, n_b, 0);
-    if h264_cabac_dec_bin_bp(ctx_arr, range, off_s, byte_pos, rbsp, 77 + c0a + 2 * c0b) != 0 {
+    if h264_cabac_dec_bin_bl_bp(ctx_arr, range, off_s, byte_pos, rbsp, 77 + c0a + 2 * c0b) != 0 {
         let c1a = h264_cabac_cbp_chroma_cond(ctx, n_a, 1);
         let c1b = h264_cabac_cbp_chroma_cond(ctx, n_b, 1);
-        ch = 1 + h264_cabac_dec_bin_bp(ctx_arr, range, off_s, byte_pos, rbsp, 81 + c1a + 2 * c1b);
+        ch = 1 + h264_cabac_dec_bin_bl_bp(ctx_arr, range, off_s, byte_pos, rbsp, 81 + c1a + 2 * c1b);
     }
     c.range = range;
     c.byte_pos = byte_pos;
