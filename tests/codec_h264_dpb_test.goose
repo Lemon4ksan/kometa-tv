@@ -126,8 +126,58 @@ fn test_dpb_b_lists_reorder_and_col_mv() {
     assert(kometa_video::h264_dpb_pick_output(dpb, 2, true) == s1);
 }
 
+fn test_dpb_mixed_sps_corners_only() {
+    var dpb = kometa_video::H264Dpb {};
+    assert(kometa_video::h264_dpb_configure(dpb, 1, 1, 2));
+
+    var sps_on = kometa_video::h264_empty_sps();
+    sps_on.log2_max_frame_num = 4;
+    sps_on.pic_order_cnt_type = 0;
+    sps_on.log2_max_poc_lsb = 4;
+    sps_on.max_num_ref_frames = 2;
+    sps_on.direct_8x8_inf = true;
+
+    var ybuf: u8[16 * 16] = [0; 256];
+    var ubuf: u8[8 * 8]   = [0; 64];
+    var vbuf: u8[8 * 8]   = [0; 64];
+    var sh0 = kometa_video::h264_empty_slice_hdr();
+    sh0.is_idr = true;
+    sh0.slice_type = kometa_video::H264_SLICE_I;
+    sh0.nal_ref_idc = 3;
+    sh0.frame_num = 0;
+    var empty_mv: kometa_video::H264Mv[16]           = [kometa_video::H264Mv {}; 16];
+    var info:     kometa_video::H264MbDeblockInfo[1] = [kometa_video::H264MbDeblockInfo {}];
+    let s0 = kometa_video::h264_dpb_store_frame_mb(
+        dpb, sps_on, sh0, 0, false, ybuf[..], ubuf[..], vbuf[..], empty_mv[..], empty_mv[..], false, info[..],
+    );
+    assert(s0 >= 0);
+
+    var mv0: kometa_video::H264Mv[16] = [kometa_video::H264Mv {}; 16];
+    mv0[0] = kometa_video::H264Mv { x: 4, y: -4, ref_idx: 0, ref_id: dpb.slots[s0].uid };
+    mv0[3] = kometa_video::H264Mv { x: 8, y: 0, ref_idx: 0, ref_id: dpb.slots[s0].uid };
+    mv0[12] = kometa_video::H264Mv { x: -4, y: 4, ref_idx: 0, ref_id: dpb.slots[s0].uid };
+    mv0[15] = kometa_video::H264Mv { x: 12, y: 12, ref_idx: 0, ref_id: dpb.slots[s0].uid };
+    var sh1 = kometa_video::h264_empty_slice_hdr();
+    sh1.slice_type = kometa_video::H264_SLICE_P;
+    sh1.nal_ref_idc = 2;
+    sh1.frame_num = 1;
+    let s1 = kometa_video::h264_dpb_store_frame_mb(
+        dpb, sps_on, sh1, 2, false, ybuf[..], ubuf[..], vbuf[..], mv0[..], empty_mv[..], false, info[..],
+    );
+    assert(s1 >= 0 && dpb.slots[s1].col_corners_only);
+    let c00 = kometa_video::h264_dpb_col_mv_at(dpb, s1, 1, 1);
+    let c30 = kometa_video::h264_dpb_col_mv_at(dpb, s1, 2, 1);
+    let c03 = kometa_video::h264_dpb_col_mv_at(dpb, s1, 1, 2);
+    let c33 = kometa_video::h264_dpb_col_mv_at(dpb, s1, 2, 2);
+    assert(c00.ref_idx == 0 && c00.x == 4 && c00.y == -4);
+    assert(c30.ref_idx == 0 && c30.x == 8 && c30.y == 0);
+    assert(c03.ref_idx == 0 && c03.x == -4 && c03.y == 4);
+    assert(c33.ref_idx == 0 && c33.x == 12 && c33.y == 12);
+}
+
 fn main() {
     test_dpb_poc_and_l0_order();
     test_dpb_b_lists_reorder_and_col_mv();
+    test_dpb_mixed_sps_corners_only();
     print("codec h264 dpb tests ok\n");
 }

@@ -42,19 +42,19 @@ Launch with `--analyze` (or press `F2`) to open the Signal & Codec Analyzer dock
 
 ## 1080p performance
 
-Measured with `tools/bench_vs_ref.py --runs 3` on Windows x64 (i5-12400F, 12 logical cores) against `ffmpeg 9.0.2`. All 57 cases in `tools/diff_oracle.py` match `ffmpeg` bit-for-bit across AVX2/SSSE3 and scalar `KOMETA_SIMD_DISABLE=1`.
+Measured with `tools/bench_vs_ref.py --runs 3` on Windows x64 (i5-12400F, 12 logical cores) against `ffmpeg 9.0.2` (note: this run overlapped with unrelated background CPU load, so FFmpeg throughput was lower than earlier calm baselines). All 57 cases in `tools/diff_oracle.py` match `ffmpeg` bit-for-bit across AVX2/SSSE3 and scalar `KOMETA_SIMD_DISABLE=1`.
 
 | Case | T | Kometa (fps) | FFmpeg (fps) | Kometa / FFmpeg |
 | :--- | ---: | ---: | ---: | ---: |
-| `h264_1080p_1t` / `mt` | 1 / 6 | 125.64 / 155.63 | 200.76 / 967.39 | 0.626x / 0.161x |
-| `vp8_1080p_1t` | 1 | 271.69 | 388.20 | 0.700x |
-| `vp9_8bit_1080p_1t` / `mt` | 1 / 6 | 122.22 / 278.27 | 196.69 / 342.74 | 0.621x / 0.812x |
-| `vp9_10bit_1080p_1t` / `mt` | 1 / 6 | 122.24 / 205.71 | 169.42 / 313.80 | 0.722x / 0.656x |
-| `av1_8bit_1080p_1t` / `mt` | 1 / 6 | 102.55 / 192.60 | 206.92 / 931.31 | 0.496x / 0.207x |
-| `av1_10bit_1080p_1t` / `mt` | 1 / 6 | 89.18 / 148.82 | 178.65 / 806.35 | 0.499x / 0.185x |
-| `yuv8_rgba_1080p` | 1 | 1874.23 | 337.97 | 5.546x |
-| `yuv10_rgba_1080p` | 1 | 1507.04 | 241.95 | 6.229x |
-| `hdr10_rgba_1080p` | 1 | 199.84 | 70.35 | 2.841x |
+| `h264_1080p_1t` / `mt` | 1 / 6 | 175.25 / 496.96 | 237.26 / 786.71 | 0.739x / 0.632x |
+| `vp8_1080p_1t` | 1 | 308.25 | 388.10 | 0.794x |
+| `vp9_8bit_1080p_1t` / `mt` | 1 / 6 | 165.69 / 348.27 | 207.63 / 369.27 | 0.798x / 0.943x |
+| `vp9_10bit_1080p_1t` / `mt` | 1 / 6 | 143.65 / 273.54 | 174.63 / 282.26 | 0.823x / 0.969x |
+| `av1_8bit_1080p_1t` / `mt` | 1 / 6 | 141.85 / 263.46 | 223.38 / 819.65 | 0.635x / 0.321x |
+| `av1_10bit_1080p_1t` / `mt` | 1 / 6 | 118.47 / 271.93 | 172.49 / 744.71 | 0.687x / 0.365x |
+| `yuv8_rgba_1080p` | 1 | 1800.98 | 314.07 | 5.734x |
+| `yuv10_rgba_1080p` | 1 | 1497.97 | 236.55 | 6.333x |
+| `hdr10_rgba_1080p` | 1 | 207.79 | 90.15 | 2.305x |
 
 ## Supported formats
 

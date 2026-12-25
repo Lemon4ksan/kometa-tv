@@ -28,7 +28,7 @@ struct Vp8PlaneView {
     h:      i64,
 }
 
-fn vp8_mv_full(v: i32) -> i32 {
+checkfree inline fn vp8_mv_full(v: i32) -> i32 {
     if v >= 0 {
         return v >> 3;
     }
@@ -119,7 +119,7 @@ fn vp8_sixtap_horiz_rows(
     }
 }
 
-fn vp8_sixtap_vert_4x4(
+inline fn vp8_sixtap_vert_4x4(
     dst:        u8[:],
     dst_off:    i64,
     dst_stride: i64,
@@ -252,7 +252,7 @@ fn vp8_inter_pred_4x4(
 }
 
 // Inter-predict a `w x h` (`4`, `8`, or `16`) block using AVX2 C11 kernel when SIMD is enabled.
-fn vp8_inter_pred_block(
+inline fn vp8_inter_pred_block(
     dst:         u8[:],
     dst_off:     i64,
     dst_stride:  i64,

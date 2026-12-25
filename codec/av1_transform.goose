@@ -116,11 +116,11 @@ fn av1_last_nonzero_col(lut: const Av1LastColLut&, tx: i32, eob: i32, row_1d: i3
     return lut.data[off + eob];
 }
 
-fn clamp_bd(v: i32, max_px: i32) -> u16 {
+checkfree inline fn clamp_bd(v: i32, max_px: i32) -> u16 {
     return av1_iclip(v, 0, max_px) as! u16;
 }
 
-fn av1_max_px(bd: i32) -> i32 {
+checkfree inline fn av1_max_px(bd: i32) -> i32 {
     let one: i32 = 1;
     return (one << (av1_iclip(bd, 1, 16) as! u32)) - 1;
 }
@@ -238,6 +238,38 @@ fn av1_inv_txfm_2d_core(
     }
 }
 
+checkfree fn av1_tx_add_res_u8(dst: u8[:], dst_off: i64, stride: i64, tmp: const i32[:], w: i64, h: i64) {
+    guard dst_off >= 0 && w > 0 && h > 0 && stride >= w && w * h <= tmp.len else { return; }
+    for y in h {
+        let roff = dst_off + y * stride;
+        let toff = y * w;
+        guard roff >= 0 && roff <= dst.len && toff >= 0 && toff <= tmp.len else { return; }
+        let d = dst[roff..];
+        let tp = tmp[toff..];
+        guard d.len >= w && tp.len >= w else { return; }
+        for x in w {
+            let v = d[x] + ((tp[x] + 8) >> 4);
+            d[x] = if v < 0 { 0 } else if v > 255 { 255 } else { v as! u8 };
+        }
+    }
+}
+
+checkfree fn av1_tx_add_res_u16(dst: u16[:], dst_off: i64, stride: i64, tmp: const i32[:], w: i64, h: i64, max_px: i32) {
+    guard dst_off >= 0 && w > 0 && h > 0 && stride >= w && w * h <= tmp.len else { return; }
+    for y in h {
+        let roff = dst_off + y * stride;
+        let toff = y * w;
+        guard roff >= 0 && roff <= dst.len && toff >= 0 && toff <= tmp.len else { return; }
+        let d = dst[roff..];
+        let tp = tmp[toff..];
+        guard d.len >= w && tp.len >= w else { return; }
+        for x in w {
+            let v = d[x] + ((tp[x] + 8) >> 4);
+            d[x] = if v < 0 { 0 } else if v > max_px { max_px as! u16 } else { v as! u16 };
+        }
+    }
+}
+
 fn av1_inv_txfm_add(
     dst:     u8[:],
     dst_off: i64,
@@ -265,10 +297,11 @@ fn av1_inv_txfm_add(
         av1_inv_txfm_dc_only(dst, dst_off, stride, coeff, w, h, shift, rect2);
         return;
     }
-    if w <= 32 && h <= 32 {
+    if w <= 64 && h <= 64 {
         let r1d:  i32 = AV1_TX_ROW_1D[txtp];
         let c1d:  i32 = AV1_TX_COL_1D[txtp];
-        let lcol: i64 = av1_last_nonzero_col(lut, tx, eob, r1d, c1d, lw, h as! i32);
+        let sh:   i32 = if h < 32 { h as! i32 } else { 32 };
+        let lcol: i64 = av1_last_nonzero_col(lut, tx, eob, r1d, c1d, lw, sh);
         let r2:   i32 = if rect2 { 1 } else { 0 };
         ktv_av1_inv_txfm_add_u8(dst, dst_off, stride, coeff, tmp, w, h, lw, lh, r1d, c1d, shift, r2, lcol);
         return;
@@ -278,14 +311,7 @@ fn av1_inv_txfm_add(
         w, h, lw, lh, shift, rect2,
         -32768, 32767, -32768, 32767,
     );
-    for y in h {
-        let roff = dst_off + y * stride;
-        let toff = y * w;
-        for x in w {
-            let p: i32 = dst[roff + x];
-            dst[roff + x] = clamp_u8(p + ((tmp[toff + x] + 8) >> 4));
-        }
-    }
+    av1_tx_add_res_u8(dst, dst_off, stride, tmp, w, h);
 }
 
 fn av1_inv_txfm_add_u16(
@@ -316,10 +342,11 @@ fn av1_inv_txfm_add_u16(
         av1_inv_txfm_dc_only_u16(dst, dst_off, stride, coeff, w, h, shift, rect2, bd);
         return;
     }
-    if w <= 32 && h <= 32 {
+    if w <= 64 && h <= 64 {
         let r1d:  i32 = AV1_TX_ROW_1D[txtp];
         let c1d:  i32 = AV1_TX_COL_1D[txtp];
-        let lcol: i64 = av1_last_nonzero_col(lut, tx, eob, r1d, c1d, lw, h as! i32);
+        let sh:   i32 = if h < 32 { h as! i32 } else { 32 };
+        let lcol: i64 = av1_last_nonzero_col(lut, tx, eob, r1d, c1d, lw, sh);
         let r2:   i32 = if rect2 { 1 } else { 0 };
         ktv_av1_inv_txfm_add_u16(dst, dst_off, stride, coeff, tmp, w, h, lw, lh, r1d, c1d, shift, r2, lcol, bd);
         return;
@@ -340,12 +367,5 @@ fn av1_inv_txfm_add_u16(
         w, h, lw, lh, shift, rect2,
         row_mn, row_mx, col_mn, col_mx,
     );
-    for y in h {
-        let roff = dst_off + y * stride;
-        let toff = y * w;
-        for x in w {
-            let p: i32 = dst[roff + x];
-            dst[roff + x] = clamp_bd(p + ((tmp[toff + x] + 8) >> 4), max_px);
-        }
-    }
+    av1_tx_add_res_u16(dst, dst_off, stride, tmp, w, h, max_px);
 }

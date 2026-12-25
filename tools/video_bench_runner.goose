@@ -688,6 +688,18 @@ fn run_vp9_once(threads: i64, do_rgba: bool, w: i64&, h: i64&, frames: i64&, che
     }
 }
 
+fn drain_av1_outputs(do_rgba: bool, w: i64&, h: i64&, frames: i64&, checksum: u64&, force_all: bool) {
+    var more = true;
+    for _ in 256 {
+        if !more { break; }
+        let perr = kometa_av1_mt::av1_mt_pop_output_frame(
+            g_av1_pool, g_av1, g_av1_work, g_frm, more, force_all,
+        );
+        if !kometa_video::ok(perr) { abort("av1_mt_pop_output_frame failed"); }
+        if more { record_frame(g_frm, do_rgba, w, h, frames, checksum); }
+    }
+}
+
 fn run_av1_once(threads: i64, do_rgba: bool, w: i64&, h: i64&, frames: i64&, checksum: u64&) {
     kometa_video::av1_reset(g_av1, g_av1_work, g_av1_rf, g_av1_lr);
     if g_extra.len > 0 {
@@ -696,21 +708,31 @@ fn run_av1_once(threads: i64, do_rgba: bool, w: i64&, h: i64&, frames: i64&, che
             abort("av1_set_extradata failed");
         }
     }
+    let use_mt = threads > 1;
     let n = g_pkts.len;
     for i in 0..n {
         let sp = g_pkts[i];
         let pkt = g_in[sp.off..(sp.off + sp.len)];
-        let derr = if threads > 1 {
-            kometa_av1_mt::av1_mt_decode_packet(
-                g_av1_pool, g_av1, g_av1_work, g_av1_rf, g_av1_wm, g_av1_lr, pkt, g_frm,
-            )
+        if use_mt {
+            var got = false;
+            let derr = kometa_av1_mt::av1_mt_decode_packet_async(
+                g_av1_pool, g_av1, g_av1_work, g_av1_rf, g_av1_wm, g_av1_lr, pkt, g_frm, got,
+            );
+            if !kometa_video::ok(derr) { abort("av1_decode_packet failed"); }
+            if got { drain_av1_outputs(do_rgba, w, h, frames, checksum, false); }
         } else {
-            kometa_video::av1_decode_packet(
+            let derr = kometa_video::av1_decode_packet(
                 g_av1, g_av1_work, g_av1_rf, g_av1_wm, g_av1_lr, pkt, g_frm,
-            )
-        };
-        if !kometa_video::ok(derr) { abort("av1_decode_packet failed"); }
-        if g_av1.last_shown { record_frame(g_frm, do_rgba, w, h, frames, checksum); }
+            );
+            if !kometa_video::ok(derr) { abort("av1_decode_packet failed"); }
+            if g_av1.last_shown { record_frame(g_frm, do_rgba, w, h, frames, checksum); }
+        }
+    }
+    if use_mt {
+        drain_av1_outputs(do_rgba, w, h, frames, checksum, true);
+        if !kometa_av1_mt::av1_mt_drain_all(g_av1_pool, g_av1, g_av1_work, g_av1_rf) {
+            abort("av1_mt_drain_all failed");
+        }
     }
 }
 

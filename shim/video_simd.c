@@ -52,8 +52,13 @@ static int32_t ktv_detect_hw_caps(void) {
     _InterlockedExchange(&cached, (long)caps);
     return caps;
 #else
+#if KTV_USE_C11_ATOMICS
+    static _Atomic int32_t cached = -1;
+    int32_t v = atomic_load_explicit(&cached, memory_order_relaxed);
+#else
     static int32_t cached = -1;
     int32_t v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+#endif
     if (v >= 0) return v;
     int32_t caps = 0;
     unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
@@ -78,7 +83,11 @@ static int32_t ktv_detect_hw_caps(void) {
             }
         }
     }
+#if KTV_USE_C11_ATOMICS
+    atomic_store_explicit(&cached, caps, memory_order_relaxed);
+#else
     __atomic_store_n(&cached, caps, __ATOMIC_RELAXED);
+#endif
     return caps;
 #endif
 #else
@@ -86,55 +95,50 @@ static int32_t ktv_detect_hw_caps(void) {
 #endif
 }
 
-/* -1 = uninitialized, 0 = disabled, 1 = enabled */
-#if defined(_MSC_VER)
-static volatile long g_ktv_simd_enable = -1;
+/* -1 = uninitialized, >= 0 = cached active capability bitmask (0 when disabled) */
+#if KTV_USE_C11_ATOMICS
+_Atomic int32_t g_ktv_simd_caps_cache = -1;
 #else
-static int32_t g_ktv_simd_enable = -1;
+volatile long g_ktv_simd_caps_cache = -1;
 #endif
 
-static int32_t ktv_read_simd_enable(void) {
-#if defined(_MSC_VER)
-    long v = _InterlockedCompareExchange(&g_ktv_simd_enable, -1, -1);
-    if (v < 0) {
-        const char *env = getenv("KOMETA_SIMD_DISABLE");
-        long init_val = (env != NULL && strcmp(env, "1") == 0) ? 0L : 1L;
-        long prev = _InterlockedCompareExchange(&g_ktv_simd_enable, init_val, -1);
-        v = (prev < 0) ? init_val : prev;
-    }
-    return v != 0 ? 1 : 0;
-#else
-    int32_t v = __atomic_load_n(&g_ktv_simd_enable, __ATOMIC_RELAXED);
-    if (v < 0) {
-        const char *env = getenv("KOMETA_SIMD_DISABLE");
-        int32_t init_val = (env != NULL && strcmp(env, "1") == 0) ? 0 : 1;
-        int32_t expected = -1;
-        if (__atomic_compare_exchange_n(&g_ktv_simd_enable, &expected, init_val, 0, __ATOMIC_RELAXED,
-                                        __ATOMIC_RELAXED)) {
-            v = init_val;
-        } else {
-            v = expected;
-        }
-    }
-    return v != 0 ? 1 : 0;
-#endif
+static int32_t ktv_env_simd_enable(void) {
+    const char *env = getenv("KOMETA_SIMD_DISABLE");
+    return (env != NULL && strcmp(env, "1") == 0) ? 0 : 1;
 }
 
 void ktv_set_simd_enable(int32_t enable) {
-#if defined(_MSC_VER)
-    _InterlockedExchange(&g_ktv_simd_enable, enable != 0 ? 1L : 0L);
+    int32_t next_caps = (enable != 0) ? ktv_detect_hw_caps() : 0;
+#if KTV_USE_C11_ATOMICS
+    atomic_store_explicit(&g_ktv_simd_caps_cache, next_caps, memory_order_release);
 #else
-    __atomic_store_n(&g_ktv_simd_enable, enable != 0 ? 1 : 0, __ATOMIC_RELAXED);
+    _InterlockedExchange(&g_ktv_simd_caps_cache, (long)next_caps);
 #endif
 }
 
 int32_t ktv_simd_caps(void) {
-    if (!ktv_read_simd_enable()) return 0;
-    return ktv_detect_hw_caps();
+#if KTV_USE_C11_ATOMICS
+    int32_t cached = atomic_load_explicit(&g_ktv_simd_caps_cache, memory_order_acquire);
+    if (cached >= 0) return cached;
+    int32_t init_caps = ktv_env_simd_enable() ? ktv_detect_hw_caps() : 0;
+    int32_t expected = -1;
+    // CAS from -1 prevents cold init from overwriting a concurrent ktv_set_simd_enable().
+    if (atomic_compare_exchange_strong_explicit(&g_ktv_simd_caps_cache, &expected, init_caps, memory_order_acq_rel,
+                                                memory_order_acquire)) {
+        return init_caps;
+    }
+    return expected;
+#else
+    long cached = _InterlockedCompareExchange(&g_ktv_simd_caps_cache, -1, -1);
+    if (cached >= 0) return (int32_t)cached;
+    int32_t init_caps = ktv_env_simd_enable() ? ktv_detect_hw_caps() : 0;
+    long prev = _InterlockedCompareExchange(&g_ktv_simd_caps_cache, (long)init_caps, -1L);
+    return (prev < 0) ? init_caps : (int32_t)prev;
+#endif
 }
 
 int32_t ktv_simd_is_enabled(void) {
-    return ktv_simd_caps() != 0 ? 1 : 0;
+    return ktv_simd_active_caps() != 0 ? 1 : 0;
 }
 
 /* =========================================================================
@@ -1009,7 +1013,7 @@ int32_t ktv_yuv420_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 0, 1)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
     int64_t pair_rows = height >> 1;
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
@@ -1070,7 +1074,7 @@ int32_t ktv_yuv422_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 1, 1)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1117,7 +1121,7 @@ int32_t ktv_yuv444_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 2, 1)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1156,7 +1160,7 @@ int32_t ktv_yuv420p10_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 0, 2)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
     int64_t pair_rows = height >> 1;
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
@@ -1208,7 +1212,7 @@ int32_t ktv_yuv422p10_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 1, 2)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1247,7 +1251,7 @@ int32_t ktv_yuv444p10_to_rgba(
     int32_t bu,
     int32_t bgra) {
     if (!ktv_validate_planar_bounds(y, u, v, dst, width, height, y_stride, uv_stride, dst_stride, 2, 2)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1279,7 +1283,7 @@ int32_t ktv_gray8_to_rgba(
     int32_t cy) {
     ktv_bytes_ro empty = {NULL, 0};
     if (!ktv_validate_planar_bounds(y, empty, empty, dst, width, height, y_stride, 0, dst_stride, 3, 1)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1312,7 +1316,7 @@ int32_t ktv_gray10_to_rgba(
     int32_t cy) {
     ktv_bytes_ro empty = {NULL, 0};
     if (!ktv_validate_planar_bounds(y, empty, empty, dst, width, height, y_stride, 0, dst_stride, 3, 2)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1345,7 +1349,7 @@ int32_t ktv_rgba8_to_bgra(
     int64_t row_bytes = width * 4;
     if (!ktv_plane_bounds_ok(src.len, 0, src_stride, row_bytes, height)) return -1;
     if (!ktv_plane_bounds_ok(dst.len, 0, dst_stride, row_bytes, height)) return -1;
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if (caps & KTV_CAP_AVX2) {
         for (int64_t r = 0; r < height; r++) {
@@ -1734,7 +1738,7 @@ int32_t ktv_hdr10_to_rgba8(
     int32_t c_shift = (subsampling == 2) ? 0 : 1;
     int32_t is_420 = (subsampling == 0) ? 1 : 0;
 
-    int32_t caps = ktv_simd_caps();
+    int32_t caps = ktv_simd_active_caps();
 #if defined(__x86_64__) || defined(_M_X64)
     if ((caps & (KTV_CAP_AVX2 | KTV_CAP_FMA)) == (KTV_CAP_AVX2 | KTV_CAP_FMA)) {
         for (int64_t r = 0; r < height; r++) {
@@ -1789,6 +1793,27 @@ static void ktv_pack_u16_to_u8_avx2_impl(uint8_t *dst, const uint16_t *src, int6
     }
 }
 
+KTV_TARGET_AVX2
+static void ktv_copy_u10_to_u8_le_row_avx2(uint8_t *dst, const uint16_t *src, int64_t w) {
+    const __m256i mask10 = _mm256_set1_epi16(0x03FF);
+    int64_t x = 0;
+    for (; x + 32 <= w; x += 32) {
+        __m256i v0 = _mm256_and_si256(_mm256_loadu_si256((const __m256i *)(const void *)(src + x)), mask10);
+        __m256i v1 = _mm256_and_si256(_mm256_loadu_si256((const __m256i *)(const void *)(src + x + 16)), mask10);
+        _mm256_storeu_si256((__m256i *)(void *)(dst + x * 2), v0);
+        _mm256_storeu_si256((__m256i *)(void *)(dst + (x + 16) * 2), v1);
+    }
+    for (; x + 16 <= w; x += 16) {
+        __m256i v0 = _mm256_and_si256(_mm256_loadu_si256((const __m256i *)(const void *)(src + x)), mask10);
+        _mm256_storeu_si256((__m256i *)(void *)(dst + x * 2), v0);
+    }
+    for (; x < w; x++) {
+        uint16_t v = src[x];
+        dst[x * 2] = (uint8_t)(v & 0xFFu);
+        dst[x * 2 + 1] = (uint8_t)((v >> 8) & 0x03u);
+    }
+}
+
 #endif
 
 void ktv_pack_u16_to_u8_avx2(ktv_bytes_rw dst, ktv_u16_ro src, int64_t width) {
@@ -1797,7 +1822,7 @@ void ktv_pack_u16_to_u8_avx2(ktv_bytes_rw dst, ktv_u16_ro src, int64_t width) {
     if (width > src.len) width = src.len;
     if (width <= 0) return;
 #if defined(__x86_64__) || defined(_M_X64)
-    if (ktv_simd_caps() & KTV_CAP_AVX2) {
+    if (ktv_simd_active_caps() & KTV_CAP_AVX2) {
         ktv_pack_u16_to_u8_avx2_impl(dst.data, src.data, width);
         return;
     }
@@ -1835,6 +1860,52 @@ void ktv_copy_u16(ktv_u16_rw dst, ktv_u16_ro src) {
     int64_t n = dst.len < src.len ? dst.len : src.len;
     if (n <= 0 || (uint64_t)n > SIZE_MAX / sizeof(uint16_t)) return;
     memmove(dst.data, src.data, (size_t)n * sizeof(uint16_t));
+}
+
+void ktv_copy_u10_to_u8_le_rect(
+    ktv_bytes_rw dst,
+    int64_t dst_stride,
+    ktv_u16_ro src,
+    int64_t src_off,
+    int64_t src_stride,
+    int64_t w,
+    int64_t h) {
+    if (!dst.data || !src.data || w <= 0 || h <= 0 || (dst_stride & 1) != 0) return;
+    int64_t w_bytes = 0;
+    if (!ktv_mul_i64_ok(w, 2, &w_bytes)) return;
+    if (!ktv_plane_bounds_ok(dst.len, 0, dst_stride, w_bytes, h)) return;
+    if (!ktv_plane_bounds_ok(src.len, src_off, src_stride, w, h)) return;
+
+    int64_t dst_span = 0, src_row_span = 0, src_elems = 0, src_span_bytes = 0, src_off_bytes = 0;
+    if (!ktv_mul_i64_ok(h - 1, dst_stride, &dst_span) || !ktv_add_i64_ok(dst_span, w_bytes, &dst_span)) return;
+    if (!ktv_mul_i64_ok(h - 1, src_stride, &src_row_span) || !ktv_add_i64_ok(src_row_span, w, &src_elems)) return;
+    if (!ktv_mul_i64_ok(src_elems, 2, &src_span_bytes) || !ktv_mul_i64_ok(src_off, 2, &src_off_bytes)) return;
+    if (dst_span <= 0 || src_span_bytes <= 0) return;
+    const uintptr_t d_lo = (uintptr_t)dst.data;
+    const uintptr_t s_lo = (uintptr_t)src.data + (size_t)src_off_bytes;
+    if (d_lo <= s_lo) {
+        if (s_lo - d_lo < (size_t)dst_span) return;
+    } else {
+        if (d_lo - s_lo < (size_t)src_span_bytes) return;
+    }
+
+#if defined(__x86_64__) || defined(_M_X64)
+    if (ktv_simd_active_caps() & KTV_CAP_AVX2) {
+        for (int64_t r = 0; r < h; r++) {
+            ktv_copy_u10_to_u8_le_row_avx2(dst.data + r * dst_stride, src.data + src_off + r * src_stride, w);
+        }
+        return;
+    }
+#endif
+    for (int64_t r = 0; r < h; r++) {
+        uint8_t *dr = dst.data + r * dst_stride;
+        const uint16_t *sr = src.data + src_off + r * src_stride;
+        for (int64_t x = 0; x < w; x++) {
+            uint16_t v = sr[x];
+            dr[x * 2] = (uint8_t)(v & 0xFFu);
+            dr[x * 2 + 1] = (uint8_t)((v >> 8) & 0x03u);
+        }
+    }
 }
 
 int32_t ktv_cpu_count(void) {

@@ -185,7 +185,7 @@ fn vp9_merge_probs(pre_prob: u8, c0: i32, c1: i32, count_sat: i32, max_update_fa
     return vp9_weighted_prob(pre_prob, prob, factor);
 }
 
-fn vp9_mode_mv_merge_probs(pre_prob: u8, c0: i32, c1: i32) -> u8 {
+inline fn vp9_mode_mv_merge_probs(pre_prob: u8, c0: i32, c1: i32) -> u8 {
     let den = c0 + c1;
     if den == 0 { return pre_prob; }
     let count: i64 = if den < VP9_MODE_MV_COUNT_SAT { den } else { VP9_MODE_MV_COUNT_SAT };
@@ -200,7 +200,7 @@ inline fn vp9_tree_branch_cnt(counts: const i32[:], cnt_off: i64, sums: const i3
     return if idx >= 0 && idx < counts.len { counts[idx] } else { 0 };
 }
 
-fn vp9_tree_merge_probs(
+inline fn vp9_tree_merge_probs(
     tree:    const i8[:],
     pre:     const u8[:],
     pre_off: i64,

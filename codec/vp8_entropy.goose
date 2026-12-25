@@ -346,134 +346,154 @@ fn vp8_left_b_mode(mb: const Vp8MbInfo&, left: const Vp8MbInfo&, b: i64) -> i32 
     if left.y_mode == VP8_V_PRED { return VP8_B_VE_PRED; }
     if left.y_mode == VP8_H_PRED { return VP8_B_HE_PRED; }
     if left.y_mode == VP8_TM_PRED { return VP8_B_TM_PRED; }
-    if b >= 0 && b < 16 { return left.b_modes[b + 3]; }
+    if b >= 0 && b <= 12 { return left.b_modes[b + 3]; }
     return VP8_B_DC_PRED;
 }
 
-inline fn vp8_read_kf_mb_mode(
-    rng:   u32&,
-    val:   u64&,
-    bc:    i32&,
-    pos:   i64&,
-    ov:    i64&,
-    src:   const u8[:],
-    mb:    Vp8MbInfo&,
-    left:  const Vp8MbInfo&,
-    above: const Vp8MbInfo&,
+fn vp8_read_kf_mb_mode(
+    rng:    u32&,
+    val:    u64&,
+    bc:     i32&,
+    pos_ov: i64&,
+    src:    const u8[:],
+    mb:     Vp8MbInfo&,
+    left:   const Vp8MbInfo&,
+    above:  const Vp8MbInfo&,
 ) {
-    let ym = read_tree_local(rng, val, bc, pos, ov, src, VP8_KF_YMODE_TREE[..], VP8_KF_YMODE_PROBS[..]);
+    let ym = read_tree_local_p(rng, val, bc, pos_ov, src, VP8_KF_YMODE_TREE[..], VP8_KF_YMODE_PROBS[..]);
     if ym == VP8_B_PRED {
         for b in 16 {
             let am = vp8_above_b_mode(mb, above, b);
             let lm = vp8_left_b_mode(mb, left, b);
             let p_off: i64 = (am * 10 + lm) * 9;
-            guard p_off >= 0 && p_off + 9 <= VP8_KF_BMODE_PROBS.len else { break; }
-            mb.b_modes[b] = read_tree_local(rng, val, bc, pos, ov, src, VP8_BMODE_TREE[..], VP8_KF_BMODE_PROBS[p_off..]);
+            guard 9 <= VP8_KF_BMODE_PROBS.len && p_off >= 0 && p_off <= VP8_KF_BMODE_PROBS.len - 9 else { break; }
+            mb.b_modes[b] = read_tree_local_p(rng, val, bc, pos_ov, src, VP8_BMODE_TREE[..], VP8_KF_BMODE_PROBS[p_off..p_off + 9]);
         }
     }
     mb.y_mode = ym;
-    mb.uv_mode = read_tree_local(rng, val, bc, pos, ov, src, VP8_UVMODE_TREE[..], VP8_KF_UVMODE_PROBS[..]);
+    mb.uv_mode = read_tree_local_p(rng, val, bc, pos_ov, src, VP8_UVMODE_TREE[..], VP8_KF_UVMODE_PROBS[..]);
     mb.mv_x = 0;
     mb.mv_y = 0;
     mb.ref_frame = VP8_REF_CURRENT;
 }
 
-inline fn vp8_read_intra_mb_mode(
-    rng: u32&,
-    val: u64&,
-    bc:  i32&,
-    pos: i64&,
-    ov:  i64&,
-    src: const u8[:],
-    mb:  Vp8MbInfo&,
-    hdr: const Vp8EntropyHdr&,
+fn vp8_read_intra_mb_mode(
+    rng:    u32&,
+    val:    u64&,
+    bc:     i32&,
+    pos_ov: i64&,
+    src:    const u8[:],
+    mb:     Vp8MbInfo&,
+    hdr:    const Vp8EntropyHdr&,
 ) {
-    let ym = read_tree_local(rng, val, bc, pos, ov, src, VP8_YMODE_TREE[..], hdr.y_mode_probs[..]);
+    let ym = read_tree_local_p(rng, val, bc, pos_ov, src, VP8_YMODE_TREE[..], hdr.y_mode_probs[..]);
     if ym == VP8_B_PRED {
         for b in 16 {
-            mb.b_modes[b] = read_tree_local(rng, val, bc, pos, ov, src, VP8_BMODE_TREE[..], VP8_DEF_BMODE_PROBS[..]);
+            mb.b_modes[b] = read_tree_local_p(rng, val, bc, pos_ov, src, VP8_BMODE_TREE[..], VP8_DEF_BMODE_PROBS[..]);
         }
     }
     mb.y_mode = ym;
-    mb.uv_mode = read_tree_local(rng, val, bc, pos, ov, src, VP8_UVMODE_TREE[..], hdr.uv_mode_probs[..]);
+    mb.uv_mode = read_tree_local_p(rng, val, bc, pos_ov, src, VP8_UVMODE_TREE[..], hdr.uv_mode_probs[..]);
     mb.mv_x = 0;
     mb.mv_y = 0;
     mb.ref_frame = VP8_REF_CURRENT;
 }
 
-fn vp8_clamp_mv(mv_x: i32, mv_y: i32, bounds: const Vp8MvClampRect&) -> i32, i32 {
-    var x = mv_x;
-    var y = mv_y;
+checkfree inline fn vp8_clamp_mv_inplace(x: i32&, y: i32&, bounds: const Vp8MvClampRect&) {
     if x < bounds.to_left { x = bounds.to_left; }
     if x > bounds.to_right { x = bounds.to_right; }
     if y < bounds.to_top { y = bounds.to_top; }
     if y > bounds.to_bottom { y = bounds.to_bottom; }
+}
+
+checkfree inline fn vp8_apply_mv_bias_inplace(
+    src_ref:   i32,
+    cur_ref:   i32,
+    sign_bias: const bool[:],
+    mv_x:      i32&,
+    mv_y:      i32&,
+) {
+    let sr: i64 = src_ref;
+    let cr: i64 = cur_ref;
+    guard sr >= 0 && sr < sign_bias.len && cr >= 0 && cr < sign_bias.len else { return; }
+    if sign_bias[sr] != sign_bias[cr] {
+        mv_x = -mv_x;
+        mv_y = -mv_y;
+    }
+}
+
+checkfree inline fn vp8_clamp_mv(mv_x: i32, mv_y: i32, bounds: const Vp8MvClampRect&) -> i32, i32 {
+    var x = mv_x;
+    var y = mv_y;
+    vp8_clamp_mv_inplace(x, y, bounds);
     return x, y;
 }
 
 checkfree inline fn vp8_read_long_mv_mag(
-    rng: u32&,
-    val: u64&,
-    bc:  i32&,
-    pos: i64&,
-    ov:  i64&,
-    src: const u8[:],
-    mvc: const u8[:],
+    rng:    u32&,
+    val:    u64&,
+    bc:     i32&,
+    pos_ov: i64&,
+    src:    const u8[:],
+    mvc:    const u8[:],
 ) -> i32 {
     guard mvc.len >= 19 else { return 0; }
     var x: i32 = 0;
     for i in 3 {
-        if read_bool_local(rng, val, bc, pos, ov, src, mvc[9 + i]) != 0 { x += 1 << (i as! i32); }
+        if read_bool_local_p(rng, val, bc, pos_ov, src, mvc[9 + i]) != 0 { x += 1 << (i as! i32); }
     }
     var j: i64 = 9;
     while j > 3 {
-        if read_bool_local(rng, val, bc, pos, ov, src, mvc[9 + j]) != 0 { x += 1 << (j as! i32); }
+        if read_bool_local_p(rng, val, bc, pos_ov, src, mvc[9 + j]) != 0 { x += 1 << (j as! i32); }
         j -= 1;
     }
-    if (x & 0xFFF0) == 0 || read_bool_local(rng, val, bc, pos, ov, src, mvc[12]) != 0 {
+    if (x & 0xFFF0) == 0 || read_bool_local_p(rng, val, bc, pos_ov, src, mvc[12]) != 0 {
         x += 8;
     }
     return x;
 }
 
 checkfree inline fn vp8_read_mv_comp(
-    rng: u32&,
-    val: u64&,
-    bc:  i32&,
-    pos: i64&,
-    ov:  i64&,
-    src: const u8[:],
-    mvc: const u8[:],
+    rng:    u32&,
+    val:    u64&,
+    bc:     i32&,
+    pos_ov: i64&,
+    src:    const u8[:],
+    mvc:    const u8[:],
 ) -> i32 {
     guard mvc.len >= 19 else { return 0; }
-    var x = if read_bool_local(rng, val, bc, pos, ov, src, mvc[0]) != 0 {
-        vp8_read_long_mv_mag(rng, val, bc, pos, ov, src, mvc)
+    var x = if read_bool_local_p(rng, val, bc, pos_ov, src, mvc[0]) != 0 {
+        vp8_read_long_mv_mag(rng, val, bc, pos_ov, src, mvc)
     } else {
-        read_tree_local(rng, val, bc, pos, ov, src, VP8_SMALL_MV_TREE[..], mvc[2..])
+        read_tree_local_p(rng, val, bc, pos_ov, src, VP8_SMALL_MV_TREE[..], mvc[2..])
     };
-    if x != 0 && read_bool_local(rng, val, bc, pos, ov, src, mvc[1]) != 0 {
+    if x != 0 && read_bool_local_p(rng, val, bc, pos_ov, src, mvc[1]) != 0 {
         x = -x;
     }
     return x << 1;
 }
 
-checkfree inline fn vp8_read_mv(
+checkfree fn vp8_read_mv(
     rng:    u32&,
     val:    u64&,
     bc:     i32&,
-    pos:    i64&,
-    ov:     i64&,
+    pos_ov: i64&,
     src:    const u8[:],
     probs:  const u8[:],
     mx_out: i32&,
     my_out: i32&,
 ) {
     guard probs.len >= 38 else { mx_out = 0; my_out = 0; return; }
-    my_out = vp8_read_mv_comp(rng, val, bc, pos, ov, src, probs[0..]);
-    mx_out = vp8_read_mv_comp(rng, val, bc, pos, ov, src, probs[19..]);
+    var r = rng;
+    var v = val;
+    var b = bc;
+    var p = pos_ov;
+    my_out = vp8_read_mv_comp(r, v, b, p, src, probs[0..]);
+    mx_out = vp8_read_mv_comp(r, v, b, p, src, probs[19..]);
+    rng = r; val = v; bc = b; pos_ov = p;
 }
 
-fn vp8_apply_mv_bias(
+checkfree inline fn vp8_apply_mv_bias(
     src_ref:   i32,
     cur_ref:   i32,
     sign_bias: const bool[:],
@@ -489,7 +509,7 @@ fn vp8_apply_mv_bias(
     return mv_x, mv_y;
 }
 
-fn vp8_accum_near_mv(
+inline fn vp8_accum_near_mv(
     nbr:     const Vp8MbInfo&,
     cur_ref: i32,
     sb:      const bool[:],
@@ -509,7 +529,9 @@ fn vp8_accum_near_mv(
         return idx;
     }
     var nidx = idx;
-    let bx, by = vp8_apply_mv_bias(nbr.ref_frame, cur_ref, sb, nbr.mv_x, nbr.mv_y);
+    var bx = nbr.mv_x;
+    var by = nbr.mv_y;
+    vp8_apply_mv_bias_inplace(nbr.ref_frame, cur_ref, sb, bx, by);
     if !dup_chk || bx != near_x[nidx] || by != near_y[nidx] {
         nidx += 1;
         near_x[nidx] = bx;
@@ -519,7 +541,7 @@ fn vp8_accum_near_mv(
     return nidx;
 }
 
-fn vp8_find_near_mvs(
+inline fn vp8_find_near_mvs(
     mb:        const Vp8MbInfo&,
     left:      const Vp8MbInfo&,
     above:     const Vp8MbInfo&,
@@ -538,7 +560,8 @@ fn vp8_find_near_mvs(
     var idx = vp8_accum_near_mv(above, mb.ref_frame, sign_bias, near_x, near_y, cnt, 0, 2, false);
     idx = vp8_accum_near_mv(left, mb.ref_frame, sign_bias, near_x, near_y, cnt, idx, 2, true);
     idx = vp8_accum_near_mv(aboveleft, mb.ref_frame, sign_bias, near_x, near_y, cnt, idx, 1, true);
-    if cnt[3] != 0 && near_x[idx] == near_x[1] && near_y[idx] == near_y[1] {
+    let safe_idx = idx & 3;
+    if cnt[3] != 0 && near_x[safe_idx] == near_x[1] && near_y[safe_idx] == near_y[1] {
         cnt[1] += 1;
     }
     let ab_s: i32 = if above.y_mode == VP8_SPLITMV { 1 } else { 0 };
@@ -570,7 +593,7 @@ fn vp8_sub_mv_neighbor(
 ) -> i32, i32, i32, i32 {
     var lx: i32 = 0;
     var ly: i32 = 0;
-    if (b & 3) == 0 && b < 16 {
+    if (b & 3) == 0 && b >= 0 && b <= 12 {
         if left.y_mode == VP8_SPLITMV {
             lx = left.b_mvs_x[b + 3];
             ly = left.b_mvs_y[b + 3];
@@ -603,8 +626,7 @@ fn vp8_read_split_sub_mv(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos:     i64&,
-    ov:      i64&,
+    pos_ov:  i64&,
     src:     const u8[:],
     mb:      const Vp8MbInfo&,
     left:    const Vp8MbInfo&,
@@ -628,20 +650,20 @@ fn vp8_read_split_sub_mv(
     } else if lez {
         ctx = 1;
     }
-    let sub_mode = read_tree_local(rng, val, bc, pos, ov, src, VP8_SUBMV_REF_TREE[..], VP8_SUBMV_REF_PROBS[ctx * 3..]);
+    let sub_mode = read_tree_local_p(rng, val, bc, pos_ov, src, VP8_SUBMV_REF_TREE[..], VP8_SUBMV_REF_PROBS[ctx * 3..]);
     if sub_mode == VP8_LEFT4X4 { return lx, ly; }
     if sub_mode == VP8_ABOVE4X4 { return ax, ay; }
     if sub_mode == VP8_NEW4X4 {
         var rx: i32 = 0;
         var ry: i32 = 0;
-        vp8_read_mv(rng, val, bc, pos, ov, src, hdr.mv_probs[..], rx, ry);
+        vp8_read_mv(rng, val, bc, pos_ov, src, hdr.mv_probs[..], rx, ry);
         return rx + best_x, ry + best_y;
     }
     return 0, 0;
 }
 
 fn vp8_find_part_first(p_off: i64, part_id: i32) -> i64 {
-    guard p_off >= 0 && p_off + 16 <= VP8_MV_PARTITIONS.len else { return 16; }
+    guard 16 <= VP8_MV_PARTITIONS.len && p_off >= 0 && p_off <= VP8_MV_PARTITIONS.len - 16 else { return 16; }
     for k in 16 {
         if VP8_MV_PARTITIONS[p_off + k] == part_id { return k; }
     }
@@ -652,8 +674,7 @@ fn vp8_read_split_mv(
     rng:    u32&,
     val:    u64&,
     bc:     i32&,
-    pos:    i64&,
-    ov:     i64&,
+    pos_ov: i64&,
     src:    const u8[:],
     mb:     Vp8MbInfo&,
     left:   const Vp8MbInfo&,
@@ -662,15 +683,15 @@ fn vp8_read_split_mv(
     best_x: i32,
     best_y: i32,
 ) {
-    let pid = read_tree_local(rng, val, bc, pos, ov, src, VP8_SPLIT_MV_TREE[..], VP8_SPLIT_MV_PROBS[..]);
+    let pid = read_tree_local_p(rng, val, bc, pos_ov, src, VP8_SPLIT_MV_TREE[..], VP8_SPLIT_MV_PROBS[..]);
     let p_off: i64 = pid * 16;
-    guard p_off >= 0 && p_off + 16 <= VP8_MV_PARTITIONS.len else { return; }
+    guard 16 <= VP8_MV_PARTITIONS.len && p_off >= 0 && p_off <= VP8_MV_PARTITIONS.len - 16 else { return; }
     var mask: u32 = 0;
     var j:    i32 = 0;
     while mask < 0xFFFF {
         let first_k = vp8_find_part_first(p_off, j);
         guard first_k < 16 else { break; }
-        let mvx, mvy = vp8_read_split_sub_mv(rng, val, bc, pos, ov, src, mb, left, above, hdr, first_k, best_x, best_y);
+        let mvx, mvy = vp8_read_split_sub_mv(rng, val, bc, pos_ov, src, mb, left, above, hdr, first_k, best_x, best_y);
         for k in 16 {
             if VP8_MV_PARTITIONS[p_off + k] == j {
                 mb.b_mvs_x[k] = mvx;
@@ -685,26 +706,83 @@ fn vp8_read_split_mv(
 }
 
 inline fn vp8_read_segment_id(
-    rng: u32&,
-    val: u64&,
-    bc:  i32&,
-    pos: i64&,
-    ov:  i64&,
-    src: const u8[:],
-    seg: const Vp8SegHdr&,
+    rng:    u32&,
+    val:    u64&,
+    bc:     i32&,
+    pos_ov: i64&,
+    src:    const u8[:],
+    seg:    const Vp8SegHdr&,
 ) -> i32 {
-    if read_bool_local(rng, val, bc, pos, ov, src, seg.tree_probs[0]) != 0 {
-        return 2 + read_bool_local(rng, val, bc, pos, ov, src, seg.tree_probs[2]);
+    if read_bool_local_p(rng, val, bc, pos_ov, src, seg.tree_probs[0]) != 0 {
+        return 2 + read_bool_local_p(rng, val, bc, pos_ov, src, seg.tree_probs[2]);
     }
-    return read_bool_local(rng, val, bc, pos, ov, src, seg.tree_probs[1]);
+    return read_bool_local_p(rng, val, bc, pos_ov, src, seg.tree_probs[1]);
+}
+
+inline fn vp8_fill_mv_mode_probs(cnt: const i32[:], probs: u8[:]) {
+    guard cnt.len >= 4 && probs.len >= 4 else { return; }
+    for i in 4 {
+        let ci: i64 = cnt[i];
+        let c:  i64 = if ci < 0 { 0 } else if ci > 5 { 5 } else { ci };
+        let pidx = c * 4 + i;
+        if pidx >= 0 && pidx < VP8_MV_COUNTS_TO_PROBS.len {
+            probs[i] = VP8_MV_COUNTS_TO_PROBS[pidx];
+        }
+    }
+}
+
+inline fn vp8_apply_inter_mv_mode(
+    rng:    u32&,
+    val:    u64&,
+    bc:     i32&,
+    pos_ov: i64&,
+    src:    const u8[:],
+    mb:     Vp8MbInfo&,
+    left:   const Vp8MbInfo&,
+    above:  const Vp8MbInfo&,
+    ent:    const Vp8EntropyHdr&,
+    near_x: const i32[:],
+    near_y: const i32[:],
+    bounds: const Vp8MvClampRect&,
+) {
+    let ym = mb.y_mode;
+    if ym == VP8_NEARESTMV {
+        var cx = near_x[1];
+        var cy = near_y[1];
+        vp8_clamp_mv_inplace(cx, cy, bounds);
+        mb.mv_x = cx;
+        mb.mv_y = cy;
+    } else if ym == VP8_NEARMV {
+        var cx = near_x[2];
+        var cy = near_y[2];
+        vp8_clamp_mv_inplace(cx, cy, bounds);
+        mb.mv_x = cx;
+        mb.mv_y = cy;
+    } else if ym == VP8_ZEROMV {
+        mb.mv_x = 0;
+        mb.mv_y = 0;
+    } else if ym == VP8_NEWMV {
+        var bx = near_x[0];
+        var by = near_y[0];
+        vp8_clamp_mv_inplace(bx, by, bounds);
+        var dx: i32 = 0;
+        var dy: i32 = 0;
+        vp8_read_mv(rng, val, bc, pos_ov, src, ent.mv_probs[..], dx, dy);
+        mb.mv_x = bx + dx;
+        mb.mv_y = by + dy;
+    } else {
+        var bx = near_x[0];
+        var by = near_y[0];
+        vp8_clamp_mv_inplace(bx, by, bounds);
+        vp8_read_split_mv(rng, val, bc, pos_ov, src, mb, left, above, ent, bx, by);
+    }
 }
 
 inline fn vp8_read_inter_mb_mode(
     rng:       u32&,
     val:       u64&,
     bc:        i32&,
-    pos:       i64&,
-    ov:        i64&,
+    pos_ov:    i64&,
     src:       const u8[:],
     mb:        Vp8MbInfo&,
     left:      const Vp8MbInfo&,
@@ -714,8 +792,8 @@ inline fn vp8_read_inter_mb_mode(
     sign_bias: const bool[:],
     bounds:    const Vp8MvClampRect&,
 ) {
-    mb.ref_frame = if read_bool_local(rng, val, bc, pos, ov, src, ent.prob_last) != 0 {
-        2 + read_bool_local(rng, val, bc, pos, ov, src, ent.prob_gf)
+    mb.ref_frame = if read_bool_local_p(rng, val, bc, pos_ov, src, ent.prob_last) != 0 {
+        2 + read_bool_local_p(rng, val, bc, pos_ov, src, ent.prob_gf)
     } else {
         VP8_REF_LAST
     };
@@ -723,75 +801,71 @@ inline fn vp8_read_inter_mb_mode(
     var near_y: i32[4] = [0; 4];
     var cnt:    i32[4] = [0; 4];
     vp8_find_near_mvs(mb, left, above, aboveleft, sign_bias, near_x[..], near_y[..], cnt[..]);
-
     var probs: u8[4] = [0; 4];
-    for i in 4 {
-        var c: i64 = cnt[i];
-        if c < 0 { c = 0; }
-        if c > 5 { c = 5; }
-        probs[i] = VP8_MV_COUNTS_TO_PROBS[c * 4 + i];
+    vp8_fill_mv_mode_probs(cnt[..], probs[..]);
+    var ym: i32 = VP8_SPLITMV;
+    if read_bool_local_p(rng, val, bc, pos_ov, src, probs[0]) == 0 {
+        ym = VP8_ZEROMV;
+    } else if read_bool_local_p(rng, val, bc, pos_ov, src, probs[1]) == 0 {
+        ym = VP8_NEARESTMV;
+    } else if read_bool_local_p(rng, val, bc, pos_ov, src, probs[2]) == 0 {
+        ym = VP8_NEARMV;
+    } else if read_bool_local_p(rng, val, bc, pos_ov, src, probs[3]) == 0 {
+        ym = VP8_NEWMV;
     }
-    let ym = read_tree_local(rng, val, bc, pos, ov, src, VP8_MV_REF_TREE[..], probs[..]);
     mb.y_mode = ym;
     mb.uv_mode = ym;
-
-    if ym == VP8_NEARESTMV {
-        let cx, cy = vp8_clamp_mv(near_x[1], near_y[1], bounds);
-        mb.mv_x = cx;
-        mb.mv_y = cy;
-    } else if ym == VP8_NEARMV {
-        let cx, cy = vp8_clamp_mv(near_x[2], near_y[2], bounds);
-        mb.mv_x = cx;
-        mb.mv_y = cy;
-    } else if ym == VP8_ZEROMV {
-        mb.mv_x = 0;
-        mb.mv_y = 0;
-    } else if ym == VP8_NEWMV {
-        let bx, by = vp8_clamp_mv(near_x[0], near_y[0], bounds);
-        var dx: i32 = 0;
-        var dy: i32 = 0;
-        vp8_read_mv(rng, val, bc, pos, ov, src, ent.mv_probs[..], dx, dy);
-        mb.mv_x = bx + dx;
-        mb.mv_y = by + dy;
-    } else {
-        let bx, by = vp8_clamp_mv(near_x[0], near_y[0], bounds);
-        vp8_read_split_mv(rng, val, bc, pos, ov, src, mb, left, above, ent, bx, by);
-    }
+    vp8_apply_inter_mv_mode(rng, val, bc, pos_ov, src, mb, left, above, ent, near_x[..], near_y[..], bounds);
 }
 
-inline fn vp8_decode_one_mb_mode(
+inline fn vp8_decode_one_kf_mb_mode(
+    rng:    u32&,
+    val:    u64&,
+    bc:     i32&,
+    pos_ov: i64&,
+    src:    const u8[:],
+    mb:     Vp8MbInfo&,
+    left:   const Vp8MbInfo&,
+    above:  const Vp8MbInfo&,
+    seg:    const Vp8SegHdr&,
+    ent:    const Vp8EntropyHdr&,
+) {
+    mb.segment_id = if seg.update_map { vp8_read_segment_id(rng, val, bc, pos_ov, src, seg) } else { 0 };
+    mb.skip_coeff = if ent.coeff_skip_enabled {
+        read_bool_local_p(rng, val, bc, pos_ov, src, ent.coeff_skip_prob) != 0
+    } else {
+        false
+    };
+    vp8_read_kf_mb_mode(rng, val, bc, pos_ov, src, mb, left, above);
+}
+
+inline fn vp8_decode_one_inter_mb_mode(
     rng:       u32&,
     val:       u64&,
     bc:        i32&,
-    pos:       i64&,
-    ov:        i64&,
+    pos_ov:    i64&,
     src:       const u8[:],
     mb:        Vp8MbInfo&,
     left:      const Vp8MbInfo&,
     above:     const Vp8MbInfo&,
     aboveleft: const Vp8MbInfo&,
-    is_kf:     bool,
     seg:       const Vp8SegHdr&,
     ent:       const Vp8EntropyHdr&,
     sign_bias: const bool[:],
     bounds:    const Vp8MvClampRect&,
 ) {
     if seg.update_map {
-        mb.segment_id = vp8_read_segment_id(rng, val, bc, pos, ov, src, seg);
-    } else if is_kf {
-        mb.segment_id = 0;
+        mb.segment_id = vp8_read_segment_id(rng, val, bc, pos_ov, src, seg);
     }
     mb.skip_coeff = if ent.coeff_skip_enabled {
-        read_bool_local(rng, val, bc, pos, ov, src, ent.coeff_skip_prob) != 0
+        read_bool_local_p(rng, val, bc, pos_ov, src, ent.coeff_skip_prob) != 0
     } else {
         false
     };
-    if is_kf {
-        vp8_read_kf_mb_mode(rng, val, bc, pos, ov, src, mb, left, above);
-    } else if read_bool_local(rng, val, bc, pos, ov, src, ent.prob_inter) != 0 {
-        vp8_read_inter_mb_mode(rng, val, bc, pos, ov, src, mb, left, above, aboveleft, ent, sign_bias, bounds);
+    if read_bool_local_p(rng, val, bc, pos_ov, src, ent.prob_inter) != 0 {
+        vp8_read_inter_mb_mode(rng, val, bc, pos_ov, src, mb, left, above, aboveleft, ent, sign_bias, bounds);
     } else {
-        vp8_read_intra_mb_mode(rng, val, bc, pos, ov, src, mb, ent);
+        vp8_read_intra_mb_mode(rng, val, bc, pos_ov, src, mb, ent);
     }
 }
 
@@ -811,9 +885,18 @@ fn vp8_decode_mb_row_modes(
     sign_bias:  const bool[:],
 ) {
     guard mb_cols > 0 && row >= 0 && row < mb_rows && mbi_stride >= mb_cols + 1 else { return; }
-    let cur_base = (row + 1) * mbi_stride + 1;
-    let abv_base = row * mbi_stride + 1;
-    guard cur_base + mb_cols <= mbs.len && abv_base >= 1 else { return; }
+    let need = mb_cols + 1;
+    let cur_lo = (row + 1) * mbi_stride;
+    let abv_lo = row * mbi_stride;
+    let cur_hi = cur_lo + need;
+    let abv_hi = abv_lo + need;
+    guard need <= mbs.len && cur_lo >= 0 && cur_hi >= cur_lo && cur_hi <= mbs.len &&
+        abv_lo >= 0 && abv_hi >= abv_lo && abv_hi <= mbs.len && cur_lo >= abv_hi else {
+        return;
+    }
+    let rcur = mbs[cur_lo..cur_hi];
+    let rabv = mbs[abv_lo..abv_hi];
+    guard mb_cols + 1 <= rcur.len && mb_cols + 1 <= rabv.len else { return; }
 
     var bounds = Vp8MvClampRect {
         to_left:   -128,
@@ -825,23 +908,22 @@ fn vp8_decode_mb_row_modes(
     var rng = d.range;
     var val = d.value;
     var bc = d.bit_count;
-    var pos = d.pos;
-    var ov = d.overread_bytes;
-    for col in mb_cols {
-        let cur = cur_base + col;
-        let abv = abv_base + col;
-        vp8_decode_one_mb_mode(
-            rng, val, bc, pos, ov, src, mbs[cur], mbs[cur - 1], mbs[abv], mbs[abv - 1], is_kf, seg, ent, sign_bias,
-            bounds,
-        );
-        if !is_kf {
+    var pos_ov = pack_pos_ov(d.pos, d.overread_bytes);
+    if is_kf {
+        for col in mb_cols {
+            vp8_decode_one_kf_mb_mode(rng, val, bc, pos_ov, src, rcur[col + 1], rcur[col], rabv[col + 1], seg, ent);
+        }
+    } else {
+        for col in mb_cols {
+            vp8_decode_one_inter_mb_mode(
+                rng, val, bc, pos_ov, src, rcur[col + 1], rcur[col], rabv[col + 1], rabv[col], seg, ent, sign_bias,
+                bounds,
+            );
             bounds.to_left -= 128;
             bounds.to_right -= 128;
         }
     }
     d.range = rng;
     d.value = val;
-    d.bit_count = bc;
-    d.pos = pos;
-    d.overread_bytes = ov;
+    d.bit_count = bc; unpack_pos_ov(pos_ov, d.pos, d.overread_bytes);
 }

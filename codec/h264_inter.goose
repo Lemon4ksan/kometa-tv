@@ -165,10 +165,8 @@ struct H264Mv {
     ref_id:  i32 = -1,
 }
 
-fn h264_median3_i32(a: i32, b: i32, c: i32) -> i32 {
-    let lo = min(a, min(b, c));
-    let hi = max(a, max(b, c));
-    return a + b + c - hi - lo;
+checkfree inline fn h264_median3_i32(a: i32, b: i32, c: i32) -> i32 {
+    return min(max(a, b), max(min(a, b), c));
 }
 
 fn h264_mc_valid_args(
@@ -192,7 +190,7 @@ fn h264_mc_valid_args(
     return true;
 }
 
-fn h264_mc_bounds_ok(
+inline fn h264_mc_bounds_ok(
     dst_len: i64,
     dst_off: i64,
     dst_str: i64,
@@ -935,6 +933,73 @@ fn h264_mc_chroma_try_inbounds(
     return true;
 }
 
+fn h264_mc_yuv_scalar(
+    dst_y:     u8[:],
+    dst_u:     u8[:],
+    dst_v:     u8[:],
+    y_off:     i64,
+    y_str:     i64,
+    c_off:     i64,
+    c_str:     i64,
+    ref_y:     const u8[:],
+    ref_u:     const u8[:],
+    ref_v:     const u8[:],
+    ref_w:     i64,
+    ref_h:     i64,
+    ref_y_str: i64,
+    ref_c_str: i64,
+    gx4:       i64,
+    gy4:       i64,
+    mv_x:      i32,
+    mv_y:      i32,
+    w:         i64,
+    h:         i64,
+) {
+    h264_mc_luma(dst_y, y_off, y_str, ref_y, ref_w, ref_h, ref_y_str, gx4, gy4, mv_x, mv_y, w, h);
+    h264_mc_chroma_uv(
+        dst_u, dst_v, c_off, c_str, ref_u, ref_v, ref_w >> 1, ref_h >> 1, ref_c_str,
+        gx4 >> 1, gy4 >> 1, mv_x, mv_y, w >> 1, h >> 1,
+    );
+}
+
+checkfree inline fn h264_mc_yuv_ex(
+    dst_y:     u8[:],
+    dst_u:     u8[:],
+    dst_v:     u8[:],
+    y_off:     i64,
+    y_str:     i64,
+    c_off:     i64,
+    c_str:     i64,
+    ref_y:     const u8[:],
+    ref_u:     const u8[:],
+    ref_v:     const u8[:],
+    ref_w:     i64,
+    ref_h:     i64,
+    ref_y_str: i64,
+    ref_c_str: i64,
+    gx4:       i64,
+    gy4:       i64,
+    mv_x:      i32,
+    mv_y:      i32,
+    w:         i64,
+    h:         i64,
+    simd_on:   bool,
+) {
+    if simd_on {
+        ktv_h264_mc_yuv(
+            dst_y, dst_u, dst_v, y_off, y_str, c_off, c_str,
+            ref_y, ref_u, ref_v, ref_w, ref_h, ref_y_str, ref_c_str,
+            gx4, gy4, mv_x, mv_y, w, h,
+        );
+        return;
+    }
+    h264_mc_yuv_scalar(
+        dst_y, dst_u, dst_v, y_off, y_str, c_off, c_str,
+        ref_y, ref_u, ref_v, ref_w, ref_h, ref_y_str, ref_c_str,
+        gx4, gy4, mv_x, mv_y, w, h,
+    );
+}
+
 checkfree inline fn h264_mc_yuv(
     dst_y:     u8[:],
     dst_u:     u8[:],
@@ -957,18 +1022,10 @@ checkfree inline fn h264_mc_yuv(
     w:         i64,
     h:         i64,
 ) {
-    if simd_enabled() {
-        ktv_h264_mc_yuv(
-            dst_y, dst_u, dst_v, y_off, y_str, c_off, c_str,
-            ref_y, ref_u, ref_v, ref_w, ref_h, ref_y_str, ref_c_str,
-            gx4, gy4, mv_x, mv_y, w, h,
-        );
-        return;
-    }
-    h264_mc_luma(dst_y, y_off, y_str, ref_y, ref_w, ref_h, ref_y_str, gx4, gy4, mv_x, mv_y, w, h);
-    h264_mc_chroma_uv(
-        dst_u, dst_v, c_off, c_str, ref_u, ref_v, ref_w >> 1, ref_h >> 1, ref_c_str,
-        gx4 >> 1, gy4 >> 1, mv_x, mv_y, w >> 1, h >> 1,
+    h264_mc_yuv_ex(
+        dst_y, dst_u, dst_v, y_off, y_str, c_off, c_str,
+        ref_y, ref_u, ref_v, ref_w, ref_h, ref_y_str, ref_c_str,
+        gx4, gy4, mv_x, mv_y, w, h, simd_enabled(),
     );
 }
 
