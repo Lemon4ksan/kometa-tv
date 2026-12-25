@@ -1008,6 +1008,61 @@ checkfree inline fn vp9_decode_coefs_dc_nocnt_unp(
     return -1;
 }
 
+checkfree fn vp9_decode_coefs_tx_nocnt_unp(
+    full_coef: const u8[:],
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
+    tx_size:   i32,
+    tx_type:   i32,
+    pl:        i64,
+    rf:        i64,
+    max_eob:   i64,
+    dq_dc:     i32,
+    dq_ac:     i32,
+    dq_shift:  i32,
+    bd:        i32,
+    ctx_in:    i64,
+    lr:        u32&,
+    lv:        u64&,
+    lbc:       i32&,
+    lpos:      i64&,
+    lov:       i64&,
+    src:       const u8[:],
+) -> i32 {
+    guard max_eob >= 0 && max_eob <= 1024 && full_coef.len >= 6336 && tok_cache.len >= 1024 && dqcoeff.len >= 1024 else { return 0; }
+    let base_eo:  i64 = ((tx_size as! i64) * 4 + pl * 2 + rf) * 36;
+    let eob_off0: i64 = base_eo + ctx_in;
+    guard eob_off0 >= 0 && eob_off0 < 576 else { return 0; }
+    let fo0 = eob_off0 * 11;
+    var r = lr; var v = lv; var bc = lbc; var pos = lpos; var ov = lov;
+    if read_bool_unp(r, v, bc, pos, ov, src, full_coef[fo0]) == 0 {
+        lr = r; lv = v; lbc = bc; lpos = pos; lov = ov;
+        return 0;
+    }
+    var eo: i64 = base_eo + 6;
+    let dq_dc1 = if dq_shift == 0 { dq_dc } else { ((dq_dc as! i64) >> dq_shift) as! i32 };
+    if read_bool_unp(r, v, bc, pos, ov, src, full_coef[fo0 + 1]) != 0 {
+        let fast = vp9_decode_coefs_dc_nocnt_unp(
+            full_coef, tok_cache, dqcoeff, dq_dc, dq_dc1, dq_shift, bd, base_eo, fo0, r, v, bc, pos, ov, src, eo,
+        );
+        if fast >= 0 {
+            lr = r; lv = v; lbc = bc; lpos = pos; lov = ov;
+            return fast;
+        }
+    }
+    let dq_ac1 = if dq_shift == 0 { dq_ac } else { ((dq_ac as! i64) >> dq_shift) as! i32 };
+    var lpo = pack_pos_ov(pos, ov);
+    let c = vp9_decode_coefs_loop_nocnt(
+        full_coef, tok_cache, dqcoeff,
+        tx_size, tx_type, max_eob, dq_ac, dq_ac1, dq_shift, bd, base_eo, eo,
+        r, v, bc, lpo, src,
+    );
+    lr = r; lv = v; lbc = bc;
+    lpos = if (lpo & BOOL_POS_NEG_FLAG) != 0 { -1 } else { lpo & BOOL_POS_MASK };
+    lov = (lpo >> 46) & 3;
+    return c as! i32;
+}
+
 checkfree fn vp9_decode_coefs_tx_nocnt(
     full_coef: const u8[:],
     tok_cache: u8[:],
@@ -1028,43 +1083,53 @@ checkfree fn vp9_decode_coefs_tx_nocnt(
     pos_ov:    i64&,
     src:       const u8[:],
 ) -> i32 {
-    guard max_eob >= 0 && max_eob <= 1024 && full_coef.len >= 6336 && tok_cache.len >= 1024 && dqcoeff.len >= 1024 else { return 0; }
-    let base_eo:  i64 = ((tx_size as! i64) * 4 + pl * 2 + rf) * 36;
-    let eob_off0: i64 = base_eo + ctx_in;
-    guard eob_off0 >= 0 && eob_off0 < 576 else { return 0; }
-    let fo0 = eob_off0 * 11;
     var lr = range;
     var lv = value;
     var lbc = bit_count;
     var lpos: i64 = if (pos_ov & BOOL_POS_NEG_FLAG) != 0 { -1 } else { pos_ov & BOOL_POS_MASK };
     var lov:  i64 = (pos_ov >> 46) & 3;
-    if read_bool_unp(lr, lv, lbc, lpos, lov, src, full_coef[fo0]) == 0 {
-        range = lr; value = lv; bit_count = lbc; pos_ov = pack_pos_ov(lpos, lov);
-        return 0;
-    }
-    var eo: i64 = base_eo + 6;
-    let dq_dc1 = if dq_shift == 0 { dq_dc } else { ((dq_dc as! i64) >> dq_shift) as! i32 };
-    if read_bool_unp(lr, lv, lbc, lpos, lov, src, full_coef[fo0 + 1]) != 0 {
-        let fast = vp9_decode_coefs_dc_nocnt_unp(
-            full_coef, tok_cache, dqcoeff, dq_dc, dq_dc1, dq_shift, bd, base_eo, fo0, lr, lv, lbc, lpos, lov, src, eo,
-        );
-        if fast >= 0 {
-            range = lr; value = lv; bit_count = lbc; pos_ov = pack_pos_ov(lpos, lov);
-            return fast;
-        }
-    }
-    let dq_ac1 = if dq_shift == 0 { dq_ac } else { ((dq_ac as! i64) >> dq_shift) as! i32 };
-    var lpo = pack_pos_ov(lpos, lov);
-    let c = vp9_decode_coefs_loop_nocnt(
-        full_coef, tok_cache, dqcoeff,
-        tx_size, tx_type, max_eob, dq_ac, dq_ac1, dq_shift, bd, base_eo, eo,
-        lr, lv, lbc, lpo, src,
+    let res = vp9_decode_coefs_tx_nocnt_unp(
+        full_coef, tok_cache, dqcoeff, tx_size, tx_type, pl, rf, max_eob,
+        dq_dc, dq_ac, dq_shift, bd, ctx_in, lr, lv, lbc, lpos, lov, src,
     );
-    range = lr; value = lv; bit_count = lbc; pos_ov = lpo;
-    return c as! i32;
+    range = lr; value = lv; bit_count = lbc; pos_ov = pack_pos_ov(lpos, lov);
+    return res;
 }
 
-checkfree inline fn vp9_decode_coefs_dc_cnt(
+checkfree inline fn vp9_read_nonzero_coef_cnt_unp(
+    full:     const u8[:],
+    counts:   Vp9FrameCounts&,
+    eob_off:  i64,
+    fo:       i64,
+    dqv:      i32,
+    dq1:      i32,
+    dq_shift: i32,
+    bd:       i32,
+    r:        u32&,
+    v:        u64&,
+    bc:       i32&,
+    pos:      i64&,
+    ov:       i64&,
+    src:      const u8[:],
+    tc_out:   u8&,
+) -> i32 {
+    guard eob_off >= 0 && eob_off < 576 && fo >= 0 && fo <= full.len - 11 && counts.coef.len >= 2304 else { return 0; }
+    tc_out = 1;
+    if read_bool_unp(r, v, bc, pos, ov, src, full[fo + 2]) == 0 {
+        counts.coef[eob_off * 4 + VP9_ONE_TOKEN] += 1;
+        return if read_bit_fast_unp(r, v, bc, pos, ov, src) != 0 { -dq1 } else { dq1 };
+    }
+    counts.coef[eob_off * 4 + VP9_TWO_TOKEN] += 1;
+    let val = vp9_read_coef_cat_val_unp(r, v, bc, pos, ov, src, full, fo, bd, tc_out);
+    let qv = if dq_shift == 0 {
+        ((val as! i64) * dqv) as! i32
+    } else {
+        (((val as! i64) * dqv) >> dq_shift) as! i32
+    };
+    return if read_bit_fast_unp(r, v, bc, pos, ov, src) != 0 { -qv } else { qv };
+}
+
+checkfree inline fn vp9_decode_coefs_dc_cnt_unp(
     full_coef: const u8[:],
     tok_cache: u8[:],
     dqcoeff:   i32[:],
@@ -1079,18 +1144,19 @@ checkfree inline fn vp9_decode_coefs_dc_cnt(
     lr:        u32&,
     lv:        u64&,
     lbc:       i32&,
-    lpo:       i64&,
+    lpos:      i64&,
+    lov:       i64&,
     src:       const u8[:],
     eo_out:    i64&,
 ) -> i32 {
     guard full_coef.len >= 6336 && tok_cache.len >= 1024 && dqcoeff.len >= 1024 else { return 1; }
     var tc0: u8 = 1;
-    let sq0 = vp9_read_nonzero_coef_cnt(full_coef, counts, eob_off0, fo0, dq_dc, dq_dc1, dq_shift, bd, lr, lv, lbc, lpo, src, tc0);
+    let sq0 = vp9_read_nonzero_coef_cnt_unp(full_coef, counts, eob_off0, fo0, dq_dc, dq_dc1, dq_shift, bd, lr, lv, lbc, lpos, lov, src, tc0);
     let eo1: i64 = base_eo + 6 + tc0;
     guard eo1 >= 0 && eo1 < 576 else { return 1; }
     guard counts.eob_branch.len >= 576 && counts.coef.len >= 2304 else { return 1; }
     counts.eob_branch[eo1] += 1;
-    if read_bool_local_p(lr, lv, lbc, lpo, src, full_coef[eo1 * 11]) == 0 {
+    if read_bool_unp(lr, lv, lbc, lpos, lov, src, full_coef[eo1 * 11]) == 0 {
         counts.coef[eo1 * 4 + VP9_EOB_MODEL_TOKEN] += 1;
         dqcoeff[0] = sq0;
         return 1;
@@ -1101,7 +1167,7 @@ checkfree inline fn vp9_decode_coefs_dc_cnt(
     return -1;
 }
 
-checkfree inline fn vp9_store_coef_nz_cnt(
+checkfree inline fn vp9_store_coef_nz_cnt_unp(
     full_coef: const u8[:],
     counts:    Vp9FrameCounts&,
     tok_cache: u8[:],
@@ -1116,19 +1182,20 @@ checkfree inline fn vp9_store_coef_nz_cnt(
     bd:        i32,
     r:         u32&,
     v:         u64&,
-    b:         i32&,
-    p:         i64&,
+    bc:        i32&,
+    pos:       i64&,
+    ov:        i64&,
     src:       const u8[:],
 ) {
     guard tok_cache.len >= 1024 && dqcoeff.len >= 1024 && ci >= 0 && ci < scan.len else { return; }
     var tc: u8 = 1;
-    let sq = vp9_read_nonzero_coef_cnt(full_coef, counts, eo, fo, dq_ac, dq_ac1, dq_shift, bd, r, v, b, p, src, tc);
+    let sq = vp9_read_nonzero_coef_cnt_unp(full_coef, counts, eo, fo, dq_ac, dq_ac1, dq_shift, bd, r, v, bc, pos, ov, src, tc);
     let sc = (scan[ci] as! i64) & 1023;
     tok_cache[sc] = tc;
     dqcoeff[sc] = sq;
 }
 
-checkfree inline fn vp9_next_and_eob_cnt(
+checkfree inline fn vp9_next_and_eob_cnt_unp(
     full_coef: const u8[:],
     counts:    Vp9FrameCounts&,
     tok_cache: const u8[:],
@@ -1139,8 +1206,9 @@ checkfree inline fn vp9_next_and_eob_cnt(
     nz:        i32,
     r:         u32&,
     v:         u64&,
-    b:         i32&,
-    p:         i64&,
+    bc:        i32&,
+    pos:       i64&,
+    ov:        i64&,
     src:       const u8[:],
 ) -> i64 {
     let next_eo = vp9_next_coef_eo(tok_cache, nb, band_tbl, base_eo, c);
@@ -1149,7 +1217,7 @@ checkfree inline fn vp9_next_and_eob_cnt(
     }
     if nz != 0 {
         counts.eob_branch[next_eo] += 1;
-        if read_bool_local_p(r, v, b, p, src, full_coef[next_eo * 11]) == 0 {
+        if read_bool_unp(r, v, bc, pos, ov, src, full_coef[next_eo * 11]) == 0 {
             counts.coef[next_eo * 4 + VP9_EOB_MODEL_TOKEN] += 1;
             return -1;
         }
@@ -1157,7 +1225,7 @@ checkfree inline fn vp9_next_and_eob_cnt(
     return next_eo;
 }
 
-checkfree inline fn vp9_coef_step_cnt(
+checkfree inline fn vp9_coef_step_cnt_unp(
     full_coef: const u8[:],
     counts:    Vp9FrameCounts&,
     tok_cache: u8[:],
@@ -1171,22 +1239,23 @@ checkfree inline fn vp9_coef_step_cnt(
     bd:        i32,
     r:         u32&,
     v:         u64&,
-    b:         i32&,
-    p:         i64&,
+    bc:        i32&,
+    pos:       i64&,
+    ov:        i64&,
     src:       const u8[:],
 ) -> i32 {
     guard eo >= 0 && eo < 576 && full_coef.len >= 6336 && counts.coef.len >= 2304 else { return 0; }
     let fo = eo * 11;
-    let nz = read_bool_local_p(r, v, b, p, src, full_coef[fo + 1]);
+    let nz = read_bool_unp(r, v, bc, pos, ov, src, full_coef[fo + 1]);
     if nz != 0 {
-        vp9_store_coef_nz_cnt(full_coef, counts, tok_cache, dqcoeff, scan, ci, eo, fo, dq_ac, dq_ac1, dq_shift, bd, r, v, b, p, src);
+        vp9_store_coef_nz_cnt_unp(full_coef, counts, tok_cache, dqcoeff, scan, ci, eo, fo, dq_ac, dq_ac1, dq_shift, bd, r, v, bc, pos, ov, src);
     } else {
         counts.coef[eo * 4 + VP9_ZERO_TOKEN] += 1;
     }
     return nz;
 }
 
-checkfree fn vp9_decode_coefs_loop_cnt(
+checkfree fn vp9_decode_coefs_loop_cnt_unp(
     full_coef: const u8[:],
     tok_cache: u8[:],
     dqcoeff:   i32[:],
@@ -1203,7 +1272,8 @@ checkfree fn vp9_decode_coefs_loop_cnt(
     lr:        u32&,
     lv:        u64&,
     lbc:       i32&,
-    lpo:       i64&,
+    lpos:      i64&,
+    lov:       i64&,
     src:       const u8[:],
 ) -> i64 {
     let scan = vp9_select_scan(tx_size, tx_type);
@@ -1213,16 +1283,74 @@ checkfree fn vp9_decode_coefs_loop_cnt(
     guard counts.eob_branch.len >= 576 && counts.coef.len >= 2304 else { return 1; }
     var c:  i64 = 1;
     var eo: i64 = eo_in;
-    var r = lr; var v = lv; var b = lbc; var p = lpo;
+    var r = lr; var v = lv; var bc = lbc; var pos = lpos; var ov = lov;
     for ci in 1..max_eob {
-        let nz = vp9_coef_step_cnt(full_coef, counts, tok_cache, dqcoeff, scan, ci, eo, dq_ac, dq_ac1, dq_shift, bd, r, v, b, p, src);
+        let nz = vp9_coef_step_cnt_unp(full_coef, counts, tok_cache, dqcoeff, scan, ci, eo, dq_ac, dq_ac1, dq_shift, bd, r, v, bc, pos, ov, src);
         c = ci + 1;
         if c >= max_eob { break; }
-        eo = vp9_next_and_eob_cnt(full_coef, counts, tok_cache, nb, band_tbl, base_eo, c, nz, r, v, b, p, src);
+        eo = vp9_next_and_eob_cnt_unp(full_coef, counts, tok_cache, nb, band_tbl, base_eo, c, nz, r, v, bc, pos, ov, src);
         if eo < 0 { break; }
     }
-    lr = r; lv = v; lbc = b; lpo = p;
+    lr = r; lv = v; lbc = bc; lpos = pos; lov = ov;
     return c;
+}
+
+checkfree fn vp9_decode_coefs_tx_cnt_unp(
+    full_coef: const u8[:],
+    tok_cache: u8[:],
+    dqcoeff:   i32[:],
+    counts:    Vp9FrameCounts&,
+    tx_size:   i32,
+    tx_type:   i32,
+    pl:        i64,
+    rf:        i64,
+    max_eob:   i64,
+    dq_dc:     i32,
+    dq_ac:     i32,
+    dq_shift:  i32,
+    bd:        i32,
+    ctx_in:    i64,
+    lr:        u32&,
+    lv:        u64&,
+    lbc:       i32&,
+    lpos:      i64&,
+    lov:       i64&,
+    src:       const u8[:],
+) -> i32 {
+    guard max_eob >= 0 && max_eob <= 1024 && full_coef.len >= 6336 && tok_cache.len >= 1024 && dqcoeff.len >= 1024 else { return 0; }
+    guard counts.eob_branch.len >= 576 && counts.coef.len >= 2304 else { return 0; }
+    let base_eo:  i64 = ((tx_size as! i64) * 4 + pl * 2 + rf) * 36;
+    let eob_off0: i64 = base_eo + ctx_in;
+    guard eob_off0 >= 0 && eob_off0 < 576 else { return 0; }
+    let fo0 = eob_off0 * 11;
+    counts.eob_branch[eob_off0] += 1;
+    var r = lr; var v = lv; var bc = lbc; var pos = lpos; var ov = lov;
+    if read_bool_unp(r, v, bc, pos, ov, src, full_coef[fo0]) == 0 {
+        counts.coef[eob_off0 * 4 + VP9_EOB_MODEL_TOKEN] += 1;
+        lr = r; lv = v; lbc = bc; lpos = pos; lov = ov;
+        return 0;
+    }
+    var eo: i64 = base_eo + 6;
+    let dq_dc1 = if dq_shift == 0 { dq_dc } else { ((dq_dc as! i64) >> dq_shift) as! i32 };
+    if read_bool_unp(r, v, bc, pos, ov, src, full_coef[fo0 + 1]) != 0 {
+        let fast = vp9_decode_coefs_dc_cnt_unp(
+            full_coef, tok_cache, dqcoeff, counts, dq_dc, dq_dc1, dq_shift, bd, base_eo, eob_off0, fo0, r, v, bc, pos, ov, src, eo,
+        );
+        if fast >= 0 {
+            lr = r; lv = v; lbc = bc; lpos = pos; lov = ov;
+            return fast;
+        }
+    } else {
+        counts.coef[eob_off0 * 4 + VP9_ZERO_TOKEN] += 1;
+    }
+    let dq_ac1 = if dq_shift == 0 { dq_ac } else { ((dq_ac as! i64) >> dq_shift) as! i32 };
+    let c = vp9_decode_coefs_loop_cnt_unp(
+        full_coef, tok_cache, dqcoeff,
+        counts, tx_size, tx_type, max_eob, dq_ac, dq_ac1, dq_shift, bd, base_eo, eo,
+        r, v, bc, pos, ov, src,
+    );
+    lr = r; lv = v; lbc = bc; lpos = pos; lov = ov;
+    return c as! i32;
 }
 
 checkfree fn vp9_decode_coefs_tx_cnt(
@@ -1246,43 +1374,17 @@ checkfree fn vp9_decode_coefs_tx_cnt(
     pos_ov:    i64&,
     src:       const u8[:],
 ) -> i32 {
-    guard max_eob >= 0 && max_eob <= 1024 && full_coef.len >= 6336 && tok_cache.len >= 1024 && dqcoeff.len >= 1024 else { return 0; }
-    guard counts.eob_branch.len >= 576 && counts.coef.len >= 2304 else { return 0; }
-    let base_eo:  i64 = ((tx_size as! i64) * 4 + pl * 2 + rf) * 36;
-    let eob_off0: i64 = base_eo + ctx_in;
-    guard eob_off0 >= 0 && eob_off0 < 576 else { return 0; }
-    let fo0 = eob_off0 * 11;
-    counts.eob_branch[eob_off0] += 1;
     var lr = range;
     var lv = value;
     var lbc = bit_count;
-    var lpo = pos_ov;
-    if read_bool_local_p(lr, lv, lbc, lpo, src, full_coef[fo0]) == 0 {
-        counts.coef[eob_off0 * 4 + VP9_EOB_MODEL_TOKEN] += 1;
-        range = lr; value = lv; bit_count = lbc; pos_ov = lpo;
-        return 0;
-    }
-    var eo: i64 = base_eo + 6;
-    let dq_dc1 = if dq_shift == 0 { dq_dc } else { ((dq_dc as! i64) >> dq_shift) as! i32 };
-    if read_bool_local_p(lr, lv, lbc, lpo, src, full_coef[fo0 + 1]) != 0 {
-        let fast = vp9_decode_coefs_dc_cnt(
-            full_coef, tok_cache, dqcoeff, counts, dq_dc, dq_dc1, dq_shift, bd, base_eo, eob_off0, fo0, lr, lv, lbc, lpo, src, eo,
-        );
-        if fast >= 0 {
-            range = lr; value = lv; bit_count = lbc; pos_ov = lpo;
-            return fast;
-        }
-    } else {
-        counts.coef[eob_off0 * 4 + VP9_ZERO_TOKEN] += 1;
-    }
-    let dq_ac1 = if dq_shift == 0 { dq_ac } else { ((dq_ac as! i64) >> dq_shift) as! i32 };
-    let c = vp9_decode_coefs_loop_cnt(
-        full_coef, tok_cache, dqcoeff,
-        counts, tx_size, tx_type, max_eob, dq_ac, dq_ac1, dq_shift, bd, base_eo, eo,
-        lr, lv, lbc, lpo, src,
+    var lpos: i64 = if (pos_ov & BOOL_POS_NEG_FLAG) != 0 { -1 } else { pos_ov & BOOL_POS_MASK };
+    var lov:  i64 = (pos_ov >> 46) & 3;
+    let res = vp9_decode_coefs_tx_cnt_unp(
+        full_coef, tok_cache, dqcoeff, counts, tx_size, tx_type, pl, rf, max_eob,
+        dq_dc, dq_ac, dq_shift, bd, ctx_in, lr, lv, lbc, lpos, lov, src,
     );
-    range = lr; value = lv; bit_count = lbc; pos_ov = lpo;
-    return c as! i32;
+    range = lr; value = lv; bit_count = lbc; pos_ov = pack_pos_ov(lpos, lov);
+    return res;
 }
 
 checkfree inline fn vp9_decode_coefs_tx(
@@ -2905,14 +3007,15 @@ inline fn vp9_recon_inter_tx_zc_u8(
     lr:      u32&,
     lv:      u64&,
     lbc:     i32&,
-    lpo:     i64&,
+    lpos:    i64&,
+    lov:     i64&,
     src:     const u8[:],
 ) -> i32 {
     let ctx_sum = vp9_sum_ctx_slice(w.above_ctx[..], w.left_ctx[..], ao, lo, step);
     let eob = if upd_cnt {
-        vp9_decode_coefs_tx_cnt(w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], counts, tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_sh, 8, ctx_sum, lr, lv, lbc, lpo, src)
+        vp9_decode_coefs_tx_cnt_unp(w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], counts, tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_sh, 8, ctx_sum, lr, lv, lbc, lpos, lov, src)
     } else {
-        vp9_decode_coefs_tx_nocnt(w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_sh, 8, ctx_sum, lr, lv, lbc, lpo, src)
+        vp9_decode_coefs_tx_nocnt_unp(w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_sh, 8, ctx_sum, lr, lv, lbc, lpos, lov, src)
     };
     vp9_store_ctx_slice(w.above_ctx[..], w.left_ctx[..], ao, lo, step, c, r, mw, mh, if eob > 0 { 1 } else { 0 });
     if eob > 0 {
@@ -2949,7 +3052,8 @@ inline fn vp9_recon_inter_plane_zc_u8_loop(
     lr:      u32&,
     lv:      u64&,
     lbc:     i32&,
-    lpo:     i64&,
+    lpos:    i64&,
+    lov:     i64&,
     src:     const u8[:],
 ) -> i32 {
     let step:   i64 = 1 << tx;
@@ -2964,7 +3068,7 @@ inline fn vp9_recon_inter_plane_zc_u8_loop(
             tot += vp9_recon_inter_tx_zc_u8(
                 w, counts, upd_cnt, ll_i32, plane, ssx, ssy, tx, pl, max_eob,
                 dq_dc, dq_ac, dq_sh, x0_base, row_y, ao_base + c, lo, step, c, r, mw, mh,
-                lr, lv, lbc, lpo, src,
+                lr, lv, lbc, lpos, lov, src,
             );
             c += step;
         }
@@ -3000,14 +3104,15 @@ inline fn vp9_recon_inter_tx_zc_u16(
     lr:      u32&,
     lv:      u64&,
     lbc:     i32&,
-    lpo:     i64&,
+    lpos:    i64&,
+    lov:     i64&,
     src:     const u8[:],
 ) -> i32 {
     let ctx_sum = vp9_sum_ctx_slice(w.above_ctx[..], w.left_ctx[..], ao, lo, step);
     let eob = if upd_cnt {
-        vp9_decode_coefs_tx_cnt(w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], counts, tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_sh, bd, ctx_sum, lr, lv, lbc, lpo, src)
+        vp9_decode_coefs_tx_cnt_unp(w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], counts, tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_sh, bd, ctx_sum, lr, lv, lbc, lpos, lov, src)
     } else {
-        vp9_decode_coefs_tx_nocnt(w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_sh, bd, ctx_sum, lr, lv, lbc, lpo, src)
+        vp9_decode_coefs_tx_nocnt_unp(w.full_coef[..], w.tok_cache[..], w.dqcoeff[..], tx, VP9_DCT_DCT, pl, 1, max_eob, dq_dc, dq_ac, dq_sh, bd, ctx_sum, lr, lv, lbc, lpos, lov, src)
     };
     vp9_store_ctx_slice(w.above_ctx[..], w.left_ctx[..], ao, lo, step, c, r, mw, mh, if eob > 0 { 1 } else { 0 });
     if eob > 0 {
@@ -3044,7 +3149,8 @@ inline fn vp9_recon_inter_plane_zc_u16_loop(
     lr:      u32&,
     lv:      u64&,
     lbc:     i32&,
-    lpo:     i64&,
+    lpos:    i64&,
+    lov:     i64&,
     src:     const u8[:],
 ) -> i32 {
     let step:   i64 = 1 << tx;
@@ -3060,7 +3166,7 @@ inline fn vp9_recon_inter_plane_zc_u16_loop(
             tot += vp9_recon_inter_tx_zc_u16(
                 w, counts, upd_cnt, ll_i32, bd, plane, ssx, ssy, tx, pl, max_eob,
                 dq_dc, dq_ac, dq_sh, x0_base, row_y, ao_base + c, lo, step, c, r, mw, mh,
-                lr, lv, lbc, lpo, src,
+                lr, lv, lbc, lpos, lov, src,
             );
             c += step;
         }
@@ -3086,7 +3192,8 @@ fn vp9_recon_inter_block_zc_u8(
     var rng = d.range;
     var val = d.value;
     var bc = d.bit_count;
-    var pos_ov = pack_pos_ov(d.pos, d.overread_bytes);
+    var pos = d.pos;
+    var ov = d.overread_bytes;
     var eob_tot: i32 = 0;
     for plane in 3 {
         let ssx = vp9_plane_ssx(plane, hdr.subsampling_x);
@@ -3101,10 +3208,10 @@ fn vp9_recon_inter_block_zc_u8(
             (ctx.mi_col * 8) >> ssx, (ctx.mi_row * 8) >> ssy,
             vp9_ctx_off_above(plane, aligned_cols, ctx.mi_col, ssx, 0),
             vp9_ctx_off_left(plane, ctx.mi_row, ssy, 0),
-            mw, mh, rng, val, bc, pos_ov, src,
+            mw, mh, rng, val, bc, pos, ov, src,
         );
     }
-    d.range = rng; d.value = val; d.bit_count = bc; unpack_pos_ov(pos_ov, d.pos, d.overread_bytes);
+    d.range = rng; d.value = val; d.bit_count = bc; d.pos = pos; d.overread_bytes = ov;
     return eob_tot;
 }
 
@@ -3125,7 +3232,8 @@ fn vp9_recon_inter_block_zc_u16(
     var rng = d.range;
     var val = d.value;
     var bc = d.bit_count;
-    var pos_ov = pack_pos_ov(d.pos, d.overread_bytes);
+    var pos = d.pos;
+    var ov = d.overread_bytes;
     var eob_tot: i32 = 0;
     for plane in 3 {
         let ssx = vp9_plane_ssx(plane, hdr.subsampling_x);
@@ -3140,10 +3248,10 @@ fn vp9_recon_inter_block_zc_u16(
             (ctx.mi_col * 8) >> ssx, (ctx.mi_row * 8) >> ssy,
             vp9_ctx_off_above(plane, aligned_cols, ctx.mi_col, ssx, 0),
             vp9_ctx_off_left(plane, ctx.mi_row, ssy, 0),
-            mw, mh, rng, val, bc, pos_ov, src,
+            mw, mh, rng, val, bc, pos, ov, src,
         );
     }
-    d.range = rng; d.value = val; d.bit_count = bc; unpack_pos_ov(pos_ov, d.pos, d.overread_bytes);
+    d.range = rng; d.value = val; d.bit_count = bc; d.pos = pos; d.overread_bytes = ov;
     return eob_tot;
 }
 

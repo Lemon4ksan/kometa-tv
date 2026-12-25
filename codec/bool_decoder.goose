@@ -224,6 +224,34 @@ checkfree inline fn read_cat_bits_unp(
     return v;
 }
 
+checkfree inline fn read_tree_unp(
+    rng:   u32&,
+    val:   u64&,
+    bc:    i32&,
+    pos:   i64&,
+    ov:    i64&,
+    src:   const u8[:],
+    tree:  const i8[:],
+    probs: const u8[:],
+) -> i32 {
+    var idx: i32 = 0;
+    var res: i32 = 0;
+    for _ in 32 {
+        let p_idx: i64 = idx >> 1;
+        guard p_idx >= 0 && p_idx < probs.len else { break; }
+        let bit = read_bool_unp(rng, val, bc, pos, ov, src, probs[p_idx]);
+        let t_idx: i64 = idx + bit;
+        guard t_idx >= 0 && t_idx < tree.len else { break; }
+        let nxt: i32 = tree[t_idx];
+        if nxt <= 0 {
+            res = -nxt;
+            break;
+        }
+        idx = nxt;
+    }
+    return res;
+}
+
 checkfree inline fn read_bool_local_p(
     range:     u32&,
     value:     u64&,

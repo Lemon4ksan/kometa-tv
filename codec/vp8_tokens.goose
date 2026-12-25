@@ -269,6 +269,58 @@ checkfree inline fn vp8_write_nonzero_coeff_unp(
     return is_large;
 }
 
+checkfree fn vp8_decode_ac_coeffs_loop_unp(
+    r:           u32&,
+    v:           u64&,
+    bc:          i32&,
+    pos:         i64&,
+    ov:          i64&,
+    src:         const u8[:],
+    blk:         i16[:],
+    t_off:       i64,
+    init_c:      i64,
+    init_c0:     i64,
+    init_pv0:    i64,
+    init_pv1:    i64,
+    coeff_probs: const u8[:],
+    dc_q:        i32,
+    ac_q:        i32,
+) -> i32 {
+    guard blk.len >= 16 && t_off >= 0 && t_off <= coeff_probs.len - 264 else { return 0; }
+    var lr = r;
+    var lv = v;
+    var lbc = bc;
+    var lp = pos;
+    var lov = ov;
+    var c = init_c;
+    var c0 = init_c0;
+    var pv0 = init_pv0;
+    var pv1 = init_pv1;
+    while c < 16 {
+        if c != c0 {
+            pv0 = 0;
+            pv1 = 0;
+        }
+        pv1 = vp8_write_nonzero_coeff_unp(
+            lr, lv, lbc, lp, lov, src, blk, coeff_probs, t_off, c,
+            pv0 & 1, pv1 & 1, dc_q, ac_q,
+        ) & 1;
+        pv0 = 1;
+        c += 1;
+        if c >= 16 { break; }
+        let eob_p = t_off + (VP8_COEFF_BANDS[c & 15] & 7) * 33 + (1 + (pv1 & 1)) * 11;
+        if read_bool_unp(lr, lv, lbc, lp, lov, src, coeff_probs[eob_p]) == 0 {
+            break;
+        }
+        c0 = c;
+        c = vp8_skip_zeros_unp(
+            lr, lv, lbc, lp, lov, src, coeff_probs, t_off, c0, pv0, pv1,
+        );
+    }
+    r = lr; v = lv; bc = lbc; pos = lp; ov = lov;
+    return if c <= 1 { 1 } else { 2 };
+}
+
 checkfree fn vp8_decode_ac_coeffs_loop_local(
     range:       u32&,
     value:       u64&,
@@ -285,39 +337,14 @@ checkfree fn vp8_decode_ac_coeffs_loop_local(
     dc_q:        i32,
     ac_q:        i32,
 ) -> i32 {
-    guard blk.len >= 16 && t_off >= 0 && t_off <= coeff_probs.len - 264 else { return 0; }
-    var r = range;
-    var v = value;
-    var bc = bit_count;
     var pos: i64 = if (pos_ov & BOOL_POS_NEG_FLAG) != 0 { -1 } else { pos_ov & BOOL_POS_MASK };
     var ov:  i64 = (pos_ov >> 46) & 3;
-    var c = init_c;
-    var c0 = init_c0;
-    var pv0 = init_pv0;
-    var pv1 = init_pv1;
-    while c < 16 {
-        if c != c0 {
-            pv0 = 0;
-            pv1 = 0;
-        }
-        pv1 = vp8_write_nonzero_coeff_unp(
-            r, v, bc, pos, ov, src, blk, coeff_probs, t_off, c,
-            pv0 & 1, pv1 & 1, dc_q, ac_q,
-        ) & 1;
-        pv0 = 1;
-        c += 1;
-        if c >= 16 { break; }
-        let eob_p = t_off + (VP8_COEFF_BANDS[c & 15] & 7) * 33 + (1 + (pv1 & 1)) * 11;
-        if read_bool_unp(r, v, bc, pos, ov, src, coeff_probs[eob_p]) == 0 {
-            break;
-        }
-        c0 = c;
-        c = vp8_skip_zeros_unp(
-            r, v, bc, pos, ov, src, coeff_probs, t_off, c0, pv0, pv1,
-        );
-    }
-    range = r; value = v; bit_count = bc; pos_ov = pack_pos_ov(pos, ov);
-    return if c <= 1 { 1 } else { 2 };
+    let res = vp8_decode_ac_coeffs_loop_unp(
+        range, value, bit_count, pos, ov, src, blk, t_off,
+        init_c, init_c0, init_pv0, init_pv1, coeff_probs, dc_q, ac_q,
+    );
+    pos_ov = pack_pos_ov(pos, ov);
+    return res;
 }
 
 checkfree inline fn vp8_decode_dc0_check_eob_unp(
@@ -360,6 +387,59 @@ checkfree inline fn vp8_decode_dc0_check_eob_unp(
     return false;
 }
 
+checkfree fn vp8_decode_nonzero_coeffs_unp(
+    range:       u32&,
+    value:       u64&,
+    bit_count:   i32&,
+    pos:         i64&,
+    ov:          i64&,
+    src:         const u8[:],
+    blk:         i16[:],
+    t_off:       i64,
+    start_c:     i64,
+    init_left:   i64,
+    init_above:  i64,
+    coeff_probs: const u8[:],
+    dc_q:        i32,
+    ac_q:        i32,
+) -> i32 {
+    guard blk.len >= 16 && t_off >= 0 && t_off <= coeff_probs.len - 264 else { return 0; }
+    var r = range;
+    var v = value;
+    var bc = bit_count;
+    var lp = pos;
+    var lov = ov;
+    var pv0: i64 = init_left & 1;
+    var pv1: i64 = init_above & 1;
+    var c0 = start_c;
+    var c = vp8_skip_zeros_unp(
+        r, v, bc, lp, lov, src, coeff_probs, t_off, c0, pv0, pv1,
+    );
+    if c >= 16 {
+        range = r; value = v; bit_count = bc; pos = lp; ov = lov;
+        return 0;
+    }
+    if c == 0 {
+        if c != c0 { pv0 = 0; pv1 = 0; }
+        if vp8_decode_dc0_check_eob_unp(r, v, bc, lp, lov, src, blk, coeff_probs, t_off, dc_q, pv0, pv1) {
+            range = r; value = v; bit_count = bc; pos = lp; ov = lov;
+            return 1;
+        }
+        c0 = 1;
+        c = vp8_skip_zeros_unp(
+            r, v, bc, lp, lov, src, coeff_probs, t_off, c0, pv0, pv1,
+        );
+    } else {
+        for k in 16 { blk[k] = 0; }
+    }
+    let ek = vp8_decode_ac_coeffs_loop_unp(
+        r, v, bc, lp, lov, src, blk, t_off,
+        c, c0, pv0, pv1, coeff_probs, dc_q, ac_q,
+    );
+    range = r; value = v; bit_count = bc; pos = lp; ov = lov;
+    return ek;
+}
+
 checkfree fn vp8_decode_nonzero_coeffs_local(
     range:       u32&,
     value:       u64&,
@@ -375,41 +455,13 @@ checkfree fn vp8_decode_nonzero_coeffs_local(
     dc_q:        i32,
     ac_q:        i32,
 ) -> i32 {
-    guard blk.len >= 16 && t_off >= 0 && t_off <= coeff_probs.len - 264 else { return 0; }
-    var r = range;
-    var v = value;
-    var bc = bit_count;
     var pos: i64 = if (pos_ov & BOOL_POS_NEG_FLAG) != 0 { -1 } else { pos_ov & BOOL_POS_MASK };
     var ov:  i64 = (pos_ov >> 46) & 3;
-    var pv0: i64 = init_left & 1;
-    var pv1: i64 = init_above & 1;
-    var c0 = start_c;
-    var c = vp8_skip_zeros_unp(
-        r, v, bc, pos, ov, src, coeff_probs, t_off, c0, pv0, pv1,
+    let ek = vp8_decode_nonzero_coeffs_unp(
+        range, value, bit_count, pos, ov, src, blk, t_off, start_c,
+        init_left, init_above, coeff_probs, dc_q, ac_q,
     );
-    if c >= 16 {
-        range = r; value = v; bit_count = bc; pos_ov = pack_pos_ov(pos, ov);
-        return 0;
-    }
-    if c == 0 {
-        if c != c0 { pv0 = 0; pv1 = 0; }
-        if vp8_decode_dc0_check_eob_unp(r, v, bc, pos, ov, src, blk, coeff_probs, t_off, dc_q, pv0, pv1) {
-            range = r; value = v; bit_count = bc; pos_ov = pack_pos_ov(pos, ov);
-            return 1;
-        }
-        c0 = 1;
-        c = vp8_skip_zeros_unp(
-            r, v, bc, pos, ov, src, coeff_probs, t_off, c0, pv0, pv1,
-        );
-    } else {
-        for k in 16 { blk[k] = 0; }
-    }
-    var p = pack_pos_ov(pos, ov);
-    let ek = vp8_decode_ac_coeffs_loop_local(
-        r, v, bc, p, src, blk, t_off,
-        c, c0, pv0, pv1, coeff_probs, dc_q, ac_q,
-    );
-    range = r; value = v; bit_count = bc; pos_ov = p;
+    pos_ov = pack_pos_ov(pos, ov);
     return ek;
 }
 
@@ -645,6 +697,204 @@ checkfree inline fn vp8_decode_one_mb_tokens(
     mb.has_nonzero = any_nz != 0;
 }
 
+checkfree inline fn vp8_try_decode_nz_blk_unp(
+    r:           u32&,
+    v:           u64&,
+    bc:          i32&,
+    pos:         i64&,
+    ov:          i64&,
+    src:         const u8[:],
+    rc:          i16[:],
+    b:           i64,
+    t_off:       i64,
+    start_c:     i64,
+    il:          i32,
+    ia:          i32,
+    coeff_probs: const u8[:],
+    dc_q:        i32,
+    ac_q:        i32,
+) -> i32 {
+    let bo = b * 16;
+    guard bo >= 0 && bo <= rc.len - 16 else { return 0; }
+    return vp8_decode_nonzero_coeffs_unp(
+        r, v, bc, pos, ov, src, rc[bo..bo + 16], t_off, start_c, il, ia,
+        coeff_probs, dc_q, ac_q,
+    );
+}
+
+checkfree inline fn vp8_decode_token_loop_unp(
+    r:              u32&,
+    v:              u64&,
+    bc:             i32&,
+    pos:            i64&,
+    ov:             i64&,
+    src:            const u8[:],
+    rc:             i16[:],
+    meob:           i32[:],
+    left:           i32[:],
+    ab:             i32[:],
+    start_b:        i64,
+    end_b:          i64,
+    t_off:          i64,
+    start_c:        i64,
+    first_band_off: i64,
+    coeff_probs:    const u8[:],
+    dc_q:           i32,
+    ac_q:           i32,
+) -> i32 {
+    guard left.len >= 9 && ab.len >= 9 && meob.len >= 25 && coeff_probs.len >= 1056 else { return 0; }
+    guard start_b >= 0 && end_b <= 24 && end_b >= start_b else { return 0; }
+    guard t_off >= 0 && t_off <= 792 && first_band_off >= 0 && first_band_off <= 792 else { return 0; }
+    var any_nz: i32 = 0;
+    for b in start_b..end_b {
+        let li = VP8_LEFT_CTX_IDX[b] & 7;
+        let ai = VP8_ABOVE_CTX_IDX[b] & 7;
+        let il = left[li];
+        let ia = ab[ai];
+        let first_p = first_band_off + ((il & 1) + (ia & 1)) * 11;
+        var ek: i32 = 0;
+        if read_bool_unp(r, v, bc, pos, ov, src, coeff_probs[first_p]) != 0 {
+            ek = vp8_try_decode_nz_blk_unp(r, v, bc, pos, ov, src, rc, b, t_off, start_c, il, ia, coeff_probs, dc_q, ac_q);
+        }
+        if ek != 0 {
+            meob[b] = ek;
+            any_nz = 1;
+        }
+        let nz: i32 = if ek != 0 { 1 } else { 0 };
+        left[li] = nz;
+        ab[ai] = nz;
+    }
+    return any_nz;
+}
+
+checkfree fn vp8_decode_token_range_unp(
+    range:       u32&,
+    value:       u64&,
+    bit_count:   i32&,
+    pos:         i64&,
+    ov:          i64&,
+    src:         const u8[:],
+    coeffs:      i16[:],
+    mb_coff_off: i64,
+    meob:        i32[:],
+    left:        i32[:],
+    ab:          i32[:],
+    start_b:     i64,
+    end_b:       i64,
+    blk_type:    i64,
+    coeff_probs: const u8[:],
+    dc_q:        i32,
+    ac_q:        i32,
+) -> i32 {
+    guard start_b >= 0 && end_b <= 24 && end_b >= start_b else { return 0; }
+    let need_c = end_b * 16;
+    guard mb_coff_off >= 0 && need_c >= 0 && need_c <= coeffs.len && mb_coff_off <= coeffs.len - need_c else { return 0; }
+    let rc_end = mb_coff_off + need_c;
+    guard rc_end >= mb_coff_off && rc_end <= coeffs.len else { return 0; }
+    let start_c: i64 = if blk_type == 0 { 1 } else { 0 };
+    let t_off = (blk_type & 3) * 264;
+    let first_band_off = t_off + (if blk_type == 0 { 33 } else { 0 });
+    var r = range;
+    var v = value;
+    var bc = bit_count;
+    var lp = pos;
+    var lov = ov;
+    let any_nz = vp8_decode_token_loop_unp(
+        r, v, bc, lp, lov, src, coeffs[mb_coff_off..rc_end], meob, left, ab,
+        start_b, end_b, t_off, start_c, first_band_off, coeff_probs, dc_q, ac_q,
+    );
+    range = r; value = v; bit_count = bc; pos = lp; ov = lov;
+    return any_nz;
+}
+
+checkfree inline fn vp8_decode_block_tokens_unp(
+    range:       u32&,
+    value:       u64&,
+    bit_count:   i32&,
+    pos:         i64&,
+    ov:          i64&,
+    src:         const u8[:],
+    coeffs:      i16[:],
+    blk_off:     i64,
+    blk_type:    i64,
+    init_left:   i64,
+    init_above:  i64,
+    coeff_probs: const u8[:],
+    dc_q:        i32,
+    ac_q:        i32,
+) -> i32 {
+    guard blk_off >= 0 && blk_off <= coeffs.len - 16 && coeff_probs.len >= 1056 else { return 0; }
+    let blk = coeffs[blk_off..blk_off + 16];
+    let start_c: i64 = if blk_type == 0 { 1 } else { 0 };
+    let t_off = (blk_type & 3) * 264;
+    let first_p = t_off + (VP8_COEFF_BANDS[start_c & 15] & 7) * 33 + ((init_left & 1) + (init_above & 1)) * 11;
+    if read_bool_unp(range, value, bit_count, pos, ov, src, coeff_probs[first_p]) == 0 {
+        return 0;
+    }
+    return vp8_decode_nonzero_coeffs_unp(
+        range, value, bit_count, pos, ov, src, blk, t_off, start_c, init_left, init_above,
+        coeff_probs, dc_q, ac_q,
+    );
+}
+
+checkfree inline fn vp8_decode_one_mb_tokens_unp(
+    range:       u32&,
+    value:       u64&,
+    bit_count:   i32&,
+    pos:         i64&,
+    ov:          i64&,
+    src:         const u8[:],
+    mb:          Vp8MbInfo&,
+    col:         i64,
+    dq:          const Vp8DequantTable&,
+    coeff_probs: const u8[:],
+    left_ctx:    i32[:],
+    above_ctx:   i32[:],
+    row_coeffs:  i16[:],
+    row_eobs:    i32[:],
+) {
+    let has_y2 = mb.y_mode != VP8_B_PRED && mb.y_mode != VP8_SPLITMV;
+    let a_off = col * 9;
+    if mb.skip_coeff {
+        vp8_reset_mb_token_ctx(left_ctx, above_ctx, a_off, has_y2);
+        mb.has_nonzero = false;
+        return;
+    }
+    guard left_ctx.len >= 9 && a_off >= 0 && a_off <= above_ctx.len - 9 else { return; }
+    let e_off = col * 25;
+    guard e_off >= 0 && e_off <= row_eobs.len - 25 else { return; }
+    let ab = above_ctx[a_off..a_off + 9];
+    let meob = row_eobs[e_off..e_off + 25];
+    let sid: i64 = (mb.segment_id as! i64) & 3;
+    let c_off = col * 400;
+    var any_nz: i32 = 0;
+    if has_y2 {
+        let ek24 = vp8_decode_block_tokens_unp(
+            range, value, bit_count, pos, ov, src, row_coeffs, c_off + 24 * 16, 1,
+            left_ctx[8], ab[8], coeff_probs, dq.y2_dc[sid], dq.y2_ac[sid],
+        );
+        if ek24 != 0 {
+            meob[24] = ek24;
+            left_ctx[8] = 1;
+            ab[8] = 1;
+            any_nz = 1;
+        } else {
+            left_ctx[8] = 0;
+            ab[8] = 0;
+        }
+    }
+    let y_type: i64 = if has_y2 { 0 } else { 3 };
+    any_nz |= vp8_decode_token_range_unp(
+        range, value, bit_count, pos, ov, src, row_coeffs, c_off, meob,
+        left_ctx, ab, 0, 16, y_type, coeff_probs, dq.y1_dc[sid], dq.y1_ac[sid],
+    );
+    any_nz |= vp8_decode_token_range_unp(
+        range, value, bit_count, pos, ov, src, row_coeffs, c_off, meob,
+        left_ctx, ab, 16, 24, 2, coeff_probs, dq.uv_dc[sid], dq.uv_ac[sid],
+    );
+    mb.has_nonzero = any_nz != 0;
+}
+
 // Decode all residual tokens for one macroblock row on partition `d`.
 checkfree fn vp8_decode_mb_row_tokens(
     d:           Vp8BoolDecoder&,
@@ -668,16 +918,19 @@ checkfree fn vp8_decode_mb_row_tokens(
     var rng = d.range;
     var val = d.value;
     var bc = d.bit_count;
-    var pos_ov = pack_pos_ov(d.pos, d.overread_bytes);
+    var pos = d.pos;
+    var ov = d.overread_bytes;
     var col: i64 = 0;
     for idx in cur_base..cur_end {
-        vp8_decode_one_mb_tokens(
-            rng, val, bc, pos_ov, src, mbs[idx], col, dq, coeff_probs, left_ctx,
+        vp8_decode_one_mb_tokens_unp(
+            rng, val, bc, pos, ov, src, mbs[idx], col, dq, coeff_probs, left_ctx,
             above_ctx, row_coeffs, row_eobs,
         );
         col += 1;
     }
     d.range = rng;
     d.value = val;
-    d.bit_count = bc; unpack_pos_ov(pos_ov, d.pos, d.overread_bytes);
+    d.bit_count = bc;
+    d.pos = pos;
+    d.overread_bytes = ov;
 }

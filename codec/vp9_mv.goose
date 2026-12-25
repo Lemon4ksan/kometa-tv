@@ -486,37 +486,40 @@ checkfree inline fn vp9_read_mv_mag_bits(
     rng:      u32&,
     val:      u64&,
     bc:       i32&,
-    pos_ov:   i64&,
+    pos:      i64&,
+    ov:       i64&,
     src:      const u8[:],
     bits:     const u8[:],
     mv_class: i32,
 ) -> i32 {
     guard mv_class >= 0 && mv_class <= bits.len else { return 0; }
     var mv_d: i32 = 0;
-    for i in mv_class { mv_d = mv_d | (read_bool_local_p(rng, val, bc, pos_ov, src, bits[i]) << i); }
+    for i in mv_class { mv_d = mv_d | (read_bool_unp(rng, val, bc, pos, ov, src, bits[i]) << i); }
     return mv_d;
 }
 
 checkfree inline fn vp9_read_mv_fp(
-    rng:    u32&,
-    val:    u64&,
-    bc:     i32&,
-    pos_ov: i64&,
-    src:    const u8[:],
-    probs:  const u8[:],
-    off:    i64,
+    rng:   u32&,
+    val:   u64&,
+    bc:    i32&,
+    pos:   i64&,
+    ov:    i64&,
+    src:   const u8[:],
+    probs: const u8[:],
+    off:   i64,
 ) -> i32 {
     guard off >= 0 && off <= probs.len - 3 else { return 0; }
-    if read_bool_local_p(rng, val, bc, pos_ov, src, probs[off]) == 0 { return 0; }
-    if read_bool_local_p(rng, val, bc, pos_ov, src, probs[off + 1]) == 0 { return 1; }
-    return 2 + read_bool_local_p(rng, val, bc, pos_ov, src, probs[off + 2]);
+    if read_bool_unp(rng, val, bc, pos, ov, src, probs[off]) == 0 { return 0; }
+    if read_bool_unp(rng, val, bc, pos, ov, src, probs[off + 1]) == 0 { return 1; }
+    return 2 + read_bool_unp(rng, val, bc, pos, ov, src, probs[off + 2]);
 }
 
 checkfree fn vp9_read_mv_component(
     rng:    u32&,
     val:    u64&,
     bc:     i32&,
-    pos_ov: i64&,
+    pos:    i64&,
+    ov:     i64&,
     src:    const u8[:],
     mc:     const Vp9NmvCompProb&,
     use_hp: bool,
@@ -524,24 +527,25 @@ checkfree fn vp9_read_mv_component(
     var r = rng;
     var v = val;
     var b = bc;
-    var p = pos_ov;
-    let sign = read_bool_local_p(r, v, b, p, src, mc.sign);
-    let mv_class = read_tree_local_p(r, v, b, p, src, VP9_MV_CLASS_TREE[..], mc.classes[..]);
+    var lp = pos;
+    var lov = ov;
+    let sign = read_bool_unp(r, v, b, lp, lov, src, mc.sign);
+    let mv_class = read_tree_unp(r, v, b, lp, lov, src, VP9_MV_CLASS_TREE[..], mc.classes[..]);
     var mv_d: i32 = 0;
     var mag:  i32 = 0;
     if mv_class == 0 {
-        mv_d = read_bool_local_p(r, v, b, p, src, mc.class0);
+        mv_d = read_bool_unp(r, v, b, lp, lov, src, mc.class0);
     } else {
-        mv_d = vp9_read_mv_mag_bits(r, v, b, p, src, mc.bits[..], mv_class);
+        mv_d = vp9_read_mv_mag_bits(r, v, b, lp, lov, src, mc.bits[..], mv_class);
         mag = 2 << (mv_class + 2);
     }
     let fr = if mv_class == 0 {
-        vp9_read_mv_fp(r, v, b, p, src, mc.class0_fp[..], mv_d * 3)
+        vp9_read_mv_fp(r, v, b, lp, lov, src, mc.class0_fp[..], mv_d * 3)
     } else {
-        vp9_read_mv_fp(r, v, b, p, src, mc.fp[..], 0)
+        vp9_read_mv_fp(r, v, b, lp, lov, src, mc.fp[..], 0)
     };
-    let hp = if use_hp { read_bool_local_p(r, v, b, p, src, if mv_class == 0 { mc.class0_hp } else { mc.hp }) } else { 1 };
-    rng = r; val = v; bc = b; pos_ov = p;
+    let hp = if use_hp { read_bool_unp(r, v, b, lp, lov, src, if mv_class == 0 { mc.class0_hp } else { mc.hp }) } else { 1 };
+    rng = r; val = v; bc = b; pos = lp; ov = lov;
     mag += ((mv_d << 3) | (fr << 1) | hp) + 1;
     return if sign != 0 { -mag } else { mag };
 }
@@ -550,7 +554,8 @@ fn vp9_read_mv(
     rng:      u32&,
     val:      u64&,
     bc:       i32&,
-    pos_ov:   i64&,
+    pos:      i64&,
+    ov:       i64&,
     src:      const u8[:],
     mv:       Vp9Mv&,
     ref_mv:   const Vp9Mv&,
@@ -562,13 +567,14 @@ fn vp9_read_mv(
     var r = rng;
     var v = val;
     var b = bc;
-    var p = pos_ov;
-    let joint = vp9_read_mv_fp(r, v, b, p, src, nmvc.joints[..], 0);
+    var lp = pos;
+    var lov = ov;
+    let joint = vp9_read_mv_fp(r, v, b, lp, lov, src, nmvc.joints[..], 0);
     let use_hp = allow_hp && vp9_use_mv_hp(ref_mv);
     var diff = Vp9Mv { .. };
-    if (joint & 2) != 0 { diff.row = vp9_read_mv_component(r, v, b, p, src, nmvc.comps[0], use_hp); }
-    if (joint & 1) != 0 { diff.col = vp9_read_mv_component(r, v, b, p, src, nmvc.comps[1], use_hp); }
-    rng = r; val = v; bc = b; pos_ov = p;
+    if (joint & 2) != 0 { diff.row = vp9_read_mv_component(r, v, b, lp, lov, src, nmvc.comps[0], use_hp); }
+    if (joint & 1) != 0 { diff.col = vp9_read_mv_component(r, v, b, lp, lov, src, nmvc.comps[1], use_hp); }
+    rng = r; val = v; bc = b; pos = lp; ov = lov;
     if upd_cnt { vp9_inc_mv(diff, counts); }
     mv.row = ref_mv.row + diff.row;
     mv.col = ref_mv.col + diff.col;
@@ -947,7 +953,8 @@ fn vp9_read_intra_seg_id(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
     x_mis:   i64,
     y_mis:   i64,
@@ -959,7 +966,7 @@ fn vp9_read_intra_seg_id(
         vp9_copy_seg_map(seg_map, old_map, hdr.mi_cols, r, c, x_mis, y_mis);
         return 0;
     }
-    let seg_id = read_tree_local_p(rng, val, bc, pos_ov, src, VP9_SEGMENT_TREE[..], hdr.seg.tree_probs[..]);
+    let seg_id = read_tree_unp(rng, val, bc, pos, ov, src, VP9_SEGMENT_TREE[..], hdr.seg.tree_probs[..]);
     vp9_set_seg_map(seg_map, hdr.mi_cols, r, c, x_mis, y_mis, seg_id);
     return seg_id;
 }
@@ -974,7 +981,8 @@ fn vp9_read_inter_seg_id(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
     x_mis:   i64,
     y_mis:   i64,
@@ -990,12 +998,12 @@ fn vp9_read_inter_seg_id(
     var seg_id = pred_id;
     if hdr.seg.temporal_update {
         let p_ctx = vp9_get_pred_context_seg_id(ctx, mi_pool);
-        mi.seg_id_predicted = read_bool_local_p(rng, val, bc, pos_ov, src, hdr.seg.pred_probs[if p_ctx >= 0 && p_ctx < 3 { p_ctx } else { 0 }]);
+        mi.seg_id_predicted = read_bool_unp(rng, val, bc, pos, ov, src, hdr.seg.pred_probs[if p_ctx >= 0 && p_ctx < 3 { p_ctx } else { 0 }]);
         if mi.seg_id_predicted == 0 {
-            seg_id = read_tree_local_p(rng, val, bc, pos_ov, src, VP9_SEGMENT_TREE[..], hdr.seg.tree_probs[..]);
+            seg_id = read_tree_unp(rng, val, bc, pos, ov, src, VP9_SEGMENT_TREE[..], hdr.seg.tree_probs[..]);
         }
     } else {
-        seg_id = read_tree_local_p(rng, val, bc, pos_ov, src, VP9_SEGMENT_TREE[..], hdr.seg.tree_probs[..]);
+        seg_id = read_tree_unp(rng, val, bc, pos, ov, src, VP9_SEGMENT_TREE[..], hdr.seg.tree_probs[..]);
     }
     vp9_set_seg_map(seg_map, hdr.mi_cols, r, c, x_mis, y_mis, seg_id);
     return seg_id;
@@ -1011,13 +1019,14 @@ inline fn vp9_read_skip(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
 ) -> i32 {
     if vp9_seg_feature_active(hdr.seg, seg_id, VP9_SEG_LVL_SKIP) { return 1; }
     let sctx = vp9_get_skip_context(ctx, mi_pool);
     let sci = if sctx >= 0 && sctx < 3 { sctx } else { 0 };
-    let sk = read_bool_local_p(rng, val, bc, pos_ov, src, fc.skip_probs[sci]);
+    let sk = read_bool_unp(rng, val, bc, pos, ov, src, fc.skip_probs[sci]);
     if !hdr.frame_parallel_decoding { counts.skip[sci * 2 + (sk & 1)] += 1; }
     return sk;
 }
@@ -1031,17 +1040,18 @@ inline fn vp9_read_tx_32x32(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
     fc:      const Vp9FrameContext&,
     counts:  Vp9FrameCounts&,
     tctx:    i64,
     upd_cnt: bool,
 ) -> i32 {
-    var tx = read_bool_local_p(rng, val, bc, pos_ov, src, fc.tx_p32x32[tctx * 3]);
+    var tx = read_bool_unp(rng, val, bc, pos, ov, src, fc.tx_p32x32[tctx * 3]);
     if tx != VP9_TX_4X4 {
-        tx += read_bool_local_p(rng, val, bc, pos_ov, src, fc.tx_p32x32[tctx * 3 + 1]);
-        if tx != VP9_TX_8X8 { tx += read_bool_local_p(rng, val, bc, pos_ov, src, fc.tx_p32x32[tctx * 3 + 2]); }
+        tx += read_bool_unp(rng, val, bc, pos, ov, src, fc.tx_p32x32[tctx * 3 + 1]);
+        if tx != VP9_TX_8X8 { tx += read_bool_unp(rng, val, bc, pos, ov, src, fc.tx_p32x32[tctx * 3 + 2]); }
     }
     if upd_cnt { counts.tx_p32x32[tctx * 4 + (tx & 3)] += 1; }
     return tx;
@@ -1058,7 +1068,8 @@ inline fn vp9_read_tx_size(
     rng:          u32&,
     val:          u64&,
     bc:           i32&,
-    pos_ov:       i64&,
+    pos:          i64&,
+    ov:           i64&,
     src:          const u8[:],
 ) -> i32 {
     guard bsize >= 0 && bsize < 13 else { return 0; }
@@ -1070,17 +1081,17 @@ inline fn vp9_read_tx_size(
     let upd_cnt = !hdr.frame_parallel_decoding;
     let tctx = vp9_get_tx_size_context(ctx, mi_pool, bsize) & 1;
     if max_tx == VP9_TX_8X8 {
-        let tx = read_bool_local_p(rng, val, bc, pos_ov, src, fc.tx_p8x8[tctx]);
+        let tx = read_bool_unp(rng, val, bc, pos, ov, src, fc.tx_p8x8[tctx]);
         if upd_cnt { counts.tx_p8x8[tctx * 2 + (tx & 1)] += 1; }
         return tx;
     }
     if max_tx == VP9_TX_16X16 {
-        var tx = read_bool_local_p(rng, val, bc, pos_ov, src, fc.tx_p16x16[tctx * 2]);
-        if tx != VP9_TX_4X4 { tx += read_bool_local_p(rng, val, bc, pos_ov, src, fc.tx_p16x16[tctx * 2 + 1]); }
+        var tx = read_bool_unp(rng, val, bc, pos, ov, src, fc.tx_p16x16[tctx * 2]);
+        if tx != VP9_TX_4X4 { tx += read_bool_unp(rng, val, bc, pos, ov, src, fc.tx_p16x16[tctx * 2 + 1]); }
         if upd_cnt { counts.tx_p16x16[tctx * 3 + vp9_clamp_idx(tx, 3)] += 1; }
         return tx;
     }
-    return vp9_read_tx_32x32(rng, val, bc, pos_ov, src, fc, counts, tctx, upd_cnt);
+    return vp9_read_tx_32x32(rng, val, bc, pos, ov, src, fc, counts, tctx, upd_cnt);
 }
 
 inline fn vp9_read_is_inter_block(
@@ -1093,14 +1104,15 @@ inline fn vp9_read_is_inter_block(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
 ) -> bool {
     if vp9_seg_feature_active(hdr.seg, seg_id, VP9_SEG_LVL_REF_FRAME) {
         return vp9_seg_data(hdr.seg, seg_id, VP9_SEG_LVL_REF_FRAME) != VP9_REF_INTRA;
     }
     let ictx = vp9_get_intra_inter_context(ctx, mi_pool) & 3;
-    let is_inter = read_bool_local_p(rng, val, bc, pos_ov, src, fc.intra_inter_prob[ictx]);
+    let is_inter = read_bool_unp(rng, val, bc, pos, ov, src, fc.intra_inter_prob[ictx]);
     if !hdr.frame_parallel_decoding { counts.intra_inter[ictx * 2 + (is_inter & 1)] += 1; }
     return is_inter != 0;
 }
@@ -1115,7 +1127,8 @@ fn vp9_read_ref_frames(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
     ref0:    i32&,
     ref1:    i32&,
@@ -1129,13 +1142,13 @@ fn vp9_read_ref_frames(
     var rmode = hdr.reference_mode;
     if rmode == VP9_REF_SELECT {
         let rci = vp9_clamp_idx(vp9_get_reference_mode_context(hdr, ctx, mi_pool), 5);
-        rmode = read_bool_local_p(rng, val, bc, pos_ov, src, fc.comp_inter_prob[rci]);
+        rmode = read_bool_unp(rng, val, bc, pos, ov, src, fc.comp_inter_prob[rci]);
         if upd_cnt { counts.comp_inter[rci * 2 + (rmode & 1)] += 1; }
     }
     if rmode == VP9_REF_COMPOUND {
         let idx = hdr.ref_frame_sign_bias[hdr.comp_fixed_ref & 3];
         let cci = vp9_clamp_idx(vp9_get_pred_context_comp_ref_p(hdr, ctx, mi_pool), 5);
-        let bit = read_bool_local_p(rng, val, bc, pos_ov, src, fc.comp_ref_prob[cci]);
+        let bit = read_bool_unp(rng, val, bc, pos, ov, src, fc.comp_ref_prob[cci]);
         if upd_cnt { counts.comp_ref[cci * 2 + (bit & 1)] += 1; }
         if idx == 0 {
             ref0 = hdr.comp_fixed_ref;
@@ -1147,7 +1160,7 @@ fn vp9_read_ref_frames(
         return;
     }
     let c0i = vp9_clamp_idx(vp9_get_pred_context_single_ref_p1(ctx, mi_pool), 5);
-    let b0 = read_bool_local_p(rng, val, bc, pos_ov, src, fc.single_ref_prob[c0i * 2]);
+    let b0 = read_bool_unp(rng, val, bc, pos, ov, src, fc.single_ref_prob[c0i * 2]);
     if upd_cnt { counts.single_ref[c0i * 4 + (b0 & 1)] += 1; }
     if b0 == 0 {
         ref0 = VP9_REF_LAST;
@@ -1155,34 +1168,35 @@ fn vp9_read_ref_frames(
         return;
     }
     let c1i = vp9_clamp_idx(vp9_get_pred_context_single_ref_p2(ctx, mi_pool), 5);
-    let b1 = read_bool_local_p(rng, val, bc, pos_ov, src, fc.single_ref_prob[c1i * 2 + 1]);
+    let b1 = read_bool_unp(rng, val, bc, pos, ov, src, fc.single_ref_prob[c1i * 2 + 1]);
     if upd_cnt { counts.single_ref[c1i * 4 + 2 + (b1 & 1)] += 1; }
     ref0 = if b1 != 0 { VP9_REF_ALTREF } else { VP9_REF_GOLDEN };
     ref1 = VP9_REF_NONE;
 }
 
 checkfree fn vp9_read_intra_mode(
-    rng:    u32&,
-    val:    u64&,
-    bc:     i32&,
-    pos_ov: i64&,
-    src:    const u8[:],
-    probs:  const u8[:],
-    off:    i64,
+    rng:   u32&,
+    val:   u64&,
+    bc:    i32&,
+    pos:   i64&,
+    ov:    i64&,
+    src:   const u8[:],
+    probs: const u8[:],
+    off:   i64,
 ) -> i32 {
     guard off >= 0 && off <= probs.len - 9 else { return 0; }
     let p = probs[off..off + 9];
-    if read_bool_local_p(rng, val, bc, pos_ov, src, p[0]) == 0 { return 0; }
-    if read_bool_local_p(rng, val, bc, pos_ov, src, p[1]) == 0 { return 9; }
-    if read_bool_local_p(rng, val, bc, pos_ov, src, p[2]) == 0 { return 1; }
-    if read_bool_local_p(rng, val, bc, pos_ov, src, p[3]) == 0 {
-        if read_bool_local_p(rng, val, bc, pos_ov, src, p[4]) == 0 { return 2; }
-        if read_bool_local_p(rng, val, bc, pos_ov, src, p[5]) == 0 { return 4; }
+    if read_bool_unp(rng, val, bc, pos, ov, src, p[0]) == 0 { return 0; }
+    if read_bool_unp(rng, val, bc, pos, ov, src, p[1]) == 0 { return 9; }
+    if read_bool_unp(rng, val, bc, pos, ov, src, p[2]) == 0 { return 1; }
+    if read_bool_unp(rng, val, bc, pos, ov, src, p[3]) == 0 {
+        if read_bool_unp(rng, val, bc, pos, ov, src, p[4]) == 0 { return 2; }
+        if read_bool_unp(rng, val, bc, pos, ov, src, p[5]) == 0 { return 4; }
         return 5;
     }
-    if read_bool_local_p(rng, val, bc, pos_ov, src, p[6]) == 0 { return 3; }
-    if read_bool_local_p(rng, val, bc, pos_ov, src, p[7]) == 0 { return 8; }
-    if read_bool_local_p(rng, val, bc, pos_ov, src, p[8]) == 0 { return 6; }
+    if read_bool_unp(rng, val, bc, pos, ov, src, p[6]) == 0 { return 3; }
+    if read_bool_unp(rng, val, bc, pos, ov, src, p[7]) == 0 { return 8; }
+    if read_bool_unp(rng, val, bc, pos, ov, src, p[8]) == 0 { return 6; }
     return 7;
 }
 
@@ -1190,14 +1204,15 @@ inline fn vp9_read_intra_mode_y(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
     fc:      const Vp9FrameContext&,
     counts:  Vp9FrameCounts&,
     sg:      i32,
     upd_cnt: bool,
 ) -> i32 {
-    let ym = vp9_read_intra_mode(rng, val, bc, pos_ov, src, fc.y_mode_prob[..], (sg & 3) * 9);
+    let ym = vp9_read_intra_mode(rng, val, bc, pos, ov, src, fc.y_mode_prob[..], (sg & 3) * 9);
     if upd_cnt { counts.y_mode[(sg & 3) * 10 + (if ym >= 0 && ym < 10 { ym } else { 0 })] += 1; }
     return ym;
 }
@@ -1206,7 +1221,8 @@ inline fn vp9_read_inter_mode(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
     fc:      const Vp9FrameContext&,
     counts:  Vp9FrameCounts&,
@@ -1216,11 +1232,11 @@ inline fn vp9_read_inter_mode(
     let mci: i64 = if mctx >= 0 && mctx < 7 { mctx } else { 0 };
     let po = mci * 3;
     var m: i32 = 2;
-    if read_bool_local_p(rng, val, bc, pos_ov, src, fc.inter_mode_probs[po]) != 0 {
-        if read_bool_local_p(rng, val, bc, pos_ov, src, fc.inter_mode_probs[po + 1]) == 0 {
+    if read_bool_unp(rng, val, bc, pos, ov, src, fc.inter_mode_probs[po]) != 0 {
+        if read_bool_unp(rng, val, bc, pos, ov, src, fc.inter_mode_probs[po + 1]) == 0 {
             m = 0;
         } else {
-            m = if read_bool_local_p(rng, val, bc, pos_ov, src, fc.inter_mode_probs[po + 2]) == 0 { 1 } else { 3 };
+            m = if read_bool_unp(rng, val, bc, pos, ov, src, fc.inter_mode_probs[po + 2]) == 0 { 1 } else { 3 };
         }
     }
     if upd_cnt { counts.inter_mode[mci * 4 + m] += 1; }
@@ -1231,7 +1247,8 @@ fn vp9_assign_mv_pair(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
     hdr:     const Vp9FrameHeader&,
     fc:      const Vp9FrameContext&,
@@ -1247,10 +1264,10 @@ fn vp9_assign_mv_pair(
 ) -> bool {
     if mode == VP9_NEWMV {
         let upd_cnt = !hdr.frame_parallel_decoding;
-        vp9_read_mv(rng, val, bc, pos_ov, src, mv0, ref0, fc.nmvc, counts, hdr.allow_high_precision_mv, upd_cnt);
+        vp9_read_mv(rng, val, bc, pos, ov, src, mv0, ref0, fc.nmvc, counts, hdr.allow_high_precision_mv, upd_cnt);
         var ok = vp9_mv_valid(mv0);
         if is_comp {
-            vp9_read_mv(rng, val, bc, pos_ov, src, mv1, ref1, fc.nmvc, counts, hdr.allow_high_precision_mv, upd_cnt);
+            vp9_read_mv(rng, val, bc, pos, ov, src, mv1, ref1, fc.nmvc, counts, hdr.allow_high_precision_mv, upd_cnt);
             ok = ok && vp9_mv_valid(mv1);
         }
         return ok;
@@ -1280,7 +1297,8 @@ fn vp9_read_intra_frame_mode_info(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
     x_mis:   i64,
     y_mis:   i64,
@@ -1288,10 +1306,11 @@ fn vp9_read_intra_frame_mode_info(
     var lr = rng;
     var lv = val;
     var lbc = bc;
-    var lpo = pos_ov;
-    mi.segment_id = vp9_read_intra_seg_id(hdr, ctx, seg_map, old_map, lr, lv, lbc, lpo, src, x_mis, y_mis);
-    mi.skip = vp9_read_skip(hdr, fc, counts, ctx, mi_pool, mi.segment_id, lr, lv, lbc, lpo, src);
-    mi.tx_size = vp9_read_tx_size(hdr, fc, counts, ctx, mi_pool, mi.sb_type, true, lr, lv, lbc, lpo, src);
+    var lp = pos;
+    var lov = ov;
+    mi.segment_id = vp9_read_intra_seg_id(hdr, ctx, seg_map, old_map, lr, lv, lbc, lp, lov, src, x_mis, y_mis);
+    mi.skip = vp9_read_skip(hdr, fc, counts, ctx, mi_pool, mi.segment_id, lr, lv, lbc, lp, lov, src);
+    mi.tx_size = vp9_read_tx_size(hdr, fc, counts, ctx, mi_pool, mi.sb_type, true, lr, lv, lbc, lp, lov, src);
     mi.ref0 = VP9_REF_INTRA;
     mi.ref1 = VP9_REF_NONE;
     let a_idx = ctx.above_idx;
@@ -1300,26 +1319,26 @@ fn vp9_read_intra_frame_mode_info(
         for b in 4 {
             let am = vp9_above_block_mode(mi, mi_pool, a_idx, b as! i32);
             let lm = vp9_left_block_mode(mi, mi_pool, l_idx, b as! i32);
-            mi.bmi_mode[b] = vp9_read_intra_mode(lr, lv, lbc, lpo, src, VP9_KF_Y_MODE_PROB[..], (am * 10 + lm) * 9);
+            mi.bmi_mode[b] = vp9_read_intra_mode(lr, lv, lbc, lp, lov, src, VP9_KF_Y_MODE_PROB[..], (am * 10 + lm) * 9);
         }
         mi.mode = mi.bmi_mode[3];
     } else if mi.sb_type == VP9_BS_4X8 {
-        let m0 = vp9_read_intra_mode(lr, lv, lbc, lpo, src, VP9_KF_Y_MODE_PROB[..], (vp9_above_block_mode(mi, mi_pool, a_idx, 0) * 10 + vp9_left_block_mode(mi, mi_pool, l_idx, 0)) * 9);
+        let m0 = vp9_read_intra_mode(lr, lv, lbc, lp, lov, src, VP9_KF_Y_MODE_PROB[..], (vp9_above_block_mode(mi, mi_pool, a_idx, 0) * 10 + vp9_left_block_mode(mi, mi_pool, l_idx, 0)) * 9);
         mi.bmi_mode[0] = m0; mi.bmi_mode[2] = m0;
-        let m1 = vp9_read_intra_mode(lr, lv, lbc, lpo, src, VP9_KF_Y_MODE_PROB[..], (vp9_above_block_mode(mi, mi_pool, a_idx, 1) * 10 + vp9_left_block_mode(mi, mi_pool, l_idx, 1)) * 9);
+        let m1 = vp9_read_intra_mode(lr, lv, lbc, lp, lov, src, VP9_KF_Y_MODE_PROB[..], (vp9_above_block_mode(mi, mi_pool, a_idx, 1) * 10 + vp9_left_block_mode(mi, mi_pool, l_idx, 1)) * 9);
         mi.bmi_mode[1] = m1; mi.bmi_mode[3] = m1; mi.mode = m1;
     } else if mi.sb_type == VP9_BS_8X4 {
-        let m0 = vp9_read_intra_mode(lr, lv, lbc, lpo, src, VP9_KF_Y_MODE_PROB[..], (vp9_above_block_mode(mi, mi_pool, a_idx, 0) * 10 + vp9_left_block_mode(mi, mi_pool, l_idx, 0)) * 9);
+        let m0 = vp9_read_intra_mode(lr, lv, lbc, lp, lov, src, VP9_KF_Y_MODE_PROB[..], (vp9_above_block_mode(mi, mi_pool, a_idx, 0) * 10 + vp9_left_block_mode(mi, mi_pool, l_idx, 0)) * 9);
         mi.bmi_mode[0] = m0; mi.bmi_mode[1] = m0;
-        let m2 = vp9_read_intra_mode(lr, lv, lbc, lpo, src, VP9_KF_Y_MODE_PROB[..], (vp9_above_block_mode(mi, mi_pool, a_idx, 2) * 10 + vp9_left_block_mode(mi, mi_pool, l_idx, 2)) * 9);
+        let m2 = vp9_read_intra_mode(lr, lv, lbc, lp, lov, src, VP9_KF_Y_MODE_PROB[..], (vp9_above_block_mode(mi, mi_pool, a_idx, 2) * 10 + vp9_left_block_mode(mi, mi_pool, l_idx, 2)) * 9);
         mi.bmi_mode[2] = m2; mi.bmi_mode[3] = m2; mi.mode = m2;
     } else {
         let am = vp9_above_block_mode(mi, mi_pool, a_idx, 0);
         let lm = vp9_left_block_mode(mi, mi_pool, l_idx, 0);
-        mi.mode = vp9_read_intra_mode(lr, lv, lbc, lpo, src, VP9_KF_Y_MODE_PROB[..], (am * 10 + lm) * 9);
+        mi.mode = vp9_read_intra_mode(lr, lv, lbc, lp, lov, src, VP9_KF_Y_MODE_PROB[..], (am * 10 + lm) * 9);
     }
-    mi.uv_mode = vp9_read_intra_mode(lr, lv, lbc, lpo, src, VP9_KF_UV_MODE_PROB[..], mi.mode * 9);
-    rng = lr; val = lv; bc = lbc; pos_ov = lpo;
+    mi.uv_mode = vp9_read_intra_mode(lr, lv, lbc, lp, lov, src, VP9_KF_UV_MODE_PROB[..], mi.mode * 9);
+    rng = lr; val = lv; bc = lbc; pos = lp; ov = lov;
 }
 
 fn vp9_read_intra_block_mode_info(
@@ -1329,33 +1348,35 @@ fn vp9_read_intra_block_mode_info(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
     upd_cnt: bool,
 ) {
     var lr = rng;
     var lv = val;
     var lbc = bc;
-    var lpo = pos_ov;
+    var lp = pos;
+    var lov = ov;
     if mi.sb_type == VP9_BS_4X4 {
-        for b in 4 { mi.bmi_mode[b] = vp9_read_intra_mode_y(lr, lv, lbc, lpo, src, fc, counts, 0, upd_cnt); }
+        for b in 4 { mi.bmi_mode[b] = vp9_read_intra_mode_y(lr, lv, lbc, lp, lov, src, fc, counts, 0, upd_cnt); }
         mi.mode = mi.bmi_mode[3];
     } else if mi.sb_type == VP9_BS_4X8 {
-        let m0 = vp9_read_intra_mode_y(lr, lv, lbc, lpo, src, fc, counts, 0, upd_cnt);
+        let m0 = vp9_read_intra_mode_y(lr, lv, lbc, lp, lov, src, fc, counts, 0, upd_cnt);
         mi.bmi_mode[0] = m0; mi.bmi_mode[2] = m0;
-        let m1 = vp9_read_intra_mode_y(lr, lv, lbc, lpo, src, fc, counts, 0, upd_cnt);
+        let m1 = vp9_read_intra_mode_y(lr, lv, lbc, lp, lov, src, fc, counts, 0, upd_cnt);
         mi.bmi_mode[1] = m1; mi.bmi_mode[3] = m1; mi.mode = m1;
     } else if mi.sb_type == VP9_BS_8X4 {
-        let m0 = vp9_read_intra_mode_y(lr, lv, lbc, lpo, src, fc, counts, 0, upd_cnt);
+        let m0 = vp9_read_intra_mode_y(lr, lv, lbc, lp, lov, src, fc, counts, 0, upd_cnt);
         mi.bmi_mode[0] = m0; mi.bmi_mode[1] = m0;
-        let m2 = vp9_read_intra_mode_y(lr, lv, lbc, lpo, src, fc, counts, 0, upd_cnt);
+        let m2 = vp9_read_intra_mode_y(lr, lv, lbc, lp, lov, src, fc, counts, 0, upd_cnt);
         mi.bmi_mode[2] = m2; mi.bmi_mode[3] = m2; mi.mode = m2;
     } else {
-        mi.mode = vp9_read_intra_mode_y(lr, lv, lbc, lpo, src, fc, counts, VP9_SIZE_GROUP[mi.sb_type & 15], upd_cnt);
+        mi.mode = vp9_read_intra_mode_y(lr, lv, lbc, lp, lov, src, fc, counts, VP9_SIZE_GROUP[mi.sb_type & 15], upd_cnt);
     }
     let ymi: i64 = if mi.mode >= 0 && mi.mode < 10 { mi.mode } else { 0 };
-    mi.uv_mode = vp9_read_intra_mode(lr, lv, lbc, lpo, src, fc.uv_mode_prob[..], ymi * 9);
-    rng = lr; val = lv; bc = lbc; pos_ov = lpo;
+    mi.uv_mode = vp9_read_intra_mode(lr, lv, lbc, lp, lov, src, fc.uv_mode_prob[..], ymi * 9);
+    rng = lr; val = lv; bc = lbc; pos = lp; ov = lov;
     if upd_cnt {
         let uvmi: i64 = if mi.uv_mode >= 0 && mi.uv_mode < 10 { mi.uv_mode } else { 0 };
         counts.uv_mode[ymi * 10 + uvmi] += 1;
@@ -1373,7 +1394,8 @@ fn vp9_read_switchable_interp(
     rng:     u32&,
     val:     u64&,
     bc:      i32&,
-    pos_ov:  i64&,
+    pos:     i64&,
+    ov:      i64&,
     src:     const u8[:],
     upd_cnt: bool,
 ) -> i32 {
@@ -1381,8 +1403,8 @@ fn vp9_read_switchable_interp(
     let ici: i64 = if ictx >= 0 && ictx < 4 { ictx } else { 0 };
     let po = ici * 2;
     var f: i32 = 0;
-    if read_bool_local_p(rng, val, bc, pos_ov, src, fc.switchable_interp_prob[po]) != 0 {
-        f = 1 + read_bool_local_p(rng, val, bc, pos_ov, src, fc.switchable_interp_prob[po + 1]);
+    if read_bool_unp(rng, val, bc, pos, ov, src, fc.switchable_interp_prob[po]) != 0 {
+        f = 1 + read_bool_unp(rng, val, bc, pos, ov, src, fc.switchable_interp_prob[po + 1]);
     }
     if upd_cnt { counts.switchable_interp[ici * 3 + f] += 1; }
     return f;
@@ -1428,10 +1450,11 @@ fn vp9_read_one_sub8x8_blk(
     rng:         u32&,
     val:         u64&,
     bc:          i32&,
-    pos_ov:      i64&,
+    pos:         i64&,
+    ov:          i64&,
     src:         const u8[:],
 ) -> bool {
-    let bm = vp9_read_inter_mode(rng, val, bc, pos_ov, src, fc, counts, mctx, !hdr.frame_parallel_decoding);
+    let bm = vp9_read_inter_mode(rng, val, bc, pos, ov, src, fc, counts, mctx, !hdr.frame_parallel_decoding);
     last_m = bm;
     var near0 = Vp9Mv { .. };
     var near1 = Vp9Mv { row: VP9_INVALID_MV, col: VP9_INVALID_MV };
@@ -1445,7 +1468,7 @@ fn vp9_read_one_sub8x8_blk(
     }
     var m0 = Vp9Mv { .. };
     var m1 = Vp9Mv { .. };
-    if !vp9_assign_mv_pair(rng, val, bc, pos_ov, src, hdr, fc, counts, bm, m0, m1, ref0, ref1, near0, near1, is_comp) { return false; }
+    if !vp9_assign_mv_pair(rng, val, bc, pos, ov, src, hdr, fc, counts, bm, m0, m1, ref0, ref1, near0, near1, is_comp) { return false; }
     let ji = j & 3;
     mi.bmi_mv0[ji] = m0;
     mi.bmi_mv1[ji] = m1;
@@ -1470,7 +1493,8 @@ fn vp9_read_inter_sub8x8(
     rng:         u32&,
     val:         u64&,
     bc:          i32&,
-    pos_ov:      i64&,
+    pos:         i64&,
+    ov:          i64&,
     src:         const u8[:],
 ) -> bool {
     let bs: i64 = mi.sb_type;
@@ -1485,7 +1509,7 @@ fn vp9_read_inter_sub8x8(
         let idy = b / 2;
         let idx = b & 1;
         if (idy & (nh - 1)) != 0 || (idx & (nw - 1)) != 0 { continue; }
-        if !vp9_read_one_sub8x8_blk(hdr, fc, counts, ctx, mi_pool, mi_grid, prev_mv0, prev_mv1, prev_mv_ref, mi, mctx, b, nw, nh, is_comp, ref0, ref1, got_new, last_mode, rng, val, bc, pos_ov, src) {
+        if !vp9_read_one_sub8x8_blk(hdr, fc, counts, ctx, mi_pool, mi_grid, prev_mv0, prev_mv1, prev_mv_ref, mi, mctx, b, nw, nh, is_comp, ref0, ref1, got_new, last_mode, rng, val, bc, pos, ov, src) {
             return false;
         }
     }
@@ -1535,34 +1559,36 @@ fn vp9_read_inter_block_mode_info(
     rng:         u32&,
     val:         u64&,
     bc:          i32&,
-    pos_ov:      i64&,
+    pos:         i64&,
+    ov:          i64&,
     src:         const u8[:],
 ) -> bool {
     var lr = rng;
     var lv = val;
     var lbc = bc;
-    var lpo = pos_ov;
+    var lp = pos;
+    var lov = ov;
     var r0: i32 = 0;
     var r1: i32 = 0;
-    vp9_read_ref_frames(hdr, fc, counts, ctx, mi_pool, mi.segment_id, lr, lv, lbc, lpo, src, r0, r1);
+    vp9_read_ref_frames(hdr, fc, counts, ctx, mi_pool, mi.segment_id, lr, lv, lbc, lp, lov, src, r0, r1);
     mi.ref0 = r0;
     mi.ref1 = r1;
     let is_comp = vp9_has_second_ref(mi);
     let mctx = vp9_get_mode_context(ctx, mi_pool, mi_grid, mi.sb_type);
     if vp9_seg_feature_active(hdr.seg, mi.segment_id, VP9_SEG_LVL_SKIP) {
         mi.mode = VP9_ZEROMV;
-        if mi.sb_type < VP9_BS_8X8 { rng = lr; val = lv; bc = lbc; pos_ov = lpo; return false; }
+        if mi.sb_type < VP9_BS_8X8 { rng = lr; val = lv; bc = lbc; pos = lp; ov = lov; return false; }
     } else if mi.sb_type >= VP9_BS_8X8 {
-        mi.mode = vp9_read_inter_mode(lr, lv, lbc, lpo, src, fc, counts, mctx, !hdr.frame_parallel_decoding);
+        mi.mode = vp9_read_inter_mode(lr, lv, lbc, lp, lov, src, fc, counts, mctx, !hdr.frame_parallel_decoding);
     }
     mi.interp_filter = if hdr.interp_filter == VP9_FILTER_SWITCHABLE {
-        vp9_read_switchable_interp(ctx, mi_pool, fc, counts, lr, lv, lbc, lpo, src, !hdr.frame_parallel_decoding)
+        vp9_read_switchable_interp(ctx, mi_pool, fc, counts, lr, lv, lbc, lp, lov, src, !hdr.frame_parallel_decoding)
     } else {
         hdr.interp_filter
     };
     if mi.sb_type < VP9_BS_8X8 {
-        let ok_sub = vp9_read_inter_sub8x8(hdr, fc, counts, ctx, mi_pool, mi_grid, prev_mv0, prev_mv1, prev_mv_ref, mi, mctx, is_comp, lr, lv, lbc, lpo, src);
-        rng = lr; val = lv; bc = lbc; pos_ov = lpo;
+        let ok_sub = vp9_read_inter_sub8x8(hdr, fc, counts, ctx, mi_pool, mi_grid, prev_mv0, prev_mv1, prev_mv_ref, mi, mctx, is_comp, lr, lv, lbc, lp, lov, src);
+        rng = lr; val = lv; bc = lbc; pos = lp; ov = lov;
         return ok_sub;
     }
     var ref0 = Vp9Mv { .. };
@@ -1570,8 +1596,8 @@ fn vp9_read_inter_block_mode_info(
     if mi.mode != VP9_ZEROMV {
         vp9_fetch_inter_refs(hdr, ctx, mi_pool, mi_grid, prev_mv0, prev_mv1, prev_mv_ref, mi, is_comp, ref0, ref1);
     }
-    let ok_mv = vp9_assign_mv_pair(lr, lv, lbc, lpo, src, hdr, fc, counts, mi.mode, mi.mv0, mi.mv1, ref0, ref1, ref0, ref1, is_comp);
-    rng = lr; val = lv; bc = lbc; pos_ov = lpo;
+    let ok_mv = vp9_assign_mv_pair(lr, lv, lbc, lp, lov, src, hdr, fc, counts, mi.mode, mi.mv0, mi.mv1, ref0, ref1, ref0, ref1, is_comp);
+    rng = lr; val = lv; bc = lbc; pos = lp; ov = lov;
     return ok_mv;
 }
 
@@ -1636,23 +1662,24 @@ fn vp9_read_mode_info(
     var rng = d.range;
     var val = d.value;
     var bc = d.bit_count;
-    var pos_ov = pack_pos_ov(d.pos, d.overread_bytes);
+    var pos = d.pos;
+    var ov = d.overread_bytes;
     if vp9_is_intra_only(hdr) {
-        vp9_read_intra_frame_mode_info(hdr, fc, counts, ctx, mi_pool, mi, seg_map, old_map, rng, val, bc, pos_ov, src, x_mis, y_mis);
-        d.range = rng; d.value = val; d.bit_count = bc; unpack_pos_ov(pos_ov, d.pos, d.overread_bytes);
+        vp9_read_intra_frame_mode_info(hdr, fc, counts, ctx, mi_pool, mi, seg_map, old_map, rng, val, bc, pos, ov, src, x_mis, y_mis);
+        d.range = rng; d.value = val; d.bit_count = bc; d.pos = pos; d.overread_bytes = ov;
         return true;
     }
-    mi.segment_id = vp9_read_inter_seg_id(hdr, ctx, mi_pool, mi, seg_map, old_map, rng, val, bc, pos_ov, src, x_mis, y_mis);
-    mi.skip = vp9_read_skip(hdr, fc, counts, ctx, mi_pool, mi.segment_id, rng, val, bc, pos_ov, src);
-    let is_inter = vp9_read_is_inter_block(hdr, fc, counts, ctx, mi_pool, mi.segment_id, rng, val, bc, pos_ov, src);
-    mi.tx_size = vp9_read_tx_size(hdr, fc, counts, ctx, mi_pool, mi.sb_type, mi.skip == 0 || !is_inter, rng, val, bc, pos_ov, src);
+    mi.segment_id = vp9_read_inter_seg_id(hdr, ctx, mi_pool, mi, seg_map, old_map, rng, val, bc, pos, ov, src, x_mis, y_mis);
+    mi.skip = vp9_read_skip(hdr, fc, counts, ctx, mi_pool, mi.segment_id, rng, val, bc, pos, ov, src);
+    let is_inter = vp9_read_is_inter_block(hdr, fc, counts, ctx, mi_pool, mi.segment_id, rng, val, bc, pos, ov, src);
+    mi.tx_size = vp9_read_tx_size(hdr, fc, counts, ctx, mi_pool, mi.sb_type, mi.skip == 0 || !is_inter, rng, val, bc, pos, ov, src);
     var ok = true;
     if is_inter {
-        ok = vp9_read_inter_block_mode_info(hdr, fc, counts, ctx, mi_pool, mi_grid, prev_mv0, prev_mv1, prev_mv_ref, mi, rng, val, bc, pos_ov, src);
+        ok = vp9_read_inter_block_mode_info(hdr, fc, counts, ctx, mi_pool, mi_grid, prev_mv0, prev_mv1, prev_mv_ref, mi, rng, val, bc, pos, ov, src);
     } else {
-        vp9_read_intra_block_mode_info(fc, counts, mi, rng, val, bc, pos_ov, src, !hdr.frame_parallel_decoding);
+        vp9_read_intra_block_mode_info(fc, counts, mi, rng, val, bc, pos, ov, src, !hdr.frame_parallel_decoding);
     }
-    d.range = rng; d.value = val; d.bit_count = bc; unpack_pos_ov(pos_ov, d.pos, d.overread_bytes);
+    d.range = rng; d.value = val; d.bit_count = bc; d.pos = pos; d.overread_bytes = ov;
     vp9_write_cur_mv_block(cur_mv0, cur_mv1, cur_mv_ref, mi, ctx.mi_row, ctx.mi_col, hdr.mi_cols, x_mis, y_mis);
     return ok;
 }

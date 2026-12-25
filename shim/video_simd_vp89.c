@@ -9090,26 +9090,6 @@ void ktv_vp9_pack_u16_to_u8_rect(
     }
 }
 
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-KTV_TARGET_AVX2
-static void ktv_stream_copy_bytes_avx2(uint8_t *dst, const uint8_t *src, int64_t n) {
-    int64_t x = 0;
-    uintptr_t mis = (uintptr_t)dst & 31u;
-    if (mis != 0) {
-        int64_t head = (int64_t)(32u - mis);
-        if (head > n) head = n;
-        memcpy(dst, src, (size_t)head);
-        x = head;
-    }
-    for (; x + 32 <= n; x += 32) {
-        _mm256_stream_si256((__m256i *)(dst + x), _mm256_loadu_si256((const __m256i *)(src + x)));
-    }
-    if (x < n) {
-        memcpy(dst + x, src + x, (size_t)(n - x));
-    }
-}
-#endif
-
 void ktv_vp9_copy_u16_to_u8_le_rect(
     ktv_bytes_rw dst, int64_t dst_stride, ktv_u16_ro src, int64_t src_off, int64_t src_stride,
     int64_t w, int64_t h) {
@@ -9128,15 +9108,10 @@ void ktv_vp9_copy_u16_to_u8_le_rect(
     uintptr_t d1 = d0 + (uintptr_t)dst_span;
     uintptr_t s1 = s0 + (uintptr_t)src_span;
     if (s1 <= d0 || d1 <= s0) {
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-        if (w_bytes >= 256 && h >= 16 && (ktv_simd_active_caps() & KTV_CAP_AVX2)) {
-            for (int64_t r = 0; r < h; r++) {
-                ktv_stream_copy_bytes_avx2(dst.data + r * dst_stride, (const uint8_t *)(src.data + src_off + r * src_stride), w_bytes);
-            }
-            _mm_sfence();
+        if (dst_stride == w_bytes && src_stride_b == w_bytes) {
+            memcpy(dst.data, src.data + src_off, (size_t)dst_span);
             return;
         }
-#endif
         for (int64_t r = 0; r < h; r++) {
             memcpy(dst.data + r * dst_stride, src.data + src_off + r * src_stride, (size_t)w_bytes);
         }
@@ -9872,35 +9847,25 @@ int32_t ktv_vp9_mt_export_setup(
 }
 
 static void ktv_vp9_mt_export_band(
-    const ktv_vp9_mt_ctx *c, int32_t use_u8, int32_t use_nt, int32_t plane,
+    const ktv_vp9_mt_ctx *c, int32_t use_u8, int32_t plane,
     int64_t r0, int64_t r1, int64_t w, int64_t src_s, int64_t dst_s) {
     uint8_t *dst_base = (plane == 0) ? c->exp_dst_y : ((plane == 1) ? c->exp_dst_u : c->exp_dst_v);
     if (use_u8) {
         const uint8_t *src_base = (plane == 0) ? c->dst_y8 : ((plane == 1) ? c->dst_u8 : c->dst_v8);
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-        if (use_nt && w >= 256 && r1 - r0 >= 16) {
-            for (int64_t r = r0; r < r1; r++) {
-                ktv_stream_copy_bytes_avx2(dst_base + r * dst_s, src_base + r * src_s, w);
-            }
+        if (src_s == w && dst_s == w) {
+            memcpy(dst_base + r0 * dst_s, src_base + r0 * src_s, (size_t)((r1 - r0) * w));
             return;
         }
-#else
-        (void)use_nt;
-#endif
         for (int64_t r = r0; r < r1; r++) {
             memcpy(dst_base + r * dst_s, src_base + r * src_s, (size_t)w);
         }
     } else if (c->exp_bd > 8) {
         const uint16_t *src_base = (plane == 0) ? c->dst_y : ((plane == 1) ? c->dst_u : c->dst_v);
         int64_t w_bytes = w * 2;
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-        if (use_nt && w_bytes >= 256 && r1 - r0 >= 16) {
-            for (int64_t r = r0; r < r1; r++) {
-                ktv_stream_copy_bytes_avx2(dst_base + r * dst_s, (const uint8_t *)(src_base + r * src_s), w_bytes);
-            }
+        if (src_s == w && dst_s == w_bytes) {
+            memcpy(dst_base + r0 * dst_s, src_base + r0 * src_s, (size_t)((r1 - r0) * w_bytes));
             return;
         }
-#endif
         for (int64_t r = r0; r < r1; r++) {
             memcpy(dst_base + r * dst_s, src_base + r * src_s, (size_t)w_bytes);
         }
@@ -9926,10 +9891,6 @@ void ktv_vp9_mt_export_worker_run(int64_t id) {
     const int64_t ys = c->slot_y_stride[c->cur_slot];
     const int64_t uvs = c->slot_uv_stride[c->cur_slot];
     const int32_t use_u8 = (c->exp_bd == 8 && c->dst_y8 && c->dst_u8 && c->dst_v8);
-    int32_t use_nt = 0;
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    use_nt = (use_u8 || c->exp_bd > 8) && (ktv_simd_active_caps() & KTV_CAP_AVX2);
-#endif
     const int32_t n_y = c->exp_y_chunks;
     const int32_t n_c = c->exp_c_chunks;
     const int32_t total = c->exp_total_chunks;
@@ -9940,7 +9901,7 @@ void ktv_vp9_mt_export_worker_run(int64_t id) {
             int64_t r0 = (int64_t)idx * 64;
             int64_t r1 = r0 + 64;
             if (r1 > c->exp_h) r1 = c->exp_h;
-            ktv_vp9_mt_export_band(c, use_u8, use_nt, 0, r0, r1, c->exp_w, ys, c->exp_dst_ys);
+            ktv_vp9_mt_export_band(c, use_u8, 0, r0, r1, c->exp_w, ys, c->exp_dst_ys);
         } else {
             int32_t c_idx = idx - n_y;
             int32_t plane = (c_idx < n_c) ? 1 : 2;
@@ -9948,12 +9909,9 @@ void ktv_vp9_mt_export_worker_run(int64_t id) {
             int64_t r0 = (int64_t)band * 64;
             int64_t r1 = r0 + 64;
             if (r1 > c->exp_ch) r1 = c->exp_ch;
-            ktv_vp9_mt_export_band(c, use_u8, use_nt, plane, r0, r1, c->exp_cw, uvs, c->exp_dst_uvs);
+            ktv_vp9_mt_export_band(c, use_u8, plane, r0, r1, c->exp_cw, uvs, c->exp_dst_uvs);
         }
     }
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (use_nt) _mm_sfence();
-#endif
 }
 
 void ktv_vp8_copy_plane_rect(
@@ -9972,19 +9930,6 @@ void ktv_vp8_copy_plane_rect(
     uintptr_t d1 = d0 + (uintptr_t)dst_span;
     uintptr_t s1 = s0 + (uintptr_t)src_span;
     if (s1 <= d0 || d1 <= s0) {
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-        if (w >= 256 && h >= 16 && (ktv_simd_active_caps() & KTV_CAP_AVX2)) {
-            if (dst_stride == w && src_stride == w) {
-                ktv_stream_copy_bytes_avx2(dst.data, src.data + src_off, dst_span);
-            } else {
-                for (int64_t r = 0; r < h; r++) {
-                    ktv_stream_copy_bytes_avx2(dst.data + r * dst_stride, src.data + src_off + r * src_stride, w);
-                }
-            }
-            _mm_sfence();
-            return;
-        }
-#endif
         if (dst_stride == w && src_stride == w) {
             memcpy(dst.data, src.data + src_off, (size_t)dst_span);
             return;
