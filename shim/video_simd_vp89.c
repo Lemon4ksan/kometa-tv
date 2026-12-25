@@ -53,6 +53,7 @@ static inline int64_t ktv_clamp_coord_add(int64_t base, int64_t delta, int64_t l
     return v;
 }
 
+#if KTV_X86
 static inline uint32_t ktv_load_u32_unaligned(const void *p) {
     uint32_t v;
     memcpy(&v, p, sizeof(v));
@@ -62,6 +63,7 @@ static inline uint32_t ktv_load_u32_unaligned(const void *p) {
 static inline void ktv_store_u32_unaligned(void *p, uint32_t v) {
     memcpy(p, &v, sizeof(v));
 }
+#endif
 
 #if defined(__GNUC__) || defined(__clang__)
 #define KTV_NOINLINE __attribute__((noinline))

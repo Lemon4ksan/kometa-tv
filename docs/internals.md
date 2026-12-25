@@ -96,34 +96,34 @@ Cost: removing allows out-of-bounds memory loads or writes inside AVX2 kernels.
 
 ### `shim/video_simd_vp89.c`
 
-[`shim/video_simd_vp89.c:175`](../shim/video_simd_vp89.c#L175) (`int16-conv`)
+[`shim/video_simd_vp89.c:177`](../shim/video_simd_vp89.c#L177) (`int16-conv`)
 
 VP8 six-tap and bilinear sums satisfy [-8160, 40800] and pairs [-4080, 32640].
 
 Cost: shifting by 16320 adds one sub/add pair while avoiding 32-bit widening per
 16 pixels.
 
-[`shim/video_simd_vp89.c:2893`](../shim/video_simd_vp89.c#L2893) (`i64-bias`)
+[`shim/video_simd_vp89.c:2895`](../shim/video_simd_vp89.c#L2895) (`i64-bias`)
 
 bd=12 IADST intermediate reaches ~2.43e10, exceeding the 1<<34 IDCT bias.
 
 Cost: none on the hot path; identical instruction count with a 1<<36 bias and
 1<<22 unbias.
 
-[`shim/video_simd_vp89.c:2942`](../shim/video_simd_vp89.c#L2942) (`i32-iadst4`)
+[`shim/video_simd_vp89.c:2944`](../shim/video_simd_vp89.c#L2944) (`i32-iadst4`)
 
 |s0|, |s1|, |s0+s1| <= 30424*32768 and |s3| <= 13377*32768, so ((s0+s1)-s3)+8192
 fits in i32.
 
 Cost: none; avoids 64-bit widening on 8-bit 4x4 ADST blocks.
 
-[`shim/video_simd_vp89.c:3007`](../shim/video_simd_vp89.c#L3007) (`i32-iadst8`)
+[`shim/video_simd_vp89.c:3009`](../shim/video_simd_vp89.c#L3009) (`i32-iadst8`)
 
 max |s_i| <= 23170*32768 = 759M, so |s_i +- s_j + 8192| <= 1.52e9 < 2^31.
 
 Cost: none; avoids 64-bit widening on 8-bit 8x8 ADST blocks.
 
-[`shim/video_simd_vp89.c:4418`](../shim/video_simd_vp89.c#L4418) (`int16-conv`)
+[`shim/video_simd_vp89.c:4420`](../shim/video_simd_vp89.c#L4420) (`int16-conv`)
 
 all 64 VP9 8-tap phases yield sum in [-13770, 46410] and pair products in
 [-6120, 32640].
