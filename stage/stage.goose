@@ -6,7 +6,7 @@ namespace kometa_stage;
 
 import std;
 import kometa_tv from "..";
-import kometa from "github.com/Lemon4ksan/kometa-fm@v0.1.0";
+import kometa from "github.com/Lemon4ksan/kometa-fm@v0.2.0";
 import etch from "github.com/Lemon4ksan/goose-etch@v0.1.0";
 import av from "../av";
 
