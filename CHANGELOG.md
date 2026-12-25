@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.0](https://github.com/Lemon4ksan/kometa-tv/compare/v0.1.0...v0.2.0) (2026-12-25)
+
+
+### Features
+
+* add stage/ vertical slice, logbook docs, AGENTS.md, and harness fixes ([#2](https://github.com/Lemon4ksan/kometa-tv/issues/2)) ([75b9a16](https://github.com/Lemon4ksan/kometa-tv/commit/75b9a16a69134634dea163214977f63c57820158))
+
+
+### Bug Fixes
+
+* **shim:** hold g_h264_mt_lock in ktv_h264_mt_bind_dpb ([#3](https://github.com/Lemon4ksan/kometa-tv/issues/3)) ([65727d2](https://github.com/Lemon4ksan/kometa-tv/commit/65727d2a8d45a57184667504aa3ce22d351cb4b9))
+
+
+### Performance Improvements
+
+* **codecs,mt:** safe 1080p optimizations across H.264, VP8, VP9, and AV1 ([#6](https://github.com/Lemon4ksan/kometa-tv/issues/6)) ([bf35b0a](https://github.com/Lemon4ksan/kometa-tv/commit/bf35b0a8f8375586d43ee9b607779b42478ea252))
+
 ## 0.1.0 (2026-12-16)
 
 
