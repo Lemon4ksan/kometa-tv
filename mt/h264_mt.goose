@@ -53,7 +53,7 @@ extern fn ktv_h264_mt_wait_job(id: i64, job_idx: i32) -> i32 = "ktv_h264_mt_wait
 
 const H264_MT_MAX_JOBS: i64 = 32;
 const H264_MT_MAX_BUFS: i64 = 32;
-const H264_MT_OUT_LEAD: i64 = 16;
+const H264_MT_OUT_LEAD: i64 = 24;
 
 struct H264MtOutEntry {
     used:            bool = false,

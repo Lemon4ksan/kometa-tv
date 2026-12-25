@@ -20,28 +20,29 @@ struct H264ColMv {
 }
 
 struct H264DpbSlot {
-    used:            bool = false,
-    is_ref:          bool = false,
-    need_output:     bool = false,
-    is_long:         bool = false,
-    keyframe:        bool = false,
-    frame_num:       i32  = 0,
-    frame_num_wrap:  i32  = 0,
-    pic_num:         i32  = 0,
-    lt_idx:          i32  = 0,
-    poc:             i32  = 0,
-    epoch:           i32  = 0,
-    uid:             i32  = 0,
-    crop_w:          i64  = 0,
-    crop_h:          i64  = 0,
-    crop_l:          i64  = 0,
-    crop_t:          i64  = 0,
-    matrix_coeffs:   i32  = 5,
-    color_primaries: i32  = 2,
-    transfer_chars:  i32  = 2,
-    full_range:      bool = false,
-    mt_pending_job:  i32  = -1,
-    mt_pin_cnt:      i32  = 0,
+    used:             bool = false,
+    is_ref:           bool = false,
+    need_output:      bool = false,
+    is_long:          bool = false,
+    keyframe:         bool = false,
+    frame_num:        i32  = 0,
+    frame_num_wrap:   i32  = 0,
+    pic_num:          i32  = 0,
+    lt_idx:           i32  = 0,
+    poc:              i32  = 0,
+    epoch:            i32  = 0,
+    uid:              i32  = 0,
+    crop_w:           i64  = 0,
+    crop_h:           i64  = 0,
+    crop_l:           i64  = 0,
+    crop_t:           i64  = 0,
+    matrix_coeffs:    i32  = 5,
+    color_primaries:  i32  = 2,
+    transfer_chars:   i32  = 2,
+    full_range:       bool = false,
+    col_corners_only: bool = false,
+    mt_pending_job:   i32  = -1,
+    mt_pin_cnt:       i32  = 0,
 }
 
 root struct H264Dpb {
@@ -1608,30 +1609,40 @@ fn h264_dpb_save_col_mvs(
 }
 
 checkfree inline fn h264_dpb_col_mv_at_slice(
-    col_mvs:   const H264ColMv[:],
-    num_slots: i64,
-    mb_w:      i64,
-    mb_h:      i64,
-    slot:      i32,
-    gx:        i64,
-    gy:        i64,
+    col_mvs:      const H264ColMv[:],
+    num_slots:    i64,
+    mb_w:         i64,
+    mb_h:         i64,
+    slot:         i32,
+    gx:           i64,
+    gy:           i64,
+    corners_only: bool = false,
 ) -> H264ColMv {
     let s4 = mb_w * 4;
     let n4 = mb_w * mb_h * 16;
     let s: i64 = slot;
-    let p = s * n4 + gy * s4 + gx;
-    guard s >= 0 && s < num_slots && p >= 0 && p < col_mvs.len else {
+    guard s >= 0 && s < num_slots && gx >= 0 && gx < s4 && gy >= 0 && gy < mb_h * 4 else {
+        return H264ColMv {};
+    }
+    let rx = if corners_only { (gx & -4) + (if (gx & 2) != 0 { 3 } else { 0 }) } else { gx };
+    let ry = if corners_only { (gy & -4) + (if (gy & 2) != 0 { 3 } else { 0 }) } else { gy };
+    let p = s * n4 + ry * s4 + rx;
+    guard p >= 0 && p < col_mvs.len else {
         return H264ColMv {};
     }
     return col_mvs[p];
 }
 
 checkfree inline fn h264_dpb_col_mv_at(dpb: const H264Dpb&, slot: i32, gx: i64, gy: i64) -> H264ColMv {
-    return h264_dpb_col_mv_at_slice(dpb.col_mvs[..], dpb.num_slots, dpb.mb_w, dpb.mb_h, slot, gx, gy);
+    let s: i64 = slot;
+    let co = s >= 0 && s < dpb.slots.len && dpb.slots[s].col_corners_only;
+    return h264_dpb_col_mv_at_slice(dpb.col_mvs[..], dpb.num_slots, dpb.mb_w, dpb.mb_h, slot, gx, gy, co);
 }
 
 checkfree inline fn h264_dpb_col_mv_at_view(dpb: const H264DpbView&, slot: i32, gx: i64, gy: i64) -> H264ColMv {
-    return h264_dpb_col_mv_at_slice(dpb.col_mvs, dpb.num_slots, dpb.mb_w, dpb.mb_h, slot, gx, gy);
+    let s: i64 = slot;
+    let co = s >= 0 && s < dpb.slots.len && dpb.slots[s].col_corners_only;
+    return h264_dpb_col_mv_at_slice(dpb.col_mvs, dpb.num_slots, dpb.mb_w, dpb.mb_h, slot, gx, gy, co);
 }
 
 fn h264_dpb_write_slot(
@@ -1760,6 +1771,7 @@ fn h264_dpb_store_ref_col_mvs(
     let dst_ok = n4 >= 0 && s >= 0 && s < dpb.num_slots && base >= 0 && base <= end && end <= dpb.col_mvs.len;
     if dst_ok && !have_l1 && sh.slice_type == H264_SLICE_I {
         fill(dpb.col_mvs[base..end], H264ColMv {});
+        if s < dpb.slots.len { dpb.slots[s].col_corners_only = false; }
         return;
     }
     if dst_ok && mb_info.len >= dpb.mb_w * dpb.mb_h && mv_l0.len >= n4 && (!have_l1 || mv_l1.len >= n4) {
@@ -1767,8 +1779,10 @@ fn h264_dpb_store_ref_col_mvs(
             dpb.col_mvs[base..end], mv_l0, mv_l1, mb_info, dpb.mb_w, dpb.mb_h,
             snap_uids, snap_pocs, dpb.num_slots, have_l1, corners_only,
         );
+        if s < dpb.slots.len { dpb.slots[s].col_corners_only = corners_only; }
         return;
     }
+    if s >= 0 && s < dpb.slots.len { dpb.slots[s].col_corners_only = false; }
     h264_dpb_save_col_mvs(dpb, dst_slot, mv_l0, mv_l1, have_l1, snap_uids, snap_pocs);
 }
 
@@ -1858,26 +1872,27 @@ fn h264_dpb_reserve_ref_slot(
     let store_fn = if sh.is_idr || mmco5 { 0 } else { sh.frame_num };
     let store_pn = if cur_is_lt { cur_lt } else { store_fn };
     dpb.slots[ds] = H264DpbSlot {
-        used:            true,
-        is_ref:          true,
-        need_output:     false,
-        is_long:         cur_is_lt,
-        keyframe:        sh.is_idr,
-        frame_num:       store_fn,
-        frame_num_wrap:  store_fn,
-        pic_num:         store_pn,
-        lt_idx:          cur_lt,
-        poc:             store_poc,
-        epoch:           dpb.cur_epoch,
-        uid:             uid,
-        crop_w:          sps.width,
-        crop_h:          sps.height,
-        crop_l:          sps.crop_left,
-        crop_t:          sps.crop_top,
-        matrix_coeffs:   sps.matrix_coeffs,
-        color_primaries: sps.color_primaries,
-        transfer_chars:  sps.transfer_chars,
-        full_range:      sps.full_range,
+        used:             true,
+        is_ref:           true,
+        need_output:      false,
+        is_long:          cur_is_lt,
+        keyframe:         sh.is_idr,
+        frame_num:        store_fn,
+        frame_num_wrap:   store_fn,
+        pic_num:          store_pn,
+        lt_idx:           cur_lt,
+        poc:              store_poc,
+        epoch:            dpb.cur_epoch,
+        uid:              uid,
+        crop_w:           sps.width,
+        crop_h:           sps.height,
+        crop_l:           sps.crop_left,
+        crop_t:           sps.crop_top,
+        matrix_coeffs:    sps.matrix_coeffs,
+        color_primaries:  sps.color_primaries,
+        transfer_chars:   sps.transfer_chars,
+        full_range:       sps.full_range,
+        col_corners_only: sps.direct_8x8_inf,
     };
     return dst_slot;
 }

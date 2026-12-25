@@ -255,9 +255,12 @@ checkfree fn h264_cabac_decode_apply_4x4_coded_bp(
     if sp == 0 && n_sig == 1 && sig_pack == 0 {
         let abs_ctx = ctx_arr[abs_b..(abs_b + 10)];
         guard abs_ctx.len >= 10 else { return false; }
-        var num_eq1: i64 = 0;
-        var num_gt1: i64 = 0;
-        let lvl = h264_cabac_dec_signed_level4_bp(abs_ctx, r, off, bp, rbsp, num_eq1, num_gt1);
+        let lvl: i64 = if h264_cabac_dec_bin_bl_bp(abs_ctx, r, off, bp, rbsp, 1) == 0 {
+            1 - (h264_cabac_dec_bypass_bp(r, off, bp, rbsp) << 1)
+        } else {
+            var num_gt1: i64 = 0;
+            h264_cabac_dec_gt1_bp(abs_ctx, r, off, bp, rbsp, 4, num_gt1)
+        };
         range = r;
         sent_off = off;
         byte_pos = bp;
