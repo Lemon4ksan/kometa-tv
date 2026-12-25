@@ -992,10 +992,10 @@ void ktv_av1_mt_commit_lf_sb(
         }
     }
     uint8_t *cd = c->lf_cdef_u8 + off_c;
-    if (c0 != -1) cd[0] = (uint8_t)(int8_t)c0;
-    if (c1 != -1) cd[1] = (uint8_t)(int8_t)c1;
-    if (c2 != -1) cd[2] = (uint8_t)(int8_t)c2;
-    if (c3 != -1) cd[3] = (uint8_t)(int8_t)c3;
+    if (c0 != -1) __atomic_store_n(&cd[0], (uint8_t)(int8_t)c0, __ATOMIC_RELAXED);
+    if (c1 != -1) __atomic_store_n(&cd[1], (uint8_t)(int8_t)c1, __ATOMIC_RELAXED);
+    if (c2 != -1) __atomic_store_n(&cd[2], (uint8_t)(int8_t)c2, __ATOMIC_RELAXED);
+    if (c3 != -1) __atomic_store_n(&cd[3], (uint8_t)(int8_t)c3, __ATOMIC_RELAXED);
 }
 
 void ktv_av1_mt_commit_lr_sb(int64_t id, int64_t sb_idx, ktv_bytes_ro packed_108) {
@@ -11465,10 +11465,10 @@ static void av1_fm_try_pf_advance(
         }
 
         int32_t cdef_done_px = av1_imin(ph, safe_post_y);
-        // Invariant(av1_fm_try_pf_advance): LF and post-LF snapshots advance per completed SB row, while CDEF and LR execute once at all_done after every tile commits lf_cdef_u8, noskip_mask, and lr_units_u8.
-        // Cost: deferring CDEF and LR until all_done delays cross-frame row availability until frame postfilter completes instead of overlapping CDEF/LR with trailing tile rows.
-        if (all_done && c->fm_has_cdef && c->cdef_ready) {
-            int32_t cdef_end_4 = c->cdef_ih4;
+        // Invariant(av1_fm_try_pf_advance): incremental CDEF stops at (fm_lf_h_y4 - 4) & ~1 so its +2-row lookahead stays strictly above the unfiltered horizontal LF edge (p6 at hy_end_4*4 - 7); all tile columns commit lf_cdef_u8 and noskip_mask with release before fm_sby_cols_done unlocks avail.
+        // Cost: lags incremental CDEF by 6 luma 4x4 units (24 px) behind the completed SB row until all_done finishes the tail rows.
+        if (c->fm_has_cdef && c->cdef_ready) {
+            int32_t cdef_end_4 = all_done ? c->cdef_ih4 : av1_imin(c->cdef_ih4, av1_imax(0, (c->fm_lf_h_y4 - 4) & ~1));
             if (cdef_end_4 > c->fm_cdef_y4) {
                 if (can_ip_cdef) {
                     av1_fm_save_cdef_border_rows(c, av1_imin(c->cdef_ph, cdef_end_4 * 4), all_done);
@@ -11508,8 +11508,10 @@ static void av1_fm_try_pf_advance(
             cdef_done_px = all_done ? ph : av1_imin(ph, c->fm_cdef_y4 * 4);
         }
 
+        // Invariant(av1_fm_try_pf_advance): keep fm_done_y gated at all_done until the 3x-preemption Bug #4b in incremental fm_done_y/ref_y wake is root-caused; incremental CDEF and LR stay safe inside fm_pf_busy.
+        // Cost: delays cross-frame reference MC until frame postfilter finishes instead of unlocking per SB row.
         int32_t new_done_y = all_done ? ph : 0;
-        if (all_done && c->fm_has_lr && c->lr_ready) {
+        if (c->fm_has_lr && c->lr_ready) {
             int32_t ip_lr = (!c->sb128 && can_ip_cdef && c->fm_has_cdef && c->cdef_ready && !c->lr_same_post_lf) ? 1 : 0;
             if (!ip_lr && cdef_done_px > c->fm_snap_lr_y) {
                 av1_fm_copy_rows_dst_to_buf(c, c->fm_snap_lr_y, cdef_done_px, 1);
@@ -11525,11 +11527,7 @@ static void av1_fm_try_pf_advance(
                 c->fm_lr_prev_row_h = row_h;
                 c->fm_lr_sby_done++;
             }
-            new_done_y = all_done ? ph : c->fm_lr_prev_row_h;
-        } else if (all_done) {
-            new_done_y = ph;
         }
-
         int32_t prev_y = __atomic_load_n(&c->fm_done_y, __ATOMIC_RELAXED);
         int32_t woke = 0;
         if (new_done_y > prev_y) {
